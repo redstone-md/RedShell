@@ -9,7 +9,9 @@ members = [
     "crates/redshell-agents",
     "crates/redshell-plugin",
     "crates/redshell-ui",
+    "crates/redshell-app",
 ]
+default-members = ["crates/redshell-app"]
 
 [workspace.package]
 version = "0.1.0"

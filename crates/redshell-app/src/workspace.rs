@@ -1,0 +1,1759 @@
+//! The window's root view: tabs, split panes, sidebar, status bar and every
+//! overlay (palette, search, settings, multiplexer manager, confirmations).
+
+use std::collections::HashMap;
+use std::time::Duration;
+
+use gpui::prelude::*;
+use gpui::{
+    AnyElement, App, Context, Entity, EntityId, FocusHandle, Focusable, FontWeight, MouseButton, ObjectFit,
+    SharedString, Subscription, Task, Window, WindowAppearance, div, img, px,
+};
+use redshell_core::settings::{ConfirmPolicy, TabBarPosition};
+use redshell_core::{AppEvent, CommandSpec, LaunchKind, LaunchProfile, SessionId};
+use redshell_history::SessionRecord;
+use redshell_plugin::PluginAction;
+use redshell_remote::MuxSession;
+use redshell_ui::{
+    ActiveTheme, Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, InputEvent, Kbd, ListItem, Modal, TextInput,
+    ThemeExt, ToastKind, Toasts, alpha, modal_header, section_label,
+};
+
+use crate::commands::{COMMANDS, CommandTarget, key_for, keymap, register_actions};
+use crate::confirm::{ConfirmAction, ConfirmDialog, ConfirmEvent};
+use crate::mux_view::{MuxEvent, MuxManager};
+use crate::picker::{Picker, PickerEvent, PickerItem, PickerKind};
+use crate::search::{SearchEvent, SessionSearch, human_bytes};
+use crate::settings_view::{SettingsEvent, SettingsView};
+use crate::state::{AppState, after_settings_change, apply_theme, update_settings};
+use crate::terminal_view::{LaunchRequest, TerminalView, TerminalViewEvent};
+
+/// Maximum scrollback replayed into a restored tab.
+const MAX_PRELUDE: usize = 4 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Axis {
+    Horizontal,
+    Vertical,
+}
+
+/// Split layout of one tab.
+pub enum PaneNode {
+    Leaf(Entity<TerminalView>),
+    Split(Axis, Vec<PaneNode>),
+}
+
+impl PaneNode {
+    pub fn leaves(&self) -> Vec<Entity<TerminalView>> {
+        match self {
+            PaneNode::Leaf(v) => vec![v.clone()],
+            PaneNode::Split(_, children) => children.iter().flat_map(PaneNode::leaves).collect(),
+        }
+    }
+
+    /// Splits the leaf `target`, placing `new` after it.
+    fn split(&mut self, target: EntityId, new: Entity<TerminalView>, axis: Axis) -> bool {
+        match self {
+            PaneNode::Leaf(v) if v.entity_id() == target => {
+                let old = std::mem::replace(self, PaneNode::Split(axis, Vec::new()));
+                if let PaneNode::Split(_, children) = self {
+                    children.push(old);
+                    children.push(PaneNode::Leaf(new));
+                }
+                true
+            }
+            PaneNode::Leaf(_) => false,
+            PaneNode::Split(a, children) => {
+                for i in 0..children.len() {
+                    if matches!(&children[i], PaneNode::Leaf(v) if v.entity_id() == target) && *a == axis {
+                        children.insert(i + 1, PaneNode::Leaf(new));
+                        return true;
+                    }
+                    if children[i].split(target, new.clone(), axis) {
+                        return true;
+                    }
+                }
+                false
+            }
+        }
+    }
+
+    /// Removes a leaf; collapses splits with a single child.
+    fn remove(&mut self, target: EntityId) -> bool {
+        let PaneNode::Split(_, children) = self else { return false };
+        let before = children.len();
+        children.retain(|c| !matches!(c, PaneNode::Leaf(v) if v.entity_id() == target));
+        let mut removed = before != children.len();
+        if !removed {
+            removed = children.iter_mut().any(|c| c.remove(target));
+        }
+        if let PaneNode::Split(_, children) = self
+            && children.len() == 1
+        {
+            let only = children.pop().unwrap();
+            *self = only;
+        }
+        removed
+    }
+
+    fn render(&self, active: EntityId, multi: bool, cx: &App) -> AnyElement {
+        let t = cx.theme().clone();
+        let ui = *t.ui();
+        match self {
+            PaneNode::Leaf(v) => div()
+                .flex_1()
+                .size_full()
+                .min_w_0()
+                .min_h_0()
+                .when(multi, |d| {
+                    d.border_1().border_color(if v.entity_id() == active {
+                        alpha(ui.ring, 0.55)
+                    } else {
+                        alpha(ui.border, 0.0)
+                    })
+                })
+                .child(v.clone())
+                .into_any_element(),
+            PaneNode::Split(axis, children) => {
+                let mut row = div().flex().size_full().min_w_0().min_h_0();
+                row = if *axis == Axis::Horizontal { row.flex_row() } else { row.flex_col() };
+                let mut items: Vec<AnyElement> = Vec::new();
+                for (i, child) in children.iter().enumerate() {
+                    if i > 0 {
+                        let sep =
+                            if *axis == Axis::Horizontal { div().w(px(1.)).h_full() } else { div().h(px(1.)).w_full() };
+                        items.push(sep.flex_none().bg(ui.border).into_any_element());
+                    }
+                    items.push(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .child(child.render(active, multi, cx))
+                            .into_any_element(),
+                    );
+                }
+                row.children(items).into_any_element()
+            }
+        }
+    }
+}
+
+pub struct Tab {
+    pub id: usize,
+    pub root: PaneNode,
+    pub active: Entity<TerminalView>,
+}
+
+impl Tab {
+    pub fn views(&self) -> Vec<Entity<TerminalView>> {
+        self.root.leaves()
+    }
+}
+
+enum Overlay {
+    Picker(Entity<Picker>),
+    Search(Entity<SessionSearch>),
+    Confirm(Entity<ConfirmDialog>),
+    Settings(Entity<SettingsView>),
+    Mux(Entity<MuxManager>),
+    Rename(Entity<TextInput>, usize),
+    Plugins,
+}
+
+pub struct Workspace {
+    focus: FocusHandle,
+    tabs: Vec<Tab>,
+    active: usize,
+    next_tab_id: usize,
+    overlay: Option<Overlay>,
+    overlay_sub: Option<Subscription>,
+    preview_theme: Option<String>,
+    toasts: Toasts,
+    allow_close: bool,
+    mux_cache: Vec<MuxSession>,
+    recent: Vec<SessionRecord>,
+    appearance: WindowAppearance,
+    view_subs: HashMap<EntityId, Subscription>,
+    ticks: u64,
+    _tick: Task<()>,
+}
+
+fn needs_confirm(policy: ConfirmPolicy, running: bool) -> bool {
+    match policy {
+        ConfirmPolicy::Always => true,
+        ConfirmPolicy::Running => running,
+        ConfirmPolicy::Never => false,
+    }
+}
+
+fn glyph(kind: LaunchKind) -> &'static str {
+    kind.glyph()
+}
+
+impl Workspace {
+    pub fn new(restore: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
+        let tick = cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(250)).await;
+                if this.update_in(cx, |this, window, cx| this.tick(window, cx)).is_err() {
+                    break;
+                }
+            }
+        });
+
+        let weak = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            weak.update(cx, |ws, cx| ws.should_close(window, cx)).unwrap_or(true)
+        });
+
+        let mut this = Self {
+            focus,
+            tabs: Vec::new(),
+            active: 0,
+            next_tab_id: 1,
+            overlay: None,
+            overlay_sub: None,
+            preview_theme: None,
+            toasts: Toasts::default(),
+            allow_close: false,
+            mux_cache: Vec::new(),
+            recent: Vec::new(),
+            appearance: window.appearance(),
+            view_subs: HashMap::new(),
+            ticks: 0,
+            _tick: tick,
+        };
+
+        if restore {
+            this.restore_tabs(window, cx);
+        }
+        if this.tabs.is_empty() {
+            let profile = cx.global::<AppState>().new_local_profile(None);
+            this.open(LaunchRequest::new(profile), window, cx);
+        }
+        let problems = cx.global::<AppState>().problems.clone();
+        for p in problems {
+            this.toasts.push(ToastKind::Error, "Configuration problem", Some(p));
+        }
+        this.refresh_sidebar_data(cx);
+        this
+    }
+
+    // ----- tabs & panes --------------------------------------------------------
+
+    fn make_view(
+        &mut self,
+        request: LaunchRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<TerminalView> {
+        let view = cx.new(|cx| TerminalView::new(request, window, cx));
+        let sub = cx.subscribe_in(&view, window, Self::on_view_event);
+        self.view_subs.insert(view.entity_id(), sub);
+        let (session, profile, title) = {
+            let v = view.read(cx);
+            (v.session, v.profile.id.clone(), v.title())
+        };
+        cx.global_mut::<AppState>().emit(AppEvent::SessionStarted { session, profile, title });
+        view
+    }
+
+    pub fn open(&mut self, request: LaunchRequest, window: &mut Window, cx: &mut Context<Self>) {
+        let view = self.make_view(request, window, cx);
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+        let insert_at = if self.tabs.is_empty() { 0 } else { self.active + 1 };
+        self.tabs.insert(insert_at, Tab { id, root: PaneNode::Leaf(view.clone()), active: view.clone() });
+        self.activate(insert_at, window, cx);
+        self.persist(window, cx);
+    }
+
+    pub fn open_profile(&mut self, mut profile: LaunchProfile, window: &mut Window, cx: &mut Context<Self>) {
+        if !profile.available {
+            self.toasts.push(
+                ToastKind::Error,
+                format!("{} is not available", profile.name),
+                Some(profile.description.clone()),
+            );
+            cx.notify();
+            return;
+        }
+        // Agents and shells start in the directory of the current tab.
+        if matches!(profile.kind, LaunchKind::Agent | LaunchKind::Shell) && profile.command.cwd.is_none() {
+            profile.command.cwd = self.active_view().and_then(|v| v.read(cx).current_dir());
+        }
+        self.open(LaunchRequest::new(profile), window, cx);
+    }
+
+    fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs.is_empty() {
+            return;
+        }
+        self.active = index.min(self.tabs.len() - 1);
+        for (i, tab) in self.tabs.iter().enumerate() {
+            for v in tab.views() {
+                let active = i == self.active && v == tab.active;
+                v.update(cx, |v, _| v.active_in_tab = active || i != self.active);
+            }
+        }
+        if self.overlay.is_none() {
+            let view = self.tabs[self.active].active.clone();
+            view.update(cx, |v, cx| {
+                v.has_activity = false;
+                v.focus(window);
+                cx.notify();
+            });
+        }
+        cx.notify();
+    }
+
+    pub fn active_view(&self) -> Option<&Entity<TerminalView>> {
+        self.tabs.get(self.active).map(|t| &t.active)
+    }
+
+    fn tab_title(tab: &Tab, cx: &App) -> String {
+        tab.active.read(cx).title()
+    }
+
+    fn split(&mut self, axis: Axis, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(current) = self.active_view().cloned() else { return };
+        let (profile, cwd) = {
+            let v = current.read(cx);
+            (v.profile.clone(), v.current_dir())
+        };
+        let mut profile =
+            if profile.kind == LaunchKind::Shell { profile } else { cx.global::<AppState>().default_profile() };
+        if cwd.is_some() {
+            profile.command.cwd = cwd;
+        }
+        let view = self.make_view(LaunchRequest::new(profile), window, cx);
+        let tab = &mut self.tabs[self.active];
+        tab.root.split(current.entity_id(), view.clone(), axis);
+        tab.active = view;
+        self.activate(self.active, window, cx);
+        self.persist(window, cx);
+    }
+
+    fn focus_pane(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get_mut(self.active) else { return };
+        let views = tab.views();
+        if views.len() < 2 {
+            return;
+        }
+        let pos = views.iter().position(|v| *v == tab.active).unwrap_or(0) as isize;
+        tab.active = views[((pos + delta).rem_euclid(views.len() as isize)) as usize].clone();
+        self.activate(self.active, window, cx);
+    }
+
+    fn remove_view(&mut self, view_id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab_index) = self.tabs.iter().position(|t| t.views().iter().any(|v| v.entity_id() == view_id)) else {
+            return;
+        };
+        let views = self.tabs[tab_index].views();
+        if views.len() == 1 {
+            self.remove_tab(tab_index, window, cx);
+            return;
+        }
+        if let Some(v) = views.iter().find(|v| v.entity_id() == view_id) {
+            self.finish_view(v, cx);
+        }
+        let tab = &mut self.tabs[tab_index];
+        tab.root.remove(view_id);
+        if tab.active.entity_id() == view_id {
+            tab.active = tab.views()[0].clone();
+        }
+        self.activate(self.active, window, cx);
+        self.persist(window, cx);
+    }
+
+    fn finish_view(&mut self, view: &Entity<TerminalView>, cx: &mut Context<Self>) {
+        view.read(cx).kill();
+        self.view_subs.remove(&view.entity_id());
+    }
+
+    fn remove_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if index >= self.tabs.len() {
+            return;
+        }
+        let tab = self.tabs.remove(index);
+        for v in tab.views() {
+            self.finish_view(&v, cx);
+        }
+        if self.tabs.is_empty() {
+            // The last tab never takes the window down with it.
+            let profile = cx.global::<AppState>().new_local_profile(None);
+            self.open(LaunchRequest::new(profile), window, cx);
+            return;
+        }
+        let next = if self.active > index || self.active >= self.tabs.len() {
+            self.active.saturating_sub(1)
+        } else {
+            self.active
+        };
+        self.activate(next, window, cx);
+        self.persist(window, cx);
+    }
+
+    fn restart_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(old) = self.active_view().cloned() else { return };
+        let (profile, session, read_only) = {
+            let v = old.read(cx);
+            (v.profile.clone(), v.session, v.read_only)
+        };
+        if read_only {
+            return;
+        }
+        old.read(cx).kill();
+        let view = self.make_view(
+            LaunchRequest { profile, session: Some(session), prelude: None, read_only: false },
+            window,
+            cx,
+        );
+        let tab = &mut self.tabs[self.active];
+        replace_leaf(&mut tab.root, old.entity_id(), view.clone());
+        tab.active = view;
+        self.view_subs.remove(&old.entity_id());
+        self.activate(self.active, window, cx);
+    }
+
+    // ----- closing (deliberately hard) -------------------------------------------
+
+    fn request_close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(index) else { return };
+        let running = tab.views().iter().any(|v| v.read(cx).has_running_job());
+        let alive = tab.views().iter().any(|v| v.read(cx).is_alive());
+        let policy = cx.global::<AppState>().settings.safety.confirm_close_tab;
+        if !needs_confirm(policy, running) || (!alive && policy != ConfirmPolicy::Always) {
+            self.remove_tab(index, window, cx);
+            return;
+        }
+        let title = Self::tab_title(tab, cx);
+        let panes = tab.views().len();
+        let body = format!(
+            "{}{} The recording stays in your history and can be restored.",
+            if running { "A program is still running and will be terminated." } else { "The shell session will end." },
+            if panes > 1 { format!(" This closes {panes} panes.") } else { String::new() }
+        );
+        self.confirm(format!("Close “{title}”?"), body, "Close tab", ConfirmAction::CloseTab(tab.id), None, window, cx);
+    }
+
+    fn request_close_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(self.active) else { return };
+        if tab.views().len() == 1 {
+            return self.request_close_tab(self.active, window, cx);
+        }
+        let view = tab.active.clone();
+        let running = view.read(cx).has_running_job();
+        if !needs_confirm(cx.global::<AppState>().settings.safety.confirm_close_tab, running) {
+            return self.remove_view(view.entity_id(), window, cx);
+        }
+        let title = view.read(cx).title();
+        self.confirm(
+            format!("Close pane “{title}”?"),
+            "The session ends; its history is kept.",
+            "Close pane",
+            ConfirmAction::ClosePane(view.entity_id()),
+            None,
+            window,
+            cx,
+        );
+    }
+
+    fn any_running(&self, cx: &App) -> bool {
+        self.tabs.iter().flat_map(Tab::views).any(|v| v.read(cx).has_running_job())
+    }
+
+    fn request_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let safety = cx.global::<AppState>().settings.safety.clone();
+        if !needs_confirm(safety.confirm_quit, self.any_running(cx)) {
+            return self.quit(window, cx);
+        }
+        let sessions = self.tabs.iter().map(|t| t.views().len()).sum::<usize>();
+        self.confirm(
+            "Quit RedShell?",
+            format!("{sessions} session(s) will end. Open tabs are restored next time, with their scrollback."),
+            "Quit",
+            ConfirmAction::Quit,
+            safety.typed_confirmation,
+            window,
+            cx,
+        );
+    }
+
+    /// Called by the platform when the window's close button is pressed.
+    fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.allow_close {
+            return true;
+        }
+        let safety = cx.global::<AppState>().settings.safety.clone();
+        if !needs_confirm(safety.confirm_close_window, self.any_running(cx)) {
+            self.persist(window, cx);
+            return true;
+        }
+        self.confirm(
+            "Close this window?",
+            "All tabs in this window will end. They are restored the next time RedShell starts.",
+            "Close window",
+            ConfirmAction::CloseWindow,
+            safety.typed_confirmation,
+            window,
+            cx,
+        );
+        false
+    }
+
+    fn quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.persist(window, cx);
+        cx.global_mut::<AppState>().emit(AppEvent::Quitting);
+        if let Some(h) = &cx.global::<AppState>().history {
+            h.flush();
+        }
+        self.allow_close = true;
+        cx.quit();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn confirm(
+        &mut self,
+        title: impl Into<SharedString>,
+        body: impl Into<SharedString>,
+        label: &str,
+        action: ConfirmAction,
+        typed: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let label = label.to_owned();
+        let dialog = cx.new(|cx| ConfirmDialog::new(title, body, label, action, typed, window, cx));
+        let sub = cx.subscribe_in(&dialog, window, |this, _, ev: &ConfirmEvent, window, cx| {
+            this.close_overlay(window, cx);
+            if let ConfirmEvent::Confirmed(action) = ev {
+                this.on_confirmed(action.clone(), window, cx);
+            }
+        });
+        self.set_overlay(Overlay::Confirm(dialog), Some(sub), cx);
+    }
+
+    fn on_confirmed(&mut self, action: ConfirmAction, window: &mut Window, cx: &mut Context<Self>) {
+        match action {
+            ConfirmAction::CloseTab(id) => {
+                if let Some(i) = self.tabs.iter().position(|t| t.id == id) {
+                    self.remove_tab(i, window, cx);
+                }
+            }
+            ConfirmAction::ClosePane(id) => self.remove_view(id, window, cx),
+            ConfirmAction::CloseWindow => {
+                self.persist(window, cx);
+                self.allow_close = true;
+                if cx.windows().len() <= 1 {
+                    self.quit(window, cx);
+                } else {
+                    window.remove_window();
+                }
+            }
+            ConfirmAction::Quit => self.quit(window, cx),
+            ConfirmAction::Paste(text) => {
+                if let Some(v) = self.active_view().cloned() {
+                    v.update(cx, |v, cx| {
+                        v.paste(&text);
+                        cx.notify();
+                    });
+                }
+            }
+            ConfirmAction::KillMux { target, session } => {
+                if let Some(client) = cx.global::<AppState>().mux_client(&target) {
+                    match client.kill(&session) {
+                        Ok(()) => self.toasts.push(ToastKind::Success, format!("Killed {session}"), None),
+                        Err(err) => {
+                            self.toasts.push(ToastKind::Error, "Could not kill session", Some(format!("{err:#}")))
+                        }
+                    }
+                }
+                self.refresh_sidebar_data(cx);
+            }
+        }
+    }
+
+    // ----- persistence -----------------------------------------------------------
+
+    fn live_session_ids(&self, cx: &App) -> Vec<SessionId> {
+        self.tabs.iter().flat_map(Tab::views).filter(|v| !v.read(cx).read_only).map(|v| v.read(cx).session).collect()
+    }
+
+    /// Records the open tabs of every window, so they come back on restart.
+    fn persist(&self, window: &Window, cx: &mut App) {
+        let Some(history) = cx.global::<AppState>().history.clone() else { return };
+        let mut ids = self.live_session_ids(cx);
+        let me = window.window_handle().window_id();
+        for handle in cx.windows() {
+            if handle.window_id() == me {
+                continue;
+            }
+            if let Some(ws) = handle.downcast::<Workspace>()
+                && let Ok(other) = ws.read(cx)
+            {
+                ids.extend(other.live_session_ids(cx));
+            }
+        }
+        for v in self.tabs.iter().flat_map(Tab::views) {
+            let v = v.read(cx);
+            if let Some(cwd) = v.current_dir() {
+                history.set_cwd(v.session, &cwd.display().to_string());
+            }
+        }
+        if let Err(err) = history.set_open_tabs(&ids) {
+            log::error!("persisting tabs: {err:#}");
+        }
+    }
+
+    fn restore_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let state = cx.global::<AppState>();
+        if !state.settings.history.restore_tabs {
+            return;
+        }
+        let Some(history) = state.history.clone() else { return };
+        let replay = state.settings.history.restore_scrollback;
+        let records = history.open_tabs().unwrap_or_default();
+        for record in records {
+            let mut profile = record.profile.clone();
+            if profile.command.program.is_empty() {
+                continue;
+            }
+            if profile.kind == LaunchKind::Shell
+                && let Some(cwd) = record.cwd.as_ref().map(std::path::PathBuf::from).filter(|p| p.is_dir())
+            {
+                profile.command.cwd = Some(cwd);
+            }
+            // Multiplexers redraw themselves on attach; replaying would duplicate.
+            let prelude =
+                (replay && profile.kind != LaunchKind::Multiplexer).then(|| restore_prelude(&history, &record));
+            self.open(LaunchRequest { profile, session: Some(record.id), prelude, read_only: false }, window, cx);
+        }
+    }
+
+    fn open_recording(&mut self, id: SessionId, live: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(history) = cx.global::<AppState>().history.clone() else { return };
+        let Ok(Some(record)) = history.session(id) else { return };
+        if live {
+            let mut profile = record.profile.clone();
+            if let Some(cwd) = record.cwd.as_ref().map(std::path::PathBuf::from).filter(|p| p.is_dir()) {
+                profile.command.cwd = Some(cwd);
+            }
+            let prelude = Some(restore_prelude(&history, &record));
+            self.open(LaunchRequest { profile, session: None, prelude, read_only: false }, window, cx);
+        } else {
+            let mut profile = record.profile.clone();
+            profile.name = format!("⟲ {}", record.title);
+            let bytes = history.load_output(id).unwrap_or_default();
+            self.open(LaunchRequest { profile, session: Some(id), prelude: Some(bytes), read_only: true }, window, cx);
+        }
+    }
+
+    // ----- events ----------------------------------------------------------------
+
+    fn on_view_event(
+        &mut self,
+        view: &Entity<TerminalView>,
+        ev: &TerminalViewEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let session = view.read(cx).session;
+        match ev {
+            TerminalViewEvent::Focused => {
+                if let Some(ti) = self.tabs.iter().position(|t| t.views().contains(view))
+                    && self.tabs[ti].active != *view
+                {
+                    self.tabs[ti].active = view.clone();
+                    self.activate(ti, window, cx);
+                }
+            }
+            TerminalViewEvent::TitleChanged => {
+                let title = view.read(cx).title();
+                cx.global_mut::<AppState>().emit(AppEvent::SessionTitleChanged { session, title });
+            }
+            TerminalViewEvent::CommandSubmitted(command) => {
+                cx.global_mut::<AppState>().emit(AppEvent::CommandSubmitted { session, command: command.clone() });
+            }
+            TerminalViewEvent::Exited(code) => {
+                cx.global_mut::<AppState>().emit(AppEvent::SessionExited { session, exit_code: *code });
+            }
+            TerminalViewEvent::Activity | TerminalViewEvent::Bell => {}
+        }
+        cx.notify();
+    }
+
+    fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ticks += 1;
+        if self.toasts.prune() {
+            cx.notify();
+        }
+        let actions = cx.global::<AppState>().drain_plugin_actions();
+        for (plugin, action) in actions {
+            self.apply_plugin_action(&plugin, action, window, cx);
+        }
+        if self.ticks.is_multiple_of(4) {
+            let changed = cx.global_mut::<AppState>().poll_changes();
+            if changed {
+                cx.global_mut::<AppState>().reload();
+                after_settings_change(cx);
+                self.toasts.push(ToastKind::Info, "Configuration reloaded", None);
+                cx.notify();
+            }
+            let appearance = window.appearance();
+            if appearance != self.appearance {
+                self.appearance = appearance;
+                apply_theme(cx);
+                cx.refresh_windows();
+            }
+        }
+        if self.ticks.is_multiple_of(40) && cx.global::<AppState>().settings.appearance.show_sidebar {
+            self.refresh_sidebar_data(cx);
+        }
+    }
+
+    fn refresh_sidebar_data(&mut self, cx: &mut Context<Self>) {
+        let state = cx.global::<AppState>();
+        if let Some(h) = &state.history {
+            self.recent = h.list_sessions(8, 0).unwrap_or_default();
+        }
+        let client = state.local_mux();
+        if !client.locally_available() {
+            self.mux_cache.clear();
+            return;
+        }
+        let task = cx.background_executor().spawn(async move { client.sessions().unwrap_or_default() });
+        cx.spawn(async move |this, cx| {
+            let sessions = task.await;
+            this.update(cx, |this, cx| {
+                if this.mux_cache != sessions {
+                    this.mux_cache = sessions;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn apply_plugin_action(&mut self, plugin: &str, action: PluginAction, window: &mut Window, cx: &mut Context<Self>) {
+        match action {
+            PluginAction::Open { profile } => self.open_profile(profile, window, cx),
+            PluginAction::OpenProfile { id } => match cx.global::<AppState>().find_profile(&id) {
+                Some(p) => self.open_profile(p, window, cx),
+                None => self.toasts.push(ToastKind::Error, format!("{plugin}: unknown profile {id}"), None),
+            },
+            PluginAction::SendText { text } => {
+                if let Some(v) = self.active_view().cloned() {
+                    v.update(cx, |v, cx| {
+                        v.send_text(&text);
+                        cx.notify();
+                    });
+                }
+            }
+            PluginAction::Notify { text } => self.toasts.push(ToastKind::Info, text, Some(plugin.to_owned())),
+            PluginAction::SetTheme { theme } => update_settings(cx, |s| s.appearance.theme = theme),
+            PluginAction::RunCommand { command } => self.run_command(&command, window, cx),
+        }
+        cx.notify();
+    }
+
+    // ----- overlays ----------------------------------------------------------------
+
+    fn set_overlay(&mut self, overlay: Overlay, sub: Option<Subscription>, cx: &mut Context<Self>) {
+        self.overlay = Some(overlay);
+        self.overlay_sub = sub;
+        cx.notify();
+    }
+
+    fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.overlay = None;
+        self.overlay_sub = None;
+        if let Some(id) = self.preview_theme.take() {
+            let state = cx.global::<AppState>();
+            let theme = ActiveTheme::new(state.themes.resolve(&id).clone(), &state.settings.appearance);
+            cx.set_global(theme);
+            cx.refresh_windows();
+        }
+        self.activate(self.active, window, cx);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn open_picker(
+        &mut self,
+        kind: PickerKind,
+        title: &str,
+        placeholder: &str,
+        items: Vec<PickerItem>,
+        select: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let title = title.to_owned();
+        let picker = cx.new(|cx| {
+            let mut p = Picker::new(kind, title, placeholder, items, window, cx);
+            if let Some(id) = &select {
+                p.select_id(id);
+            }
+            p
+        });
+        let sub = cx.subscribe_in(&picker, window, Self::on_picker_event);
+        self.set_overlay(Overlay::Picker(picker), Some(sub), cx);
+    }
+
+    fn on_picker_event(&mut self, _p: &Entity<Picker>, ev: &PickerEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match ev.clone() {
+            PickerEvent::Highlighted { kind: PickerKind::Themes, id } => {
+                if self.preview_theme.is_none() {
+                    self.preview_theme = Some(cx.theme().theme.id.clone());
+                }
+                let state = cx.global::<AppState>();
+                let theme = ActiveTheme::new(state.themes.resolve(&id).clone(), &state.settings.appearance);
+                cx.set_global(theme);
+                cx.refresh_windows();
+            }
+            PickerEvent::Highlighted { .. } => {}
+            PickerEvent::Dismissed { .. } => self.close_overlay(window, cx),
+            PickerEvent::Confirmed { kind, id, strong } => {
+                self.preview_theme = None;
+                self.close_overlay(window, cx);
+                match kind {
+                    PickerKind::Commands => self.run_command(&id, window, cx),
+                    PickerKind::Launch => {
+                        if let Some(p) = cx.global::<AppState>().find_profile(&id) {
+                            self.open_profile(p, window, cx);
+                        }
+                    }
+                    PickerKind::Themes => update_settings(cx, |s| s.appearance.theme = id),
+                    PickerKind::Snippets => {
+                        let snippet = cx
+                            .global::<AppState>()
+                            .plugins
+                            .contributions()
+                            .snippets
+                            .iter()
+                            .find(|s| s.name == id)
+                            .cloned();
+                        if let (Some(s), Some(v)) = (snippet, self.active_view().cloned()) {
+                            v.update(cx, |v, cx| {
+                                v.send_text(&s.text);
+                                cx.notify();
+                            });
+                        }
+                    }
+                    PickerKind::History => {
+                        if let Ok(uuid) = id.parse() {
+                            self.open_recording(uuid, strong, window, cx);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn command_items(&self, cx: &App) -> Vec<PickerItem> {
+        let keys = keymap(&cx.global::<AppState>().settings.keybindings);
+        let mut items: Vec<PickerItem> = COMMANDS
+            .iter()
+            .map(|c| PickerItem {
+                id: c.id.into(),
+                glyph: "⌘".into(),
+                title: format!("{}: {}", c.category, c.title),
+                subtitle: String::new(),
+                kbd: key_for(c.id, &keys),
+                dimmed: false,
+                keywords: c.id.into(),
+            })
+            .collect();
+        for c in &cx.global::<AppState>().plugins.contributions().commands {
+            items.push(PickerItem {
+                id: c.id.clone(),
+                glyph: "◆".into(),
+                title: c.label(),
+                subtitle: c.plugin.clone().unwrap_or_default(),
+                ..Default::default()
+            });
+        }
+        items
+    }
+
+    fn profile_items(profiles: Vec<LaunchProfile>) -> Vec<PickerItem> {
+        profiles
+            .into_iter()
+            .map(|p| PickerItem {
+                glyph: glyph(p.kind).into(),
+                title: p.name.clone(),
+                subtitle: format!(
+                    "{} · {}",
+                    p.kind.label(),
+                    if p.description.is_empty() { p.command.display() } else { p.description.clone() }
+                ),
+                dimmed: !p.available,
+                keywords: p.command.display(),
+                id: p.id,
+                kbd: None,
+            })
+            .collect()
+    }
+
+    fn history_items(&self, cx: &App) -> Vec<PickerItem> {
+        let Some(h) = &cx.global::<AppState>().history else { return Vec::new() };
+        h.list_sessions(200, 0)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|r| PickerItem {
+                id: r.id.to_string(),
+                glyph: glyph(r.profile.kind).into(),
+                title: r.title.clone(),
+                subtitle: format!(
+                    "{} · {} · {}",
+                    r.profile.name,
+                    r.started().format("%b %d %H:%M"),
+                    human_bytes(r.bytes)
+                ),
+                keywords: r.cwd.clone().unwrap_or_default(),
+                ..Default::default()
+            })
+            .collect()
+    }
+
+    fn import_theme_from_clipboard(&mut self, cx: &mut Context<Self>) {
+        let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) else {
+            self.toasts.push(
+                ToastKind::Error,
+                "Clipboard is empty",
+                Some("Copy the CSS from tweakcn.com → Code first.".into()),
+            );
+            return;
+        };
+        let id = format!("imported-{}", chrono::Local::now().format("%Y%m%d-%H%M%S"));
+        let themes = redshell_theme::import_css(&text, &id, "Imported");
+        if themes.is_empty() {
+            self.toasts.push(
+                ToastKind::Error,
+                "No theme found in clipboard",
+                Some("Expected CSS with --background, --primary, … variables.".into()),
+            );
+            return;
+        }
+        let path = cx.global::<AppState>().paths.themes_dir().join(format!("{id}.css"));
+        if let Err(err) = std::fs::write(&path, text) {
+            self.toasts.push(ToastKind::Error, "Could not save theme", Some(err.to_string()));
+            return;
+        }
+        let dark = themes.iter().find(|t| t.is_dark()).or(themes.first()).map(|t| t.id.clone()).unwrap_or_default();
+        cx.global_mut::<AppState>().reload();
+        update_settings(cx, |s| s.appearance.theme = dark);
+        self.toasts.push(ToastKind::Success, "Theme imported", Some(path.display().to_string()));
+    }
+
+    fn editor_profile(path: &std::path::Path) -> LaunchProfile {
+        let editor = std::env::var("VISUAL").or_else(|_| std::env::var("EDITOR")).unwrap_or_else(|_| {
+            if cfg!(windows) {
+                "notepad.exe".into()
+            } else if which::which("nano").is_ok() {
+                "nano".into()
+            } else {
+                "vi".into()
+            }
+        });
+        let mut parts = editor.split_whitespace().map(str::to_owned);
+        let program = parts.next().unwrap_or_else(|| "vi".into());
+        LaunchProfile {
+            id: "editor:config".into(),
+            name: "config.toml".into(),
+            kind: LaunchKind::Shell,
+            description: "Editing configuration".into(),
+            available: true,
+            command: CommandSpec::new(program).args(parts).arg(path.display().to_string()),
+        }
+    }
+
+    // ----- rendering helpers -------------------------------------------------------
+
+    fn render_tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let t = cx.theme().clone();
+        let ui = *t.ui();
+        let tabs = self.tabs.iter().enumerate().map(|(i, tab)| {
+            let active = i == self.active;
+            let view = tab.active.read(cx);
+            let title = view.title();
+            let kind = view.kind();
+            let activity = tab.views().iter().any(|v| v.read(cx).has_activity);
+            let exited = view.exited.is_some() && !view.read_only;
+            let panes = tab.views().len();
+            div()
+                .id(("tab", tab.id))
+                .group("tab")
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(8.))
+                .h(px(30.))
+                .max_w(px(240.))
+                .pl(px(10.))
+                .pr(px(6.))
+                .rounded(t.radius_md())
+                .cursor_pointer()
+                .text_size(t.text_sm())
+                .when(active, |d| d.bg(ui.background).shadow_sm().border_1().border_color(ui.border))
+                .when(!active, |d| d.text_color(ui.muted_foreground).hover(|s| s.bg(alpha(ui.accent, 0.6))))
+                .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, window, cx| {
+                    if ev.click_count() >= 2 {
+                        this.active = i;
+                        this.run_command("tab.rename", window, cx);
+                    } else {
+                        this.activate(i, window, cx);
+                    }
+                }))
+                .on_mouse_down(
+                    MouseButton::Middle,
+                    cx.listener(move |this, _, window, cx| this.request_close_tab(i, window, cx)),
+                )
+                .child(div().text_color(if active { ui.primary } else { ui.muted_foreground }).child(glyph(kind)))
+                .child(div().flex_1().min_w_0().whitespace_nowrap().text_ellipsis().child(SharedString::from(title)))
+                .when(panes > 1, |d| d.child(Badge::new(format!("{panes}")).variant(BadgeVariant::Outline)))
+                .when(activity && !active, |d| d.child(div().size(px(6.)).rounded_full().bg(ui.primary)))
+                .when(exited, |d| d.child(div().size(px(6.)).rounded_full().bg(ui.muted_foreground)))
+                .child(
+                    div()
+                        .id(("close", tab.id))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(18.))
+                        .rounded(t.radius_sm())
+                        .text_color(ui.muted_foreground)
+                        .invisible()
+                        .when(active, |d| d.visible())
+                        .group_hover("tab", |s| s.visible())
+                        .hover(|s| s.bg(ui.accent).text_color(ui.foreground))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.request_close_tab(i, window, cx)
+                        }))
+                        .child("×"),
+                )
+        });
+        div()
+            .id("tab-bar")
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(4.))
+            .h(px(40.))
+            .px(px(8.))
+            .bg(ui.sidebar)
+            .border_b_1()
+            .border_color(ui.border)
+            .overflow_x_scroll()
+            .children(tabs)
+            .child(
+                Button::new("new-tab")
+                    .icon("+")
+                    .size(ButtonSize::Icon)
+                    .variant(ButtonVariant::Ghost)
+                    .on_click(cx.listener(|this, _, w, cx| this.run_command("tab.new", w, cx))),
+            )
+            .child(
+                Button::new("launch")
+                    .icon("⌄")
+                    .size(ButtonSize::Icon)
+                    .variant(ButtonVariant::Ghost)
+                    .on_click(cx.listener(|this, _, w, cx| this.run_command("palette.launch", w, cx))),
+            )
+    }
+
+    fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let t = cx.theme().clone();
+        let ui = *t.ui();
+        let state = cx.global::<AppState>();
+        let width = px(state.settings.appearance.sidebar_width);
+        let recording = state.history.is_some();
+
+        let open_tabs = self
+            .tabs
+            .iter()
+            .enumerate()
+            .map(|(i, tab)| {
+                let v = tab.active.read(cx);
+                let sub = v.cwd.clone().unwrap_or_else(|| v.profile.description.clone());
+                ListItem::new(("side-tab", tab.id), v.title())
+                    .glyph(glyph(v.kind()))
+                    .subtitle(sub)
+                    .dense(true)
+                    .selected(i == self.active)
+                    .when(tab.views().iter().any(|v| v.read(cx).has_activity), |l| {
+                        l.end(div().size(px(6.)).rounded_full().bg(ui.primary))
+                    })
+                    .on_click(cx.listener(move |this, _, w, cx| this.activate(i, w, cx)))
+            })
+            .collect::<Vec<_>>();
+
+        let launch_row = |p: LaunchProfile, cx: &mut Context<Self>| {
+            let id = SharedString::from(format!("side-{}", p.id));
+            let available = p.available;
+            ListItem::new(id, p.name.clone())
+                .glyph(glyph(p.kind))
+                .subtitle(p.description.clone())
+                .dense(true)
+                .dimmed(!available)
+                .on_click(cx.listener(move |this, _, w, cx| this.open_profile(p.clone(), w, cx)))
+        };
+
+        let shells: Vec<LaunchProfile> = state
+            .all_profiles()
+            .into_iter()
+            .filter(|p| matches!(p.kind, LaunchKind::Shell | LaunchKind::Plugin))
+            .collect();
+        let agents = state.profiles_of(LaunchKind::Agent);
+        let hosts = state.profiles_of(LaunchKind::Ssh);
+        let mux_program = state.local_mux().mux.program();
+        let mux_sessions = self.mux_cache.clone();
+        let recent = self.recent.clone();
+
+        let shell_rows: Vec<_> = shells.into_iter().map(|p| launch_row(p, cx)).collect();
+        let agent_rows: Vec<_> = agents.into_iter().map(|p| launch_row(p, cx)).collect();
+        let host_rows: Vec<_> = hosts.into_iter().map(|p| launch_row(p, cx)).collect();
+        let mux_rows: Vec<_> = mux_sessions
+            .into_iter()
+            .map(|s| {
+                let name = s.name.clone();
+                ListItem::new(SharedString::from(format!("mux-{}", s.name)), s.name.clone())
+                    .glyph("▦")
+                    .subtitle(format!("{} window(s){}", s.windows, if s.attached { " · attached" } else { "" }))
+                    .dense(true)
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        let p = cx.global::<AppState>().local_mux().attach_profile(&name);
+                        this.open_profile(p, w, cx);
+                    }))
+            })
+            .collect();
+        let recent_rows: Vec<_> = recent
+            .into_iter()
+            .map(|r| {
+                let id = r.id;
+                ListItem::new(SharedString::from(format!("recent-{}", r.id)), r.title.clone())
+                    .glyph("⟲")
+                    .subtitle(format!("{} · {}", r.profile.name, r.started().format("%b %d %H:%M")))
+                    .dense(true)
+                    .on_click(cx.listener(move |this, _, w, cx| this.open_recording(id, false, w, cx)))
+            })
+            .collect();
+
+        let header_button = |id: &'static str, icon: &'static str, cmd: &'static str, cx: &mut Context<Self>| {
+            Button::new(id)
+                .icon(icon)
+                .size(ButtonSize::Xs)
+                .variant(ButtonVariant::Ghost)
+                .on_click(cx.listener(move |this, _, w, cx| this.run_command(cmd, w, cx)))
+        };
+        let section = |label: &str, action: Option<AnyElement>, cx: &App| {
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .pr(px(6.))
+                .child(section_label(label.to_owned(), cx))
+                .children(action)
+        };
+
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w(width)
+            .h_full()
+            .bg(ui.sidebar)
+            .text_color(ui.sidebar_foreground)
+            .border_r_1()
+            .border_color(ui.sidebar_border)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .h(px(40.))
+                    .px(px(14.))
+                    .border_b_1()
+                    .border_color(ui.sidebar_border)
+                    .child(div().size(px(10.)).rounded_full().bg(ui.primary).shadow_sm())
+                    .child(div().flex_1().font_weight(FontWeight::BOLD).text_size(t.ui_size + px(1.)).child("RedShell"))
+                    .when(recording, |d| d.child(Badge::new("● rec").variant(BadgeVariant::Primary)))
+                    .child(header_button("side-search", "⌕", "session.search", cx))
+                    .child(header_button("side-settings", "⚙", "settings.open", cx)),
+            )
+            .child(
+                div()
+                    .id("sidebar-scroll")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .px(px(6.))
+                    .pb(px(12.))
+                    .child(section("Open sessions", None, cx))
+                    .children(open_tabs)
+                    .child(section("Shells", None, cx))
+                    .children(shell_rows)
+                    .child(section(
+                        "AI agents",
+                        Some(header_button("side-agent", "+", "agent.launch", cx).into_any_element()),
+                        cx,
+                    ))
+                    .children(agent_rows)
+                    .child(section(
+                        "SSH hosts",
+                        Some(header_button("side-ssh", "+", "ssh.connect", cx).into_any_element()),
+                        cx,
+                    ))
+                    .children(host_rows)
+                    .when(host_rows_empty(cx), |d| {
+                        d.child(
+                            div()
+                                .px(px(10.))
+                                .text_size(t.text_xs())
+                                .text_color(ui.muted_foreground)
+                                .child("Add hosts in ~/.ssh/config or [[ssh.hosts]]"),
+                        )
+                    })
+                    .child(section(
+                        mux_program,
+                        Some(header_button("side-mux", "⋯", "mux.manage", cx).into_any_element()),
+                        cx,
+                    ))
+                    .children(mux_rows)
+                    .child(section(
+                        "Recent",
+                        Some(header_button("side-hist", "⋯", "session.history", cx).into_any_element()),
+                        cx,
+                    ))
+                    .children(recent_rows),
+            )
+    }
+
+    fn render_status_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let t = cx.theme().clone();
+        let ui = *t.ui();
+        let keys = keymap(&cx.global::<AppState>().settings.keybindings);
+        let palette_key = key_for("palette.commands", &keys).unwrap_or_default();
+        let search_key = key_for("session.search", &keys).unwrap_or_default();
+        let (left, size) = match self.active_view() {
+            Some(v) => {
+                let v = v.read(cx);
+                let mut left = format!("{} {}", glyph(v.kind()), v.profile.name);
+                if let Some(cwd) = &v.cwd {
+                    left.push_str(&format!("  ·  {cwd}"));
+                }
+                let size = v.grid_size().map(|s| format!("{}×{}", s.cols, s.rows)).unwrap_or_default();
+                (left, size)
+            }
+            None => (String::new(), String::new()),
+        };
+        let theme_name = t.theme.name.clone();
+        let _ = window;
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(14.))
+            .h(px(24.))
+            .px(px(12.))
+            .bg(ui.sidebar)
+            .border_t_1()
+            .border_color(ui.border)
+            .text_size(t.text_xs())
+            .text_color(ui.muted_foreground)
+            .child(div().flex_1().whitespace_nowrap().text_ellipsis().child(SharedString::from(left)))
+            .child(SharedString::from(size))
+            .child(SharedString::from(theme_name))
+            .child(div().flex().gap(px(4.)).items_center().child(Kbd::new(search_key)).child("search"))
+            .child(div().flex().gap(px(4.)).items_center().child(Kbd::new(palette_key)).child("commands"))
+    }
+
+    fn render_plugins(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = cx.theme().clone();
+        let ui = *t.ui();
+        let state = cx.global::<AppState>();
+        let plugins: Vec<_> = state.plugins.plugins().cloned().collect();
+        let dir = state.paths.plugins_dir().display().to_string();
+        let this = cx.entity().downgrade();
+        Modal::new("plugins")
+            .width(px(560.))
+            .on_backdrop_click(move |w, cx| {
+                this.update(cx, |this, cx| this.close_overlay(w, cx)).ok();
+            })
+            .child(modal_header("Plugins", Some(format!("Drop plugin folders into {dir}").into()), cx))
+            .child(div().p(px(12.)).flex().flex_col().gap(px(4.)).children(plugins.into_iter().map(|p| {
+                ListItem::new(SharedString::from(format!("plugin-{}", p.id)), format!("{} {}", p.name, p.version))
+                    .glyph("◆")
+                    .subtitle(if p.description.is_empty() { p.id.clone() } else { p.description.clone() })
+            })))
+            .child(div().px(px(24.)).pb(px(16.)).text_size(t.text_xs()).text_color(ui.muted_foreground).child("Plugins contribute commands, launch profiles, themes and snippets via plugin.toml, and may run a hook process (any language) that receives events as JSON lines."))
+            .into_any_element()
+    }
+}
+
+fn host_rows_empty(cx: &App) -> bool {
+    cx.global::<AppState>().ssh.hosts().is_empty()
+}
+
+fn replace_leaf(node: &mut PaneNode, target: EntityId, new: Entity<TerminalView>) -> bool {
+    match node {
+        PaneNode::Leaf(v) if v.entity_id() == target => {
+            *v = new;
+            true
+        }
+        PaneNode::Leaf(_) => false,
+        PaneNode::Split(_, children) => children.iter_mut().any(|c| replace_leaf(c, target, new.clone())),
+    }
+}
+
+/// Recorded output (tail) + mode reset + a dim separator.
+fn restore_prelude(history: &redshell_history::HistoryStore, record: &SessionRecord) -> Vec<u8> {
+    let mut bytes = history.load_output(record.id).unwrap_or_default();
+    if bytes.len() > MAX_PRELUDE {
+        bytes.drain(..bytes.len() - MAX_PRELUDE);
+    }
+    bytes.extend_from_slice(b"\x1b[?1049l\x1b[?25h\x1b[0m\r\n");
+    let stamp = chrono::Local::now().format("%Y-%m-%d %H:%M");
+    bytes.extend_from_slice(format!("\x1b[2m── restored by RedShell · {stamp} ──\x1b[0m\r\n").as_bytes());
+    bytes
+}
+
+impl CommandTarget for Workspace {
+    fn run_command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // Plugin commands are namespaced `<plugin>.<command>`.
+        if !COMMANDS.iter().any(|c| c.id == id) {
+            if !cx.global_mut::<AppState>().plugins.run_command(id) {
+                self.toasts.push(ToastKind::Error, format!("Unknown command {id}"), None);
+            }
+            cx.notify();
+            return;
+        }
+        let active_view = self.active_view().cloned();
+        match id {
+            "tab.new" => {
+                let cwd = active_view.as_ref().and_then(|v| v.read(cx).current_dir());
+                let profile = cx.global::<AppState>().new_local_profile(cwd);
+                self.open(LaunchRequest::new(profile), window, cx);
+            }
+            "tab.close" => self.request_close_tab(self.active, window, cx),
+            "tab.duplicate" => {
+                if let Some(v) = active_view {
+                    let mut p = v.read(cx).profile.clone();
+                    if p.kind == LaunchKind::Shell {
+                        p.command.cwd = v.read(cx).current_dir();
+                    }
+                    self.open(LaunchRequest::new(p), window, cx);
+                }
+            }
+            "tab.rename" => {
+                let Some(tab) = self.tabs.get(self.active) else { return };
+                let tab_id = tab.id;
+                let current = tab.active.read(cx).title();
+                let input = cx.new(|cx| {
+                    let mut i = TextInput::new(cx).placeholder("Tab title (empty = automatic)");
+                    i.set_value(current, cx);
+                    i
+                });
+                input.read(cx).focus(window);
+                let sub = cx.subscribe_in(&input, window, |this, input, ev: &InputEvent, window, cx| match ev {
+                    InputEvent::Submit => {
+                        let title = input.read(cx).value().trim().to_owned();
+                        if let Some(Overlay::Rename(_, tab_id)) = &this.overlay {
+                            let tab_id = *tab_id;
+                            if let Some(tab) = this.tabs.iter().find(|t| t.id == tab_id) {
+                                let view = tab.active.clone();
+                                let session = view.read(cx).session;
+                                view.update(cx, |v, _| v.custom_title = (!title.is_empty()).then(|| title.clone()));
+                                if let Some(h) = &cx.global::<AppState>().history
+                                    && !title.is_empty()
+                                {
+                                    let _ = h.rename(session, &title);
+                                }
+                            }
+                        }
+                        this.close_overlay(window, cx);
+                    }
+                    InputEvent::Cancel => this.close_overlay(window, cx),
+                    _ => {}
+                });
+                self.set_overlay(Overlay::Rename(input, tab_id), Some(sub), cx);
+            }
+            "tab.next" => self.activate((self.active + 1) % self.tabs.len().max(1), window, cx),
+            "tab.prev" => {
+                self.activate((self.active + self.tabs.len().max(1) - 1) % self.tabs.len().max(1), window, cx)
+            }
+            "tab.move_left" if self.active > 0 => {
+                self.tabs.swap(self.active, self.active - 1);
+                self.active -= 1;
+                self.persist(window, cx);
+                cx.notify();
+            }
+            "tab.move_right" if self.active + 1 < self.tabs.len() => {
+                self.tabs.swap(self.active, self.active + 1);
+                self.active += 1;
+                self.persist(window, cx);
+                cx.notify();
+            }
+            "tab.move_left" | "tab.move_right" => {}
+            id if id.starts_with("tab.activate_") => {
+                let n: usize = id.trim_start_matches("tab.activate_").parse().unwrap_or(1);
+                let index = if n == 9 { self.tabs.len().saturating_sub(1) } else { n - 1 };
+                if index < self.tabs.len() {
+                    self.activate(index, window, cx);
+                }
+            }
+            "pane.split_right" => self.split(Axis::Horizontal, window, cx),
+            "pane.split_down" => self.split(Axis::Vertical, window, cx),
+            "pane.focus_next" => self.focus_pane(1, window, cx),
+            "pane.focus_prev" => self.focus_pane(-1, window, cx),
+            "pane.close" => self.request_close_pane(window, cx),
+            "palette.commands" => {
+                let items = self.command_items(cx);
+                self.open_picker(PickerKind::Commands, "Commands", "Type a command…", items, None, window, cx);
+            }
+            "palette.launch" => {
+                let items = Self::profile_items(cx.global::<AppState>().all_profiles());
+                self.open_picker(
+                    PickerKind::Launch,
+                    "Open",
+                    "Shells, agents, SSH hosts, plugin profiles…",
+                    items,
+                    None,
+                    window,
+                    cx,
+                );
+            }
+            "agent.launch" => {
+                let items = Self::profile_items(cx.global::<AppState>().profiles_of(LaunchKind::Agent));
+                self.open_picker(
+                    PickerKind::Launch,
+                    "AI agents",
+                    "Claude Code, Codex, Gemini…",
+                    items,
+                    None,
+                    window,
+                    cx,
+                );
+            }
+            "ssh.connect" => {
+                let items = Self::profile_items(cx.global::<AppState>().profiles_of(LaunchKind::Ssh));
+                self.open_picker(PickerKind::Launch, "SSH hosts", "Connect to…", items, None, window, cx);
+            }
+            "theme.select" => {
+                let items = cx
+                    .global::<AppState>()
+                    .themes
+                    .iter()
+                    .map(|th| PickerItem {
+                        id: th.id.clone(),
+                        glyph: if th.is_dark() { "◐".into() } else { "○".into() },
+                        title: th.name.clone(),
+                        subtitle: format!("{} · {}", if th.is_dark() { "dark" } else { "light" }, th.source),
+                        ..Default::default()
+                    })
+                    .collect();
+                let current = cx.theme().theme.id.clone();
+                self.open_picker(
+                    PickerKind::Themes,
+                    "Themes (live preview)",
+                    "Search themes…",
+                    items,
+                    Some(current),
+                    window,
+                    cx,
+                );
+            }
+            "theme.import_clipboard" => self.import_theme_from_clipboard(cx),
+            "snippet.insert" => {
+                let items = cx
+                    .global::<AppState>()
+                    .plugins
+                    .contributions()
+                    .snippets
+                    .iter()
+                    .map(|s| PickerItem {
+                        id: s.name.clone(),
+                        glyph: "✂".into(),
+                        title: s.name.clone(),
+                        subtitle: s.text.clone(),
+                        ..Default::default()
+                    })
+                    .collect();
+                self.open_picker(
+                    PickerKind::Snippets,
+                    "Snippets",
+                    "Insert into the terminal…",
+                    items,
+                    None,
+                    window,
+                    cx,
+                );
+            }
+            "session.search" => {
+                let Some(store) = cx.global::<AppState>().history.clone() else {
+                    self.toasts.push(
+                        ToastKind::Error,
+                        "History is disabled",
+                        Some("Enable [history] in settings.".into()),
+                    );
+                    return cx.notify();
+                };
+                let search = cx.new(|cx| SessionSearch::new(store, window, cx));
+                let sub = cx.subscribe_in(&search, window, |this, _, ev: &SearchEvent, window, cx| {
+                    this.close_overlay(window, cx);
+                    match ev {
+                        SearchEvent::View(id) => this.open_recording(*id, false, window, cx),
+                        SearchEvent::Restore(id) => this.open_recording(*id, true, window, cx),
+                        SearchEvent::Dismissed => {}
+                    }
+                });
+                self.set_overlay(Overlay::Search(search), Some(sub), cx);
+            }
+            "session.history" => {
+                let items = self.history_items(cx);
+                self.open_picker(
+                    PickerKind::History,
+                    "Session history",
+                    "Filter sessions… (↵ view, ctrl+↵ restore)",
+                    items,
+                    None,
+                    window,
+                    cx,
+                );
+            }
+            "session.export" => {
+                let state = cx.global::<AppState>();
+                if let (Some(h), Some(v)) = (state.history.clone(), active_view) {
+                    let (id, title) = (v.read(cx).session, v.read(cx).title());
+                    let safe: String =
+                        title.chars().map(|c| if c.is_alphanumeric() || c == '-' { c } else { '_' }).collect();
+                    let path = state
+                        .paths
+                        .exports_dir()
+                        .join(format!("{safe}-{}.cast", chrono::Local::now().format("%Y%m%d-%H%M%S")));
+                    h.flush();
+                    match h.export_asciicast(id, &path) {
+                        Ok(()) => {
+                            self.toasts.push(ToastKind::Success, "Session exported", Some(path.display().to_string()))
+                        }
+                        Err(err) => self.toasts.push(ToastKind::Error, "Export failed", Some(format!("{err:#}"))),
+                    }
+                }
+            }
+            "session.restart" => self.restart_active(window, cx),
+            "terminal.clear" => {
+                if let Some(t) = active_view.as_ref().and_then(|v| v.read(cx).terminal().cloned()) {
+                    t.clear_scrollback();
+                }
+            }
+            "terminal.copy" => {
+                if let Some(text) = active_view.and_then(|v| v.read(cx).terminal().and_then(|t| t.selection_text())) {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                }
+            }
+            "terminal.paste" => {
+                let Some(v) = active_view else { return };
+                let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) else { return };
+                let guard = cx.global::<AppState>().settings.safety.confirm_multiline_paste;
+                if guard && text.trim_end().contains('\n') && !v.read(cx).bracketed_paste() {
+                    let lines = text.trim_end().lines().count();
+                    let preview: String = text.lines().take(6).collect::<Vec<_>>().join("\n");
+                    self.confirm(
+                        format!("Paste {lines} lines?"),
+                        preview,
+                        "Paste",
+                        ConfirmAction::Paste(text),
+                        None,
+                        window,
+                        cx,
+                    );
+                } else {
+                    v.update(cx, |v, cx| {
+                        v.paste(&text);
+                        cx.notify();
+                    });
+                }
+            }
+            "terminal.select_all" => {
+                if let Some(t) = active_view.as_ref().and_then(|v| v.read(cx).terminal().cloned()) {
+                    t.select_all();
+                }
+            }
+            "terminal.page_up" | "terminal.page_down" | "terminal.scroll_top" | "terminal.scroll_bottom" => {
+                if let Some(t) = active_view.as_ref().and_then(|v| v.read(cx).terminal().cloned()) {
+                    match id {
+                        "terminal.page_up" => t.scroll_page(true),
+                        "terminal.page_down" => t.scroll_page(false),
+                        "terminal.scroll_top" => t.scroll_to(true),
+                        _ => t.scroll_to(false),
+                    }
+                }
+            }
+            "view.zoom_in" => update_settings(cx, |s| s.appearance.font_size += 1.0),
+            "view.zoom_out" => update_settings(cx, |s| s.appearance.font_size -= 1.0),
+            "view.zoom_reset" => update_settings(cx, |s| {
+                s.appearance.font_size = redshell_core::settings::AppearanceSettings::default().font_size
+            }),
+            "view.toggle_sidebar" => update_settings(cx, |s| s.appearance.show_sidebar = !s.appearance.show_sidebar),
+            "view.toggle_fullscreen" => window.toggle_fullscreen(),
+            "settings.open" => {
+                let view = cx.new(|cx| SettingsView::new(window, cx));
+                let sub = cx.subscribe_in(&view, window, |this, _, ev: &SettingsEvent, window, cx| match ev {
+                    SettingsEvent::Close => this.close_overlay(window, cx),
+                    SettingsEvent::EditFile => {
+                        this.close_overlay(window, cx);
+                        this.run_command("settings.edit_file", window, cx);
+                    }
+                    SettingsEvent::ImportTheme => this.import_theme_from_clipboard(cx),
+                    SettingsEvent::RevealConfig => this.run_command("settings.reveal", window, cx),
+                });
+                self.set_overlay(Overlay::Settings(view), Some(sub), cx);
+            }
+            "settings.edit_file" => {
+                let path = cx.global::<AppState>().paths.settings_file();
+                self.open(LaunchRequest::new(Self::editor_profile(&path)), window, cx);
+            }
+            "settings.reload" => {
+                cx.global_mut::<AppState>().reload();
+                after_settings_change(cx);
+                self.toasts.push(ToastKind::Info, "Configuration reloaded", None);
+            }
+            "settings.reveal" => {
+                let dir = cx.global::<AppState>().paths.config_dir.clone();
+                cx.reveal_path(&dir);
+            }
+            "mux.manage" => {
+                let view = cx.new(|cx| MuxManager::new(window, cx));
+                let sub = cx.subscribe_in(&view, window, |this, _, ev: &MuxEvent, window, cx| match ev {
+                    MuxEvent::Attach(profile) => {
+                        this.close_overlay(window, cx);
+                        this.open_profile(profile.clone(), window, cx);
+                    }
+                    MuxEvent::RequestKill { target, session } => {
+                        this.close_overlay(window, cx);
+                        this.confirm(
+                            format!("Kill session “{session}”?"),
+                            "Every program running inside it is terminated. This cannot be undone.",
+                            "Kill session",
+                            ConfirmAction::KillMux { target: target.clone(), session: session.clone() },
+                            None,
+                            window,
+                            cx,
+                        );
+                    }
+                    MuxEvent::Close => this.close_overlay(window, cx),
+                });
+                self.set_overlay(Overlay::Mux(view), Some(sub), cx);
+            }
+            "plugins.list" => self.set_overlay(Overlay::Plugins, None, cx),
+            "app.new_window" => crate::open_window(false, cx),
+            "app.quit" => self.request_quit(window, cx),
+            other => log::warn!("unhandled command {other}"),
+        }
+        cx.notify();
+    }
+}
+
+impl Focusable for Workspace {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for Workspace {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = cx.theme().clone();
+        let ui = *t.ui();
+        let a = cx.global::<AppState>().settings.appearance.clone();
+
+        if let Some(tab) = self.tabs.get(self.active) {
+            let title = format!("{} — RedShell", Self::tab_title(tab, cx));
+            window.set_window_title(&title);
+        }
+
+        let panes: AnyElement = match self.tabs.get(self.active) {
+            Some(tab) => {
+                let multi = tab.views().len() > 1;
+                tab.root.render(tab.active.entity_id(), multi, cx)
+            }
+            None => div().into_any_element(),
+        };
+
+        let background = a.background_image.clone().map(|path| {
+            let path = if let Some(rest) = path.to_str().and_then(|p| p.strip_prefix("~/")) {
+                std::env::var("HOME").map(|h| std::path::PathBuf::from(h).join(rest)).unwrap_or(path)
+            } else {
+                path
+            };
+            let fit = match a.background_image_fit {
+                redshell_core::settings::ImageFit::Cover => ObjectFit::Cover,
+                redshell_core::settings::ImageFit::Contain => ObjectFit::Contain,
+                redshell_core::settings::ImageFit::Fill => ObjectFit::Fill,
+                redshell_core::settings::ImageFit::None => ObjectFit::None,
+            };
+            div().absolute().inset_0().opacity(a.background_image_opacity).child(img(path).size_full().object_fit(fit))
+        });
+
+        let main = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .when(a.tab_bar == TabBarPosition::Top, |d| d.child(self.render_tab_bar(cx)))
+            .child(div().relative().flex().flex_1().min_h_0().children(background).child(panes))
+            .when(a.tab_bar == TabBarPosition::Bottom, |d| d.child(self.render_tab_bar(cx)));
+
+        let overlay: Option<AnyElement> = match &self.overlay {
+            Some(Overlay::Picker(p)) => Some(p.clone().into_any_element()),
+            Some(Overlay::Search(s)) => Some(s.clone().into_any_element()),
+            Some(Overlay::Confirm(c)) => Some(c.clone().into_any_element()),
+            Some(Overlay::Settings(s)) => Some(s.clone().into_any_element()),
+            Some(Overlay::Mux(m)) => Some(m.clone().into_any_element()),
+            Some(Overlay::Plugins) => Some(self.render_plugins(cx)),
+            Some(Overlay::Rename(input, _)) => {
+                let this = cx.entity().downgrade();
+                Some(
+                    Modal::new("rename")
+                        .top()
+                        .width(px(420.))
+                        .on_backdrop_click(move |w, cx| {
+                            this.update(cx, |this, cx| this.close_overlay(w, cx)).ok();
+                        })
+                        .child(modal_header("Rename tab", None, cx))
+                        .child(div().px(px(24.)).pb(px(20.)).pt(px(4.)).child(input.clone()))
+                        .into_any_element(),
+                )
+            }
+            None => None,
+        };
+
+        let root = div()
+            .id("workspace")
+            .key_context("Workspace")
+            .track_focus(&self.focus)
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(ui.background.with_alpha(if a.window_background == redshell_core::settings::WindowBackground::Opaque {
+                1.0
+            } else {
+                a.background_opacity
+            }))
+            .text_color(ui.foreground)
+            .font_family(t.ui_font.clone())
+            .text_size(t.ui_size)
+            .child(
+                div().flex().flex_1().min_h_0().when(a.show_sidebar, |d| d.child(self.render_sidebar(cx))).child(main),
+            )
+            .when(a.show_status_bar, |d| d.child(self.render_status_bar(window, cx)))
+            .children(overlay)
+            .when(!self.toasts.is_empty(), |d| d.child(self.toasts.render(cx)));
+        register_actions(root, cx)
+    }
+}

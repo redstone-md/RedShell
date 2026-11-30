@@ -1,0 +1,30 @@
+[package]
+name = "redshell-app"
+description = "RedShell: a fast, modular, plugin-friendly terminal and shell workspace."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "redshell"
+path = "src/main.rs"
+
+[dependencies]
+redshell-core.workspace = true
+redshell-theme = { workspace = true, features = ["gpui"] }
+redshell-terminal.workspace = true
+redshell-history.workspace = true
+redshell-remote.workspace = true
+redshell-agents.workspace = true
+redshell-plugin.workspace = true
+redshell-ui.workspace = true
+gpui.workspace = true
+anyhow.workspace = true
+log.workspace = true
+env_logger.workspace = true
+parking_lot.workspace = true
+crossbeam-channel.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+futures = "0.3"
+which.workspace = true

@@ -1,0 +1,844 @@
+//! A terminal pane: owns one [`Terminal`], paints its grid and turns input
+//! events into PTY bytes.
+
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use futures::StreamExt as _;
+use gpui::prelude::*;
+use gpui::{
+    App, Bounds, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, Font, FontFallbacks, FontStyle,
+    FontWeight, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
+    ScrollDelta, ScrollWheelEvent, SharedString, StrikethroughStyle, Task, TextRun, UnderlineStyle, Window, canvas,
+    div, fill, font, point, px, size,
+};
+use redshell_core::settings::CursorStyle;
+use redshell_core::{LaunchKind, LaunchProfile, SessionId};
+use redshell_terminal::{
+    CursorShape, GridSize, KeyMods, Snapshot, SnapshotOptions, TermMode, Terminal, TerminalEvent, TerminalOptions,
+    encode_key, encode_mouse,
+};
+use redshell_ui::{ThemeExt, alpha};
+
+use crate::state::AppState;
+
+/// How a pane should be created.
+#[derive(Clone)]
+pub struct LaunchRequest {
+    pub profile: LaunchProfile,
+    /// Reuse an existing history session id (restored tabs).
+    pub session: Option<SessionId>,
+    /// Scrollback replayed before the process starts.
+    pub prelude: Option<Vec<u8>>,
+    /// Viewer for a recorded session: no process is started.
+    pub read_only: bool,
+}
+
+impl LaunchRequest {
+    pub fn new(profile: LaunchProfile) -> Self {
+        Self { profile, session: None, prelude: None, read_only: false }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum TerminalViewEvent {
+    TitleChanged,
+    Exited(Option<i32>),
+    Activity,
+    Bell,
+    CommandSubmitted(String),
+    Focused,
+}
+
+/// Cell metrics and placement of the last painted frame (shared between
+/// the canvas and mouse handlers).
+#[derive(Debug, Clone, Copy, Default)]
+struct Layout {
+    origin: Point<Pixels>,
+    cell_width: Pixels,
+    line_height: Pixels,
+    cols: usize,
+    rows: usize,
+}
+
+impl Layout {
+    /// Viewport cell under `pos` plus whether it is in the right half.
+    fn cell_at(&self, pos: Point<Pixels>) -> (usize, usize, bool) {
+        if self.cell_width <= px(0.) || self.line_height <= px(0.) {
+            return (0, 0, false);
+        }
+        let x = ((pos.x - self.origin.x) / self.cell_width).max(0.0);
+        let y = ((pos.y - self.origin.y) / self.line_height).max(0.0);
+        let col = (x.floor() as usize).min(self.cols.saturating_sub(1));
+        let line = (y.floor() as usize).min(self.rows.saturating_sub(1));
+        (line, col, x.fract() > 0.5)
+    }
+}
+
+/// Font and colour settings captured for one frame.
+#[derive(Clone)]
+struct PaintStyle {
+    font: Font,
+    font_size: Pixels,
+    line_height_mul: f32,
+    padding: Pixels,
+    bg_opacity: f32,
+    dim: f32,
+    snapshot: SnapshotOptions,
+    selection_hint: Hsla,
+}
+
+pub struct TerminalView {
+    pub session: SessionId,
+    pub profile: LaunchProfile,
+    terminal: Option<Rc<Terminal>>,
+    pub error: Option<String>,
+    pub read_only: bool,
+    title: Option<String>,
+    pub custom_title: Option<String>,
+    pub cwd: Option<String>,
+    pub exited: Option<Option<i32>>,
+    pub has_activity: bool,
+    focus: FocusHandle,
+    layout: Rc<Cell<Layout>>,
+    blink_on: bool,
+    last_input: Instant,
+    bell_until: Option<Instant>,
+    selecting: bool,
+    scroll_accum: f32,
+    pub active_in_tab: bool,
+    palette_theme: String,
+    _tasks: Vec<Task<()>>,
+}
+
+impl EventEmitter<TerminalViewEvent> for TerminalView {}
+
+impl Focusable for TerminalView {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl TerminalView {
+    pub fn new(request: LaunchRequest, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let state = cx.global::<AppState>();
+        let settings = state.settings.clone();
+        let palette = cx.theme().theme.terminal;
+        let session = request.session.unwrap_or_else(redshell_core::new_session_id);
+        let size = GridSize::default();
+
+        let observer: Option<Box<dyn redshell_core::SessionObserver>> = match (&state.history, request.read_only) {
+            (Some(history), false) => {
+                Some(Box::new(history.begin_session(session, &request.profile, size.cols, size.rows)))
+            }
+            _ => None,
+        };
+
+        let opts = TerminalOptions {
+            size,
+            scrollback: settings.terminal.scrollback_lines,
+            palette,
+            term_env: settings.terminal.term.clone(),
+            observer,
+            prelude: request.prelude.clone(),
+        };
+
+        let (terminal, error) = if request.read_only {
+            (Some(Rc::new(Terminal::detached(opts))), None)
+        } else {
+            let mut spec = request.profile.command.clone();
+            for (k, v) in &settings.terminal.env {
+                spec.env.entry(k.clone()).or_insert_with(|| v.clone());
+            }
+            spec.env.insert("REDSHELL_SESSION".into(), session.to_string());
+            match Terminal::spawn(&spec, opts) {
+                Ok(t) => (Some(Rc::new(t)), None),
+                Err(err) => (None, Some(format!("{err:#}"))),
+            }
+        };
+
+        let focus = cx.focus_handle();
+        let mut tasks = Vec::new();
+        if let Some(t) = &terminal {
+            tasks.push(Self::pump_events(t, cx));
+        }
+        tasks.push(Self::blink_loop(window, cx));
+
+        cx.on_focus(&focus, window, |this: &mut Self, _w, cx| {
+            this.has_activity = false;
+            cx.emit(TerminalViewEvent::Focused);
+            cx.notify();
+        })
+        .detach();
+
+        Self {
+            session,
+            profile: request.profile,
+            terminal,
+            error,
+            read_only: request.read_only,
+            title: None,
+            custom_title: None,
+            cwd: None,
+            exited: if request.read_only { Some(None) } else { None },
+            has_activity: false,
+            focus,
+            layout: Rc::new(Cell::new(Layout::default())),
+            blink_on: true,
+            last_input: Instant::now(),
+            bell_until: None,
+            selecting: false,
+            scroll_accum: 0.0,
+            active_in_tab: true,
+            palette_theme: cx.theme().theme.id.clone(),
+            _tasks: tasks,
+        }
+    }
+
+    /// Bridges the engine's blocking channel into the GPUI executor.
+    fn pump_events(terminal: &Rc<Terminal>, cx: &mut Context<Self>) -> Task<()> {
+        let (tx, mut rx) = futures::channel::mpsc::unbounded();
+        let source = terminal.events().clone();
+        std::thread::Builder::new()
+            .name("redshell-term-events".into())
+            .spawn(move || {
+                for ev in source.iter() {
+                    let last = matches!(ev, TerminalEvent::Exited(_));
+                    if tx.unbounded_send(ev).is_err() || last {
+                        break;
+                    }
+                }
+            })
+            .ok();
+        cx.spawn(async move |this, cx| {
+            while let Some(ev) = rx.next().await {
+                if this.update(cx, |this, cx| this.handle_event(ev, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+    }
+
+    fn blink_loop(window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(530)).await;
+                let alive = this.update(cx, |this, cx| {
+                    let blink = cx.global::<AppState>().settings.appearance.cursor_blink;
+                    let idle = this.last_input.elapsed() > Duration::from_millis(600);
+                    let next = if blink && idle { !this.blink_on } else { true };
+                    if next != this.blink_on {
+                        this.blink_on = next;
+                        cx.notify();
+                    }
+                    if this.bell_until.is_some_and(|t| t < Instant::now()) {
+                        this.bell_until = None;
+                        cx.notify();
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+    }
+
+    fn handle_event(&mut self, ev: TerminalEvent, cx: &mut Context<Self>) {
+        match ev {
+            TerminalEvent::Wakeup => {
+                if let Some(t) = &self.terminal {
+                    t.ack_wakeup();
+                }
+                if !self.active_in_tab && !self.has_activity {
+                    self.has_activity = true;
+                    cx.emit(TerminalViewEvent::Activity);
+                }
+                cx.notify();
+            }
+            TerminalEvent::Title(title) => {
+                self.title = Some(title);
+                cx.emit(TerminalViewEvent::TitleChanged);
+                cx.notify();
+            }
+            TerminalEvent::ResetTitle => {
+                self.title = None;
+                cx.emit(TerminalViewEvent::TitleChanged);
+            }
+            TerminalEvent::Bell => {
+                if cx.global::<AppState>().settings.terminal.visual_bell {
+                    self.bell_until = Some(Instant::now() + Duration::from_millis(150));
+                }
+                cx.emit(TerminalViewEvent::Bell);
+                cx.notify();
+            }
+            TerminalEvent::ClipboardStore(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+            TerminalEvent::Cwd(cwd) => {
+                self.cwd = Some(cwd);
+                cx.emit(TerminalViewEvent::TitleChanged);
+            }
+            TerminalEvent::CommandFinished(_) => {}
+            TerminalEvent::Exited(code) => {
+                self.exited = Some(code);
+                cx.emit(TerminalViewEvent::Exited(code));
+                cx.notify();
+            }
+        }
+    }
+
+    // ----- public API used by the workspace --------------------------------
+
+    pub fn title(&self) -> String {
+        if let Some(t) = &self.custom_title {
+            return t.clone();
+        }
+        if let Some(t) = self.title.as_ref().filter(|t| !t.trim().is_empty()) {
+            return t.clone();
+        }
+        if let Some(cwd) = &self.cwd {
+            return short_path(cwd);
+        }
+        self.profile.name.clone()
+    }
+
+    pub fn kind(&self) -> LaunchKind {
+        self.profile.kind
+    }
+
+    pub fn terminal(&self) -> Option<&Rc<Terminal>> {
+        self.terminal.as_ref()
+    }
+
+    pub fn is_alive(&self) -> bool {
+        self.exited.is_none() && self.terminal.is_some()
+    }
+
+    /// `true` when closing would interrupt a program.
+    pub fn has_running_job(&self) -> bool {
+        self.is_alive() && self.terminal.as_ref().is_some_and(|t| t.has_foreground_job())
+    }
+
+    /// Best known working directory.
+    pub fn current_dir(&self) -> Option<std::path::PathBuf> {
+        if let Some(cwd) = &self.cwd {
+            let p = std::path::PathBuf::from(cwd);
+            if p.is_dir() {
+                return Some(p);
+            }
+        }
+        self.terminal.as_ref().and_then(|t| t.process_cwd())
+    }
+
+    pub fn focus(&self, window: &mut Window) {
+        self.focus.focus(window);
+    }
+
+    pub fn send_text(&mut self, text: &str) {
+        if let Some(t) = self.terminal.as_ref().filter(|_| self.is_alive()) {
+            t.write(text.as_bytes());
+            self.last_input = Instant::now();
+            self.blink_on = true;
+        }
+    }
+
+    pub fn paste(&mut self, text: &str) {
+        if let Some(t) = self.terminal.as_ref().filter(|_| self.is_alive()) {
+            t.paste(text);
+        }
+    }
+
+    pub fn bracketed_paste(&self) -> bool {
+        self.terminal.as_ref().is_some_and(|t| t.input_modes().bracketed_paste)
+    }
+
+    pub fn copy_selection(&self, cx: &mut App) -> bool {
+        match self.terminal.as_ref().and_then(|t| t.selection_text()) {
+            Some(text) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn grid_size(&self) -> Option<GridSize> {
+        self.terminal.as_ref().map(|t| t.size())
+    }
+
+    pub fn kill(&self) {
+        if let Some(t) = &self.terminal {
+            t.kill();
+        }
+    }
+
+    // ----- input -------------------------------------------------------------
+
+    fn on_key_down(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        let k = &ev.keystroke;
+        let m = k.modifiers;
+        if m.platform {
+            return; // ⌘ shortcuts belong to the app (bindings run first)
+        }
+        let Some(terminal) = self.terminal.clone() else { return };
+        if !self.is_alive() {
+            return;
+        }
+        let mods = KeyMods { ctrl: m.control, alt: m.alt, shift: m.shift };
+        let key = k.key.as_str();
+        let Some(bytes) = encode_key(key, k.key_char.as_deref(), mods, terminal.input_modes()) else { return };
+        if key == "enter"
+            && !m.control
+            && !m.alt
+            && let Some(cmd) = terminal.capture_submitted_command()
+        {
+            cx.emit(TerminalViewEvent::CommandSubmitted(cmd));
+        }
+        terminal.write(&bytes);
+        self.last_input = Instant::now();
+        self.blink_on = true;
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn mouse_mode(&self, shift: bool) -> bool {
+        !shift
+            && self
+                .terminal
+                .as_ref()
+                .is_some_and(|t| t.mode().intersects(TermMode::MOUSE_MODE) && t.mode().contains(TermMode::SGR_MOUSE))
+    }
+
+    fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus.focus(window);
+        let Some(t) = self.terminal.clone() else { return };
+        let layout = self.layout.get();
+        let (line, col, right) = layout.cell_at(ev.position);
+        if self.mouse_mode(ev.modifiers.shift) && ev.button == MouseButton::Left {
+            let mods = KeyMods { ctrl: ev.modifiers.control, alt: ev.modifiers.alt, shift: false };
+            t.write(&encode_mouse(redshell_terminal::MouseButton::Left, col, line, true, false, mods));
+            return;
+        }
+        match ev.button {
+            MouseButton::Left => {
+                t.start_selection(line, col, right, ev.click_count.min(3) as u8);
+                self.selecting = true;
+            }
+            MouseButton::Middle => {
+                if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
+                    self.paste(&text);
+                }
+            }
+            MouseButton::Right => {
+                if !self.copy_selection(cx)
+                    && let Some(text) = cx.read_from_clipboard().and_then(|c| c.text())
+                {
+                    self.paste(&text);
+                }
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    fn on_mouse_move(&mut self, ev: &MouseMoveEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if !self.selecting || ev.pressed_button != Some(MouseButton::Left) {
+            return;
+        }
+        if let Some(t) = &self.terminal {
+            let (line, col, right) = self.layout.get().cell_at(ev.position);
+            t.update_selection(line, col, right);
+            cx.notify();
+        }
+    }
+
+    fn on_mouse_up(&mut self, ev: &MouseUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(t) = self.terminal.clone() else { return };
+        if self.mouse_mode(ev.modifiers.shift) && ev.button == MouseButton::Left {
+            let (line, col, _) = self.layout.get().cell_at(ev.position);
+            let mods = KeyMods { ctrl: ev.modifiers.control, alt: ev.modifiers.alt, shift: false };
+            t.write(&encode_mouse(redshell_terminal::MouseButton::Left, col, line, false, false, mods));
+            return;
+        }
+        if self.selecting {
+            self.selecting = false;
+            if cx.global::<AppState>().settings.terminal.copy_on_select {
+                self.copy_selection(cx);
+            }
+        }
+    }
+
+    fn on_scroll(&mut self, ev: &ScrollWheelEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(t) = self.terminal.clone() else { return };
+        let layout = self.layout.get();
+        let lines = match ev.delta {
+            ScrollDelta::Lines(p) => p.y * 3.0,
+            ScrollDelta::Pixels(p) => p.y / layout.line_height.max(px(1.0)),
+        };
+        self.scroll_accum += lines;
+        let whole = self.scroll_accum.trunc() as i32;
+        if whole == 0 {
+            return;
+        }
+        self.scroll_accum -= whole as f32;
+        let mode = t.mode();
+        if self.mouse_mode(ev.modifiers.shift) {
+            let (line, col, _) = layout.cell_at(ev.position);
+            let button = if whole > 0 {
+                redshell_terminal::MouseButton::WheelUp
+            } else {
+                redshell_terminal::MouseButton::WheelDown
+            };
+            for _ in 0..whole.unsigned_abs().min(10) {
+                t.write(&encode_mouse(button, col, line, true, false, KeyMods::default()));
+            }
+        } else if mode.contains(TermMode::ALT_SCREEN) && mode.contains(TermMode::ALTERNATE_SCROLL) {
+            let seq: &[u8] = match (whole > 0, mode.contains(TermMode::APP_CURSOR)) {
+                (true, true) => b"\x1bOA",
+                (true, false) => b"\x1b[A",
+                (false, true) => b"\x1bOB",
+                (false, false) => b"\x1b[B",
+            };
+            for _ in 0..whole.unsigned_abs().min(20) {
+                t.write(seq);
+            }
+        } else {
+            t.scroll_lines(whole);
+        }
+        cx.notify();
+    }
+
+    fn paint_style(&self, window: &Window, cx: &App) -> PaintStyle {
+        let a = &cx.global::<AppState>().settings.appearance;
+        let mut f = font(SharedString::from(a.font_family.clone()));
+        f.fallbacks = Some(FontFallbacks::from_fonts(a.font_fallbacks.clone()));
+        f.weight = FontWeight(a.font_weight as f32);
+        let focused = self.focus.is_focused(window);
+        PaintStyle {
+            font: f,
+            font_size: px(a.font_size),
+            line_height_mul: a.line_height,
+            padding: px(a.padding),
+            bg_opacity: a.background_opacity,
+            dim: if self.active_in_tab || focused { 0.0 } else { a.inactive_pane_dim },
+            snapshot: SnapshotOptions {
+                bold_is_bright: a.bold_is_bright,
+                cursor_visible: self.blink_on,
+                focused,
+                default_cursor: match a.cursor_style {
+                    CursorStyle::Block => CursorShape::Block,
+                    CursorStyle::Bar => CursorShape::Bar,
+                    CursorStyle::Underline => CursorShape::Underline,
+                    CursorStyle::Hollow => CursorShape::Hollow,
+                },
+            },
+            selection_hint: alpha(cx.theme().ui().primary, 0.8),
+        }
+    }
+}
+
+fn short_path(path: &str) -> String {
+    let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_default();
+    if !home.is_empty() && path.starts_with(&home) { format!("~{}", &path[home.len()..]) } else { path.to_owned() }
+}
+
+/// Paints one frame of the grid.
+fn paint_grid(
+    bounds: Bounds<Pixels>,
+    snap: &Snapshot,
+    style: &PaintStyle,
+    layout: Layout,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let bg = snap.default_bg.with_alpha(style.bg_opacity);
+    window.paint_quad(fill(bounds, Hsla::from(bg)));
+
+    let cw = layout.cell_width;
+    let lh = layout.line_height;
+    let origin = layout.origin;
+    let cell_rect = |line: usize, col: usize, cols: usize| {
+        Bounds::new(point(origin.x + cw * col as f32, origin.y + lh * line as f32), size(cw * cols as f32, lh))
+    };
+
+    for span in &snap.backgrounds {
+        window.paint_quad(fill(
+            cell_rect(span.line, span.col_start, span.col_end - span.col_start),
+            Hsla::from(span.color),
+        ));
+    }
+
+    // Block cursor sits behind the glyph.
+    let cursor = snap.cursor;
+    if let Some(c) = cursor.filter(|c| c.shape == CursorShape::Block) {
+        window.paint_quad(fill(cell_rect(c.line, c.col, if c.wide { 2 } else { 1 }), Hsla::from(c.color)));
+    }
+
+    let text_system = window.text_system().clone();
+    for (line_idx, segments) in snap.lines.iter().enumerate() {
+        for seg in segments {
+            let mut f = style.font.clone();
+            if seg.bold {
+                f.weight = FontWeight::BOLD;
+            }
+            if seg.italic {
+                f.style = FontStyle::Italic;
+            }
+            let fg: Hsla = seg.fg.into();
+            let run = |len: usize, color: Hsla| TextRun {
+                len,
+                font: f.clone(),
+                color,
+                background_color: None,
+                underline: seg.underline.then_some(UnderlineStyle {
+                    thickness: px(1.),
+                    color: Some(color),
+                    wavy: false,
+                }),
+                strikethrough: seg
+                    .strikethrough
+                    .then_some(StrikethroughStyle { thickness: px(1.), color: Some(color) }),
+            };
+            let pos = point(origin.x + cw * seg.col as f32, origin.y + lh * line_idx as f32);
+            // Glyph under a block cursor is drawn in the cursor-text colour.
+            let under_cursor = cursor.filter(|c| {
+                c.shape == CursorShape::Block && c.line == line_idx && c.col >= seg.col && c.col < seg.col + seg.cells
+            });
+            match under_cursor {
+                Some(c) if seg.text.is_ascii() => {
+                    let split = c.col - seg.col;
+                    let (a, rest) = seg.text.split_at(split);
+                    let (b, d) = rest.split_at(1.min(rest.len()));
+                    let mut x = pos.x;
+                    for (part, color) in [(a, fg), (b, Hsla::from(c.text_color)), (d, fg)] {
+                        if !part.is_empty() {
+                            let shaped = text_system.shape_line(
+                                part.to_owned().into(),
+                                style.font_size,
+                                &[run(part.len(), color)],
+                                None,
+                            );
+                            let _ = shaped.paint(point(x, pos.y), lh, window, cx);
+                        }
+                        x += cw * part.len() as f32;
+                    }
+                }
+                Some(c) => {
+                    let shaped = text_system.shape_line(
+                        seg.text.clone().into(),
+                        style.font_size,
+                        &[run(seg.text.len(), c.text_color.into())],
+                        None,
+                    );
+                    let _ = shaped.paint(pos, lh, window, cx);
+                }
+                None => {
+                    let shaped = text_system.shape_line(
+                        seg.text.clone().into(),
+                        style.font_size,
+                        &[run(seg.text.len(), fg)],
+                        None,
+                    );
+                    let _ = shaped.paint(pos, lh, window, cx);
+                }
+            }
+        }
+    }
+
+    if let Some(c) = cursor {
+        let r = cell_rect(c.line, c.col, if c.wide { 2 } else { 1 });
+        let color: Hsla = c.color.into();
+        match c.shape {
+            CursorShape::Bar => window.paint_quad(fill(Bounds::new(r.origin, size(px(2.), lh)), color)),
+            CursorShape::Underline => window.paint_quad(fill(
+                Bounds::new(point(r.origin.x, r.origin.y + lh - px(2.)), size(r.size.width, px(2.))),
+                color,
+            )),
+            CursorShape::Hollow => window.paint_quad(gpui::outline(r, color, gpui::BorderStyle::Solid)),
+            _ => {}
+        }
+    }
+
+    // Scroll position indicator.
+    if snap.display_offset > 0 && snap.history_size > 0 {
+        let total = (snap.history_size + snap.rows) as f32;
+        let h = (bounds.size.height * (snap.rows as f32 / total)).max(px(24.));
+        let progress = 1.0 - snap.display_offset as f32 / snap.history_size as f32;
+        let y = bounds.origin.y + (bounds.size.height - h) * progress.clamp(0.0, 1.0);
+        window.paint_quad(
+            fill(Bounds::new(point(bounds.right() - px(5.), y), size(px(3.), h)), style.selection_hint)
+                .corner_radii(px(2.)),
+        );
+    }
+
+    if style.dim > 0.0 {
+        window.paint_quad(fill(bounds, Hsla::from(snap.default_bg.with_alpha(style.dim))));
+    }
+}
+
+impl Render for TerminalView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = cx.theme().clone();
+        let ui = *t.ui();
+        if t.theme.id != self.palette_theme {
+            self.palette_theme = t.theme.id.clone();
+            if let Some(term) = &self.terminal {
+                term.set_palette(t.theme.terminal);
+            }
+        }
+        let style = self.paint_style(window, cx);
+        let layout_cell = self.layout.clone();
+        let terminal = self.terminal.clone();
+        let bell = self.bell_until.is_some();
+
+        let grid = canvas(
+            {
+                let style = style.clone();
+                move |bounds, window, _cx| {
+                    let text_system = window.text_system().clone();
+                    let font_id = text_system.resolve_font(&style.font);
+                    let cell_width = text_system
+                        .advance(font_id, style.font_size, 'm')
+                        .map(|s| s.width)
+                        .unwrap_or(style.font_size * 0.6);
+                    let line_height = (style.font_size * style.line_height_mul).round();
+                    let inner_w = (bounds.size.width - style.padding * 2.).max(cell_width);
+                    let inner_h = (bounds.size.height - style.padding * 2.).max(line_height);
+                    let cols = ((inner_w / cell_width).floor() as usize).clamp(2, 1000);
+                    let rows = ((inner_h / line_height).floor() as usize).clamp(1, 500);
+                    let layout = Layout {
+                        origin: point(bounds.origin.x + style.padding, bounds.origin.y + style.padding),
+                        cell_width,
+                        line_height,
+                        cols,
+                        rows,
+                    };
+                    let snapshot = terminal.as_ref().map(|t| {
+                        t.resize(GridSize {
+                            cols: cols as u16,
+                            rows: rows as u16,
+                            cell_width: f32::from(cell_width) as u16,
+                            cell_height: f32::from(line_height) as u16,
+                        });
+                        t.snapshot(style.snapshot)
+                    });
+                    (layout, snapshot)
+                }
+            },
+            move |bounds, (layout, snapshot), window, cx| {
+                layout_cell.set(layout);
+                if let Some(snap) = snapshot {
+                    paint_grid(bounds, &snap, &style, layout, window, cx);
+                }
+            },
+        )
+        .size_full();
+
+        let overlay = if let Some(err) = &self.error {
+            Some(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(8.))
+                    .p(px(24.))
+                    .bg(ui.background)
+                    .child(
+                        div().text_color(ui.destructive).text_size(t.ui_size + px(2.)).child("Could not start session"),
+                    )
+                    .child(
+                        div()
+                            .text_color(ui.muted_foreground)
+                            .text_size(t.text_sm())
+                            .child(SharedString::from(err.clone())),
+                    )
+                    .child(
+                        div()
+                            .text_color(ui.muted_foreground)
+                            .text_size(t.text_xs())
+                            .child(SharedString::from(self.profile.command.display())),
+                    )
+                    .into_any_element(),
+            )
+        } else if let Some(code) = self.exited.filter(|_| !self.read_only) {
+            let label = match code {
+                Some(0) | None => "Process exited".to_owned(),
+                Some(c) => format!("Process exited with code {c}"),
+            };
+            Some(
+                div()
+                    .absolute()
+                    .bottom(px(12.))
+                    .left(px(0.))
+                    .right(px(0.))
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .px(px(14.))
+                            .py(px(8.))
+                            .rounded(t.radius_lg())
+                            .border_1()
+                            .border_color(ui.border)
+                            .bg(ui.popover)
+                            .shadow_lg()
+                            .text_size(t.text_sm())
+                            .text_color(ui.popover_foreground)
+                            .child(div().size(px(8.)).rounded_full().bg(if code.unwrap_or(0) == 0 {
+                                ui.muted_foreground
+                            } else {
+                                ui.destructive
+                            }))
+                            .child(SharedString::from(label))
+                            .child(
+                                div()
+                                    .text_color(ui.muted_foreground)
+                                    .child("· session kept in history · use Restart Session or Close Tab"),
+                            ),
+                    )
+                    .into_any_element(),
+            )
+        } else if self.read_only {
+            Some(
+                div()
+                    .absolute()
+                    .top(px(8.))
+                    .right(px(12.))
+                    .px(px(8.))
+                    .py(px(2.))
+                    .rounded_full()
+                    .bg(alpha(ui.primary, 0.15))
+                    .text_color(ui.primary)
+                    .text_size(t.text_xs())
+                    .child("● recorded session · read-only")
+                    .into_any_element(),
+            )
+        } else {
+            None
+        };
+
+        div()
+            .id(SharedString::from(format!("term-{}", self.session)))
+            .track_focus(&self.focus)
+            .key_context("Terminal")
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .cursor(gpui::CursorStyle::IBeam)
+            .on_key_down(cx.listener(Self::on_key_down))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_mouse_down))
+            .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_scroll_wheel(cx.listener(Self::on_scroll))
+            .child(grid)
+            .children(overlay)
+            .when(bell, |d| d.child(div().absolute().inset_0().border_2().border_color(ui.primary.with_alpha(0.6))))
+    }
+}
