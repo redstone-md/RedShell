@@ -9,7 +9,7 @@
 //!   multiplexer sessions, plugin profiles).
 //! * [`command`] – the command registry that powers keybindings and the palette.
 //! * [`event`] – lifecycle events broadcast to plugins.
-//! * [`fuzzy`] – a tiny allocation-free fuzzy matcher.
+//! * [`fuzzy`] – a small fuzzy matcher with match ranges for highlighting.
 
 pub mod command;
 pub mod event;
