@@ -93,8 +93,18 @@ impl PluginHost {
     /// Runs a namespaced command (`<plugin>.<command>`). Returns `false`
     /// when no plugin owns the id.
     pub fn run_command(&mut self, id: &str) -> bool {
-        let Some((plugin_id, command)) = id.split_once('.') else { return false };
-        let Some(p) = self.plugins.iter_mut().find(|p| p.info.id == plugin_id) else { return false };
+        // Plugin ids may themselves contain dots (`com.example.git`), so pick
+        // the longest plugin id that prefixes the command id.
+        let Some(p) = self
+            .plugins
+            .iter_mut()
+            .filter(|p| id.strip_prefix(p.info.id.as_str()).is_some_and(|rest| rest.len() > 1 && rest.starts_with('.')))
+            .max_by_key(|p| p.info.id.len())
+        else {
+            return false;
+        };
+        let plugin_id = p.info.id.clone();
+        let command = &id[plugin_id.len() + 1..];
         match p.plugin.run_command(command) {
             Ok(actions) => {
                 for action in actions {

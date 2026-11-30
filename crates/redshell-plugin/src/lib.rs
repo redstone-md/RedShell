@@ -117,6 +117,34 @@ file = "t.css"
     }
 
     #[test]
+    fn dotted_plugin_ids_route_commands() {
+        struct P(&'static str, std::sync::Arc<parking_lot::Mutex<Vec<String>>>);
+        impl Plugin for P {
+            fn info(&self) -> PluginInfo {
+                PluginInfo { id: self.0.into(), ..Default::default() }
+            }
+            fn activate(&mut self, ctx: &mut PluginContext<'_>) -> anyhow::Result<()> {
+                ctx.command("run", "Run");
+                Ok(())
+            }
+            fn run_command(&mut self, command: &str) -> anyhow::Result<Vec<PluginAction>> {
+                self.1.lock().push(format!("{}:{command}", self.0));
+                Ok(Vec::new())
+            }
+        }
+        let log = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let mut host = PluginHost::new(vec![]);
+        host.register(Box::new(P("com", log.clone())));
+        host.register(Box::new(P("com.example.git", log.clone())));
+        assert_eq!(host.contributions().commands[1].id, "com.example.git.run");
+        assert!(host.run_command("com.example.git.run"));
+        assert!(host.run_command("com.run"));
+        assert!(!host.run_command("com."));
+        assert!(!host.run_command("other.run"));
+        assert_eq!(*log.lock(), ["com.example.git:run", "com:run"]);
+    }
+
+    #[test]
     fn disabled_plugins_are_skipped() {
         struct P;
         impl Plugin for P {
