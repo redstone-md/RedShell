@@ -1,0 +1,21 @@
+//! # redshell-terminal
+//!
+//! The terminal engine, independent of any UI toolkit:
+//!
+//! * [`Terminal`] owns a PTY (ConPTY on Windows), runs an I/O thread that
+//!   feeds alacritty's VT parser, and reports [`TerminalEvent`]s.
+//! * [`snapshot`] turns the grid into colour-resolved segments for painting.
+//! * [`input`] encodes keys and pastes into xterm byte sequences.
+//! * [`osc`] picks up shell integration marks (OSC 7 / OSC 133).
+
+pub mod engine;
+pub mod input;
+pub mod osc;
+pub mod snapshot;
+
+pub use engine::{GridSize, Terminal, TerminalEvent, TerminalOptions, strip_prompt};
+pub use input::{InputModes, KeyMods, MouseButton, encode_key, encode_mouse, encode_paste};
+pub use snapshot::{BgSpan, CursorShape, CursorState, Segment, Snapshot, SnapshotOptions};
+
+/// Terminal mode flags (DECSET state) reported by [`Terminal::mode`].
+pub use alacritty_terminal::term::TermMode;

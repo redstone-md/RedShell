@@ -1,0 +1,678 @@
+//! The terminal session object: PTY + VT state + I/O thread.
+
+use std::io::{Read, Write};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+use alacritty_terminal::event::{Event as VtEvent, EventListener, WindowSize};
+use alacritty_terminal::grid::{Dimensions, Scroll};
+use alacritty_terminal::index::{Column, Line, Point, Side};
+use alacritty_terminal::selection::{Selection, SelectionType};
+use alacritty_terminal::sync::FairMutex;
+use alacritty_terminal::term::{Config as TermConfig, Term, TermMode};
+use alacritty_terminal::vte::ansi::{Processor, Rgb};
+use anyhow::Context as _;
+use crossbeam_channel::{Receiver, Sender, unbounded};
+use parking_lot::{Mutex, RwLock};
+use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
+use redshell_core::{CommandSpec, SessionObserver};
+use redshell_theme::TerminalPalette;
+
+use crate::input::{InputModes, encode_paste};
+use crate::osc::{OscEvent, OscScanner};
+use crate::snapshot::{Snapshot, SnapshotOptions, build_snapshot};
+
+/// Notifications delivered to the UI thread.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TerminalEvent {
+    /// New output is available; repaint.
+    Wakeup,
+    Title(String),
+    ResetTitle,
+    Bell,
+    ClipboardStore(String),
+    Cwd(String),
+    CommandFinished(Option<i32>),
+    /// The child exited (exit code when known).
+    Exited(Option<i32>),
+}
+
+/// Grid size plus cell metrics in pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GridSize {
+    pub cols: u16,
+    pub rows: u16,
+    pub cell_width: u16,
+    pub cell_height: u16,
+}
+
+impl Default for GridSize {
+    fn default() -> Self {
+        Self { cols: 100, rows: 30, cell_width: 8, cell_height: 18 }
+    }
+}
+
+impl Dimensions for GridSize {
+    fn total_lines(&self) -> usize {
+        self.rows as usize
+    }
+    fn screen_lines(&self) -> usize {
+        self.rows as usize
+    }
+    fn columns(&self) -> usize {
+        self.cols as usize
+    }
+}
+
+impl GridSize {
+    fn pty(self) -> PtySize {
+        PtySize {
+            rows: self.rows,
+            cols: self.cols,
+            pixel_width: self.cols.saturating_mul(self.cell_width),
+            pixel_height: self.rows.saturating_mul(self.cell_height),
+        }
+    }
+
+    fn window(self) -> WindowSize {
+        WindowSize {
+            num_lines: self.rows,
+            num_cols: self.cols,
+            cell_width: self.cell_width,
+            cell_height: self.cell_height,
+        }
+    }
+}
+
+type SharedWriter = Arc<Mutex<Option<Box<dyn Write + Send>>>>;
+
+/// State shared between the UI handle, the VT listener and the I/O thread.
+struct Shared {
+    writer: SharedWriter,
+    events: Sender<TerminalEvent>,
+    observer: Mutex<Option<Box<dyn SessionObserver>>>,
+    palette: RwLock<TerminalPalette>,
+    size: RwLock<GridSize>,
+    /// Set while a Wakeup is queued, so bursts of output coalesce.
+    wake_pending: AtomicBool,
+    /// Shell integration (OSC 133) detected.
+    integrated: AtomicBool,
+    bytes_out: AtomicU64,
+}
+
+impl Shared {
+    fn write_pty(&self, bytes: &[u8]) {
+        if let Some(w) = self.writer.lock().as_mut() {
+            let _ = w.write_all(bytes).and_then(|_| w.flush());
+        }
+    }
+
+    fn observe(&self, f: impl FnOnce(&mut dyn SessionObserver)) {
+        if let Some(o) = self.observer.lock().as_deref_mut() {
+            f(o);
+        }
+    }
+
+    fn wake(&self) {
+        if !self.wake_pending.swap(true, Ordering::AcqRel) {
+            let _ = self.events.send(TerminalEvent::Wakeup);
+        }
+    }
+}
+
+/// Bridges alacritty's callbacks to [`Shared`].
+#[derive(Clone)]
+pub struct Listener(Arc<Shared>);
+
+impl EventListener for Listener {
+    fn send_event(&self, event: VtEvent) {
+        let shared = &self.0;
+        match event {
+            VtEvent::PtyWrite(text) => shared.write_pty(text.as_bytes()),
+            VtEvent::Title(title) => {
+                shared.observe(|o| o.on_title(&title));
+                let _ = shared.events.send(TerminalEvent::Title(title));
+            }
+            VtEvent::ResetTitle => {
+                let _ = shared.events.send(TerminalEvent::ResetTitle);
+            }
+            VtEvent::Bell => {
+                let _ = shared.events.send(TerminalEvent::Bell);
+            }
+            VtEvent::ClipboardStore(_, text) => {
+                let _ = shared.events.send(TerminalEvent::ClipboardStore(text));
+            }
+            VtEvent::ColorRequest(index, format) => {
+                let palette = shared.palette.read();
+                let c = match index {
+                    256 => palette.foreground,
+                    257 => palette.background,
+                    258 => palette.cursor,
+                    i if i < 16 => palette.ansi()[i],
+                    _ => palette.foreground,
+                };
+                let rgb = Rgb { r: (c.r * 255.0) as u8, g: (c.g * 255.0) as u8, b: (c.b * 255.0) as u8 };
+                shared.write_pty(format(rgb).as_bytes());
+            }
+            VtEvent::TextAreaSizeRequest(format) => {
+                let size = *shared.size.read();
+                shared.write_pty(format(size.window()).as_bytes());
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Options for creating a [`Terminal`].
+pub struct TerminalOptions {
+    pub size: GridSize,
+    pub scrollback: usize,
+    pub palette: TerminalPalette,
+    /// `TERM` for the child.
+    pub term_env: String,
+    pub observer: Option<Box<dyn SessionObserver>>,
+    /// Bytes fed into the grid before the child starts (restored history).
+    pub prelude: Option<Vec<u8>>,
+}
+
+impl Default for TerminalOptions {
+    fn default() -> Self {
+        Self {
+            size: GridSize::default(),
+            scrollback: 20_000,
+            palette: TerminalPalette::default(),
+            term_env: "xterm-256color".into(),
+            observer: None,
+            prelude: None,
+        }
+    }
+}
+
+struct PtyHandle {
+    master: Box<dyn MasterPty + Send>,
+    killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
+    pid: Option<u32>,
+}
+
+/// A terminal session. Dropping it kills the child process.
+pub struct Terminal {
+    term: Arc<FairMutex<Term<Listener>>>,
+    shared: Arc<Shared>,
+    events: Receiver<TerminalEvent>,
+    pty: Option<PtyHandle>,
+    exited: Arc<AtomicBool>,
+}
+
+impl Terminal {
+    fn build(opts: &mut TerminalOptions) -> (Arc<FairMutex<Term<Listener>>>, Arc<Shared>, Receiver<TerminalEvent>) {
+        let (tx, rx) = unbounded();
+        let shared = Arc::new(Shared {
+            writer: Arc::new(Mutex::new(None)),
+            events: tx,
+            observer: Mutex::new(opts.observer.take()),
+            palette: RwLock::new(opts.palette),
+            size: RwLock::new(opts.size),
+            wake_pending: AtomicBool::new(false),
+            integrated: AtomicBool::new(false),
+            bytes_out: AtomicU64::new(0),
+        });
+        let config = TermConfig { scrolling_history: opts.scrollback, ..TermConfig::default() };
+        let term = Term::new(config, &opts.size, Listener(shared.clone()));
+        (Arc::new(FairMutex::new(term)), shared, rx)
+    }
+
+    /// A terminal with no process attached; feed it bytes with [`Self::feed`].
+    /// Used to view recorded sessions.
+    pub fn detached(mut opts: TerminalOptions) -> Self {
+        let (term, shared, events) = Self::build(&mut opts);
+        let this = Self { term, shared, events, pty: None, exited: Arc::new(AtomicBool::new(true)) };
+        if let Some(prelude) = opts.prelude.take() {
+            this.feed(&prelude);
+        }
+        this
+    }
+
+    /// Spawns `spec` in a new PTY.
+    pub fn spawn(spec: &CommandSpec, mut opts: TerminalOptions) -> anyhow::Result<Self> {
+        let (term, shared, events) = Self::build(&mut opts);
+
+        if let Some(prelude) = opts.prelude.take() {
+            let mut processor: Processor = Processor::new();
+            processor.advance(&mut *term.lock(), &prelude);
+        }
+
+        let pty_system = native_pty_system();
+        let pair = pty_system.openpty(opts.size.pty()).context("failed to open a pseudo terminal")?;
+
+        let mut cmd = CommandBuilder::new(&spec.program);
+        cmd.args(&spec.args);
+        if let Some(cwd) = spec.cwd.as_ref().filter(|p| p.is_dir()) {
+            cmd.cwd(cwd);
+        }
+        cmd.env("TERM", &opts.term_env);
+        cmd.env("COLORTERM", "truecolor");
+        cmd.env("TERM_PROGRAM", "RedShell");
+        cmd.env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"));
+        for (k, v) in &spec.env {
+            cmd.env(k, v);
+        }
+
+        let mut child =
+            pair.slave.spawn_command(cmd).with_context(|| format!("failed to start `{}`", spec.display()))?;
+        drop(pair.slave);
+
+        let pid = child.process_id();
+        let killer = child.clone_killer();
+        let reader = pair.master.try_clone_reader()?;
+        *shared.writer.lock() = Some(pair.master.take_writer()?);
+
+        let exited = Arc::new(AtomicBool::new(false));
+        {
+            let term = term.clone();
+            let shared = shared.clone();
+            let exited = exited.clone();
+            std::thread::Builder::new().name("redshell-pty".into()).spawn(move || {
+                io_loop(reader, &term, &shared);
+                let code = child.wait().ok().map(|s| s.exit_code() as i32);
+                exited.store(true, Ordering::Release);
+                shared.observe(|o| o.on_exit(code));
+                let _ = shared.events.send(TerminalEvent::Exited(code));
+            })?;
+        }
+
+        Ok(Self {
+            term,
+            shared,
+            events,
+            pty: Some(PtyHandle { master: pair.master, killer: Mutex::new(killer), pid }),
+            exited,
+        })
+    }
+
+    /// Event stream for the UI. Call [`Self::ack_wakeup`] after handling
+    /// [`TerminalEvent::Wakeup`].
+    pub fn events(&self) -> &Receiver<TerminalEvent> {
+        &self.events
+    }
+
+    pub fn ack_wakeup(&self) {
+        self.shared.wake_pending.store(false, Ordering::Release);
+    }
+
+    /// Parses bytes as if the child had written them.
+    pub fn feed(&self, bytes: &[u8]) {
+        let mut processor: Processor = Processor::new();
+        processor.advance(&mut *self.term.lock(), bytes);
+        self.shared.wake();
+    }
+
+    /// Sends raw bytes to the child. Typing snaps the view back to the bottom.
+    pub fn write(&self, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        {
+            let mut term = self.term.lock();
+            if term.grid().display_offset() != 0 {
+                term.scroll_display(Scroll::Bottom);
+            }
+            term.selection = None;
+        }
+        self.shared.write_pty(bytes);
+        self.shared.observe(|o| o.on_input(bytes));
+    }
+
+    pub fn paste(&self, text: &str) {
+        let bytes = encode_paste(text, self.input_modes());
+        self.write(&bytes);
+    }
+
+    pub fn input_modes(&self) -> InputModes {
+        let term = self.term.lock();
+        let mode = term.mode();
+        InputModes {
+            app_cursor: mode.contains(TermMode::APP_CURSOR),
+            app_keypad: mode.contains(TermMode::APP_KEYPAD),
+            bracketed_paste: mode.contains(TermMode::BRACKETED_PASTE),
+        }
+    }
+
+    pub fn mode(&self) -> TermMode {
+        *self.term.lock().mode()
+    }
+
+    pub fn size(&self) -> GridSize {
+        *self.shared.size.read()
+    }
+
+    pub fn resize(&self, size: GridSize) {
+        if size.cols == 0 || size.rows == 0 || *self.shared.size.read() == size {
+            return;
+        }
+        *self.shared.size.write() = size;
+        self.term.lock().resize(size);
+        if let Some(pty) = &self.pty {
+            let _ = pty.master.resize(size.pty());
+        }
+        self.shared.observe(|o| o.on_resize(size.cols, size.rows));
+    }
+
+    pub fn set_palette(&self, palette: TerminalPalette) {
+        *self.shared.palette.write() = palette;
+        self.shared.wake();
+    }
+
+    pub fn snapshot(&self, opts: SnapshotOptions) -> Snapshot {
+        let palette = *self.shared.palette.read();
+        build_snapshot(&self.term.lock(), &palette, opts)
+    }
+
+    // ----- scrolling --------------------------------------------------------
+
+    pub fn scroll_lines(&self, delta: i32) {
+        self.term.lock().scroll_display(Scroll::Delta(delta));
+        self.shared.wake();
+    }
+
+    pub fn scroll_page(&self, up: bool) {
+        self.term.lock().scroll_display(if up { Scroll::PageUp } else { Scroll::PageDown });
+        self.shared.wake();
+    }
+
+    pub fn scroll_to(&self, top: bool) {
+        self.term.lock().scroll_display(if top { Scroll::Top } else { Scroll::Bottom });
+        self.shared.wake();
+    }
+
+    // ----- selection --------------------------------------------------------
+
+    fn grid_point(term: &Term<Listener>, line: usize, col: usize) -> Point {
+        let offset = term.grid().display_offset() as i32;
+        let col = col.min(term.columns().saturating_sub(1));
+        Point::new(Line(line as i32 - offset), Column(col))
+    }
+
+    /// `clicks`: 1 = character, 2 = word, 3 = line selection.
+    pub fn start_selection(&self, line: usize, col: usize, right_half: bool, clicks: u8) {
+        let mut term = self.term.lock();
+        let point = Self::grid_point(&term, line, col);
+        let ty = match clicks {
+            2 => SelectionType::Semantic,
+            3 => SelectionType::Lines,
+            _ => SelectionType::Simple,
+        };
+        let side = if right_half { Side::Right } else { Side::Left };
+        term.selection = Some(Selection::new(ty, point, side));
+        drop(term);
+        self.shared.wake();
+    }
+
+    pub fn update_selection(&self, line: usize, col: usize, right_half: bool) {
+        let mut term = self.term.lock();
+        let point = Self::grid_point(&term, line, col);
+        if let Some(sel) = term.selection.as_mut() {
+            sel.update(point, if right_half { Side::Right } else { Side::Left });
+        }
+        drop(term);
+        self.shared.wake();
+    }
+
+    pub fn clear_selection(&self) {
+        self.term.lock().selection = None;
+        self.shared.wake();
+    }
+
+    pub fn select_all(&self) {
+        let mut term = self.term.lock();
+        let top = Point::new(term.topmost_line(), Column(0));
+        let bottom = Point::new(term.bottommost_line(), term.last_column());
+        let mut sel = Selection::new(SelectionType::Simple, top, Side::Left);
+        sel.update(bottom, Side::Right);
+        term.selection = Some(sel);
+        drop(term);
+        self.shared.wake();
+    }
+
+    pub fn selection_text(&self) -> Option<String> {
+        self.term.lock().selection_to_string().filter(|s| !s.is_empty())
+    }
+
+    // ----- text extraction --------------------------------------------------
+
+    /// Text of one grid line (negative = scrollback).
+    fn line_text(term: &Term<Listener>, line: Line) -> String {
+        let row = &term.grid()[line];
+        let mut s: String = (0..term.columns()).map(|c| row[Column(c)].c).collect();
+        let trimmed = s.trim_end().len();
+        s.truncate(trimmed);
+        s
+    }
+
+    /// Whole scrollback + screen as plain text.
+    pub fn plain_text(&self) -> String {
+        let term = self.term.lock();
+        let mut out = String::new();
+        let mut line = term.topmost_line();
+        while line <= term.bottommost_line() {
+            out.push_str(&Self::line_text(&term, line));
+            out.push('\n');
+            line += 1;
+        }
+        out.trim_end().to_owned()
+    }
+
+    /// Best-effort capture of the command on the cursor line, called by the
+    /// UI when Enter is pressed. Skipped when OSC 133 integration reports
+    /// commands precisely, or inside full-screen programs.
+    pub fn capture_submitted_command(&self) -> Option<String> {
+        if self.shared.integrated.load(Ordering::Acquire) {
+            return None;
+        }
+        let term = self.term.lock();
+        if term.mode().contains(TermMode::ALT_SCREEN) {
+            return None;
+        }
+        let line = term.grid().cursor.point.line;
+        let text = Self::line_text(&term, line);
+        drop(term);
+        let cmd = strip_prompt(&text)?;
+        self.shared.observe(|o| o.on_command(&cmd));
+        Some(cmd)
+    }
+
+    /// Erases the scrollback (like `clear && printf '\e[3J'`).
+    pub fn clear_scrollback(&self) {
+        self.term.lock().grid_mut().clear_history();
+        self.shared.wake();
+    }
+
+    // ----- process state ----------------------------------------------------
+
+    pub fn is_exited(&self) -> bool {
+        self.exited.load(Ordering::Acquire)
+    }
+
+    pub fn pid(&self) -> Option<u32> {
+        self.pty.as_ref().and_then(|p| p.pid)
+    }
+
+    /// `true` when a program other than the shell runs in the foreground
+    /// (unknown platforms report `true` to stay on the safe side).
+    pub fn has_foreground_job(&self) -> bool {
+        if self.is_exited() {
+            return false;
+        }
+        #[cfg(unix)]
+        {
+            if let Some(pty) = &self.pty
+                && let (Some(leader), Some(pid)) = (pty.master.process_group_leader(), pty.pid)
+            {
+                return leader as u32 != pid;
+            }
+            true
+        }
+        #[cfg(not(unix))]
+        {
+            true
+        }
+    }
+
+    /// Current working directory of the shell, when the OS can tell us.
+    pub fn process_cwd(&self) -> Option<std::path::PathBuf> {
+        let pid = self.pid()?;
+        #[cfg(target_os = "linux")]
+        {
+            std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = pid;
+            None
+        }
+    }
+
+    pub fn bytes_received(&self) -> u64 {
+        self.shared.bytes_out.load(Ordering::Relaxed)
+    }
+
+    pub fn kill(&self) {
+        if let Some(pty) = self.pty.as_ref() {
+            let _ = pty.killer.lock().kill();
+        }
+        *self.shared.writer.lock() = None;
+    }
+}
+
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        if !self.is_exited() {
+            self.kill();
+        }
+    }
+}
+
+/// Reads child output until EOF, feeding the parser, the OSC scanner and the
+/// observer.
+fn io_loop(mut reader: Box<dyn Read + Send>, term: &FairMutex<Term<Listener>>, shared: &Shared) {
+    let mut processor: Processor = Processor::new();
+    let mut scanner = OscScanner::default();
+    let mut osc_events = Vec::new();
+    let mut command_start: Option<Point> = None;
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        };
+        let chunk = &buf[..n];
+        shared.bytes_out.fetch_add(n as u64, Ordering::Relaxed);
+        scanner.feed(chunk, &mut osc_events);
+        {
+            let mut term = term.lock();
+            processor.advance(&mut *term, chunk);
+            for event in osc_events.drain(..) {
+                match event {
+                    OscEvent::Cwd(cwd) => {
+                        shared.observe(|o| o.on_cwd(&cwd));
+                        let _ = shared.events.send(TerminalEvent::Cwd(cwd));
+                    }
+                    OscEvent::PromptStart => shared.integrated.store(true, Ordering::Release),
+                    OscEvent::CommandStart => command_start = Some(term.grid().cursor.point),
+                    OscEvent::OutputStart => {
+                        if let Some(start) = command_start.take() {
+                            let text = text_between(&term, start, term.grid().cursor.point);
+                            if !text.is_empty() {
+                                shared.observe(|o| o.on_command(&text));
+                            }
+                        }
+                    }
+                    OscEvent::CommandFinished(code) => {
+                        let _ = shared.events.send(TerminalEvent::CommandFinished(code));
+                    }
+                }
+            }
+        }
+        shared.observe(|o| o.on_output(chunk));
+        shared.wake();
+    }
+}
+
+fn text_between(term: &Term<Listener>, start: Point, end: Point) -> String {
+    let mut out = String::new();
+    let mut line = start.line;
+    while line <= end.line && line <= term.bottommost_line() {
+        let row = &term.grid()[line];
+        let from = if line == start.line { start.column.0 } else { 0 };
+        let to = if line == end.line && end.column.0 > 0 { end.column.0 } else { term.columns() };
+        let text: String = (from..to.min(term.columns())).map(|c| row[Column(c)].c).collect();
+        out.push_str(text.trim_end());
+        line += 1;
+    }
+    out.trim().to_owned()
+}
+
+/// Removes a typical shell prompt from the start of a line.
+pub fn strip_prompt(line: &str) -> Option<String> {
+    const MARKERS: [&str; 7] = ["$ ", "# ", "% ", "> ", "❯ ", "➜ ", "λ "];
+    let cut = MARKERS.iter().filter_map(|m| line.rfind(m).map(|i| i + m.len())).max().unwrap_or(0);
+    let cmd = line[cut..].trim();
+    (!cmd.is_empty()).then(|| cmd.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::snapshot::CursorShape;
+
+    fn opts() -> TerminalOptions {
+        TerminalOptions { size: GridSize { cols: 20, rows: 5, cell_width: 8, cell_height: 16 }, ..Default::default() }
+    }
+
+    #[test]
+    fn detached_feed_and_snapshot() {
+        let t = Terminal::detached(opts());
+        t.feed(b"hello \x1b[31mred\x1b[0m");
+        let snap = t.snapshot(SnapshotOptions { cursor_visible: true, focused: true, ..Default::default() });
+        let first: String = snap.lines[0].iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(first, "hellored");
+        assert_eq!(snap.lines[0].len(), 2, "style change splits segments");
+        let cursor = snap.cursor.unwrap();
+        assert_eq!((cursor.line, cursor.col, cursor.shape), (0, 9, CursorShape::Block));
+    }
+
+    #[test]
+    fn plain_text_includes_scrollback() {
+        let t = Terminal::detached(opts());
+        for i in 0..10 {
+            t.feed(format!("line{i}\r\n").as_bytes());
+        }
+        let text = t.plain_text();
+        assert!(text.starts_with("line0"));
+        assert!(text.contains("line9"));
+    }
+
+    #[test]
+    fn prompt_stripping() {
+        assert_eq!(strip_prompt("user@box:~$ ls -la").as_deref(), Some("ls -la"));
+        assert_eq!(strip_prompt("❯ cargo build").as_deref(), Some("cargo build"));
+        assert_eq!(strip_prompt("$ "), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn spawn_echo() {
+        let spec = CommandSpec::new("/bin/sh").arg("-c").arg("printf 'hi-from-pty'");
+        let t = Terminal::spawn(&spec, opts()).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if let Ok(TerminalEvent::Exited(code)) = t.events().recv_timeout(std::time::Duration::from_millis(100)) {
+                assert_eq!(code, Some(0));
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "child did not exit");
+        }
+        assert!(t.plain_text().contains("hi-from-pty"));
+    }
+}
