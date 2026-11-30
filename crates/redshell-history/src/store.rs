@@ -1,0 +1,734 @@
+//! The history database.
+//!
+//! Every byte a session prints is stored as timestamped chunks, so a session
+//! can be replayed exactly (scrollback restore, asciicast export). Output is
+//! also stripped of escape codes and indexed with FTS5 together with
+//! submitted commands and titles, which makes all sessions searchable.
+//!
+//! Writes go through a dedicated thread that batches them into transactions,
+//! so the terminal I/O thread never waits on disk.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use anyhow::Context as _;
+use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, unbounded};
+use parking_lot::Mutex;
+use redshell_core::{LaunchProfile, SessionId, SessionObserver};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+
+use crate::strip::AnsiStripper;
+
+const SCHEMA: &str = r#"
+PRAGMA journal_mode = WAL;
+PRAGMA synchronous = NORMAL;
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS sessions (
+    id           TEXT PRIMARY KEY,
+    profile_id   TEXT NOT NULL,
+    profile_name TEXT NOT NULL,
+    kind         TEXT NOT NULL,
+    profile_json TEXT NOT NULL,
+    title        TEXT NOT NULL,
+    cwd          TEXT,
+    started_at   INTEGER NOT NULL,
+    ended_at     INTEGER,
+    exit_code    INTEGER,
+    bytes        INTEGER NOT NULL DEFAULT 0,
+    cols         INTEGER NOT NULL DEFAULT 80,
+    rows         INTEGER NOT NULL DEFAULT 24,
+    open_tab     INTEGER NOT NULL DEFAULT 0,
+    tab_order    INTEGER NOT NULL DEFAULT 0,
+    pinned       INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS sessions_started ON sessions(started_at DESC);
+
+CREATE TABLE IF NOT EXISTS chunks (
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    seq        INTEGER NOT NULL,
+    ts_ms      INTEGER NOT NULL,
+    kind       INTEGER NOT NULL,
+    data       BLOB NOT NULL,
+    PRIMARY KEY (session_id, seq)
+);
+
+CREATE TABLE IF NOT EXISTS commands (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    ts_ms      INTEGER NOT NULL,
+    command    TEXT NOT NULL,
+    cwd        TEXT
+);
+CREATE INDEX IF NOT EXISTS commands_session ON commands(session_id);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS search_index USING fts5(
+    session_id UNINDEXED,
+    kind UNINDEXED,
+    ts_ms UNINDEXED,
+    body,
+    tokenize = 'unicode61'
+);
+"#;
+
+/// Chunk kinds stored in `chunks.kind`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(i64)]
+pub enum ChunkKind {
+    Output = 0,
+    Input = 1,
+    Resize = 2,
+}
+
+/// A stored session.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionRecord {
+    pub id: SessionId,
+    pub profile: LaunchProfile,
+    pub title: String,
+    pub cwd: Option<String>,
+    pub started_at: i64,
+    pub ended_at: Option<i64>,
+    pub exit_code: Option<i32>,
+    pub bytes: i64,
+    pub cols: u16,
+    pub rows: u16,
+    pub open_tab: bool,
+    pub pinned: bool,
+}
+
+impl SessionRecord {
+    pub fn started(&self) -> chrono::DateTime<chrono::Local> {
+        chrono::DateTime::from_timestamp_millis(self.started_at).unwrap_or_default().with_timezone(&chrono::Local)
+    }
+
+    pub fn is_live(&self) -> bool {
+        self.ended_at.is_none()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HitKind {
+    Output,
+    Command,
+    Title,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SearchHit {
+    pub session: SessionId,
+    pub session_title: String,
+    pub profile_name: String,
+    pub kind: HitKind,
+    pub ts_ms: i64,
+    /// Snippet with the match wrapped in `[` `]`.
+    pub snippet: String,
+}
+
+enum WriteOp {
+    Begin(Box<SessionRecord>),
+    Chunk { session: SessionId, kind: ChunkKind, ts_ms: i64, data: Vec<u8> },
+    Command { session: SessionId, ts_ms: i64, command: String, cwd: Option<String> },
+    Title { session: SessionId, title: String },
+    Cwd { session: SessionId, cwd: String },
+    Resize { session: SessionId, cols: u16, rows: u16 },
+    End { session: SessionId, ts_ms: i64, exit_code: Option<i32> },
+    Flush(Sender<()>),
+}
+
+/// Thread-safe handle to the history database.
+pub struct HistoryStore {
+    path: PathBuf,
+    reader: Mutex<Connection>,
+    tx: Sender<WriteOp>,
+    max_session_bytes: i64,
+}
+
+pub fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+impl HistoryStore {
+    pub fn open(path: &Path, max_session_mib: u32) -> anyhow::Result<Arc<Self>> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let writer = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
+        writer.execute_batch(SCHEMA)?;
+        // Sessions still marked live belong to a previous run that crashed or
+        // was killed; close them out.
+        writer.execute("UPDATE sessions SET ended_at = started_at WHERE ended_at IS NULL AND open_tab = 0", [])?;
+        let reader = Connection::open(path)?;
+        reader.execute_batch("PRAGMA foreign_keys = ON;")?;
+        let (tx, rx) = unbounded();
+        let max_session_bytes = max_session_mib as i64 * 1024 * 1024;
+        std::thread::Builder::new()
+            .name("redshell-history".into())
+            .spawn(move || Writer::new(writer, max_session_bytes).run(rx))?;
+        Ok(Arc::new(Self { path: path.to_owned(), reader: Mutex::new(reader), tx, max_session_bytes }))
+    }
+
+    /// In-memory store for tests (single connection shared via a temp file).
+    pub fn open_temp() -> anyhow::Result<(Arc<Self>, tempfile_path::TempPath)> {
+        let tmp = tempfile_path::TempPath::new();
+        let store = Self::open(tmp.path(), 64)?;
+        Ok((store, tmp))
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn max_session_bytes(&self) -> i64 {
+        self.max_session_bytes
+    }
+
+    /// Registers a new session and returns the observer that records it.
+    pub fn begin_session(self: &Arc<Self>, id: SessionId, profile: &LaunchProfile, cols: u16, rows: u16) -> Recorder {
+        let record = SessionRecord {
+            id,
+            profile: profile.clone(),
+            title: profile.name.clone(),
+            cwd: profile.command.cwd.as_ref().map(|p| p.display().to_string()),
+            started_at: now_ms(),
+            ended_at: None,
+            exit_code: None,
+            bytes: 0,
+            cols,
+            rows,
+            open_tab: true,
+            pinned: false,
+        };
+        let _ = self.tx.send(WriteOp::Begin(Box::new(record)));
+        Recorder { id, tx: self.tx.clone(), cwd: None, last_command: String::new() }
+    }
+
+    /// Blocks until all queued writes are committed.
+    pub fn flush(&self) {
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        if self.tx.send(WriteOp::Flush(tx)).is_ok() {
+            let _ = rx.recv_timeout(Duration::from_secs(5));
+        }
+    }
+
+    fn row_to_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRecord> {
+        let id: String = row.get("id")?;
+        let profile_json: String = row.get("profile_json")?;
+        Ok(SessionRecord {
+            id: id.parse().unwrap_or_default(),
+            profile: serde_json::from_str(&profile_json).unwrap_or_default(),
+            title: row.get("title")?,
+            cwd: row.get("cwd")?,
+            started_at: row.get("started_at")?,
+            ended_at: row.get("ended_at")?,
+            exit_code: row.get("exit_code")?,
+            bytes: row.get("bytes")?,
+            cols: row.get::<_, i64>("cols")? as u16,
+            rows: row.get::<_, i64>("rows")? as u16,
+            open_tab: row.get::<_, i64>("open_tab")? != 0,
+            pinned: row.get::<_, i64>("pinned")? != 0,
+        })
+    }
+
+    /// Most recent sessions first.
+    pub fn list_sessions(&self, limit: usize, offset: usize) -> anyhow::Result<Vec<SessionRecord>> {
+        let conn = self.reader.lock();
+        let mut stmt =
+            conn.prepare_cached("SELECT * FROM sessions ORDER BY pinned DESC, started_at DESC LIMIT ?1 OFFSET ?2")?;
+        let rows = stmt.query_map(params![limit as i64, offset as i64], Self::row_to_record)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn session(&self, id: SessionId) -> anyhow::Result<Option<SessionRecord>> {
+        let conn = self.reader.lock();
+        Ok(conn.query_row("SELECT * FROM sessions WHERE id = ?1", [id.to_string()], Self::row_to_record).optional()?)
+    }
+
+    /// Sessions that were open as tabs when the app last exited, in tab order.
+    pub fn open_tabs(&self) -> anyhow::Result<Vec<SessionRecord>> {
+        let conn = self.reader.lock();
+        let mut stmt =
+            conn.prepare_cached("SELECT * FROM sessions WHERE open_tab = 1 ORDER BY tab_order, started_at")?;
+        let rows = stmt.query_map([], Self::row_to_record)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Records which sessions are currently open as tabs (in order).
+    pub fn set_open_tabs(&self, ids: &[SessionId]) -> anyhow::Result<()> {
+        self.flush();
+        let mut conn = self.reader.lock();
+        let tx = conn.transaction()?;
+        tx.execute("UPDATE sessions SET open_tab = 0 WHERE open_tab = 1", [])?;
+        for (i, id) in ids.iter().enumerate() {
+            tx.execute(
+                "UPDATE sessions SET open_tab = 1, tab_order = ?2 WHERE id = ?1",
+                params![id.to_string(), i as i64],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn set_pinned(&self, id: SessionId, pinned: bool) -> anyhow::Result<()> {
+        self.flush();
+        self.reader
+            .lock()
+            .execute("UPDATE sessions SET pinned = ?2 WHERE id = ?1", params![id.to_string(), pinned as i64])?;
+        Ok(())
+    }
+
+    pub fn set_cwd(&self, id: SessionId, cwd: &str) {
+        let _ = self.tx.send(WriteOp::Cwd { session: id, cwd: cwd.to_owned() });
+    }
+
+    pub fn rename(&self, id: SessionId, title: &str) -> anyhow::Result<()> {
+        let _ = self.tx.send(WriteOp::Title { session: id, title: title.to_owned() });
+        Ok(())
+    }
+
+    /// Every recorded output byte of a session, in order.
+    pub fn load_output(&self, id: SessionId) -> anyhow::Result<Vec<u8>> {
+        self.flush();
+        let conn = self.reader.lock();
+        let mut stmt =
+            conn.prepare_cached("SELECT data FROM chunks WHERE session_id = ?1 AND kind = 0 ORDER BY seq")?;
+        let mut out = Vec::new();
+        let mut rows = stmt.query([id.to_string()])?;
+        while let Some(row) = rows.next()? {
+            let data: Vec<u8> = row.get(0)?;
+            out.extend_from_slice(&data);
+        }
+        Ok(out)
+    }
+
+    /// Commands submitted in a session, oldest first.
+    pub fn commands(&self, id: SessionId) -> anyhow::Result<Vec<(i64, String)>> {
+        self.flush();
+        let conn = self.reader.lock();
+        let mut stmt = conn.prepare_cached("SELECT ts_ms, command FROM commands WHERE session_id = ?1 ORDER BY id")?;
+        let rows = stmt.query_map([id.to_string()], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Full-text search over output, commands and titles of all sessions.
+    /// Call [`Self::flush`] first if the very latest output must be included.
+    pub fn search(&self, query: &str, limit: usize) -> anyhow::Result<Vec<SearchHit>> {
+        let Some(fts) = fts_query(query) else { return Ok(Vec::new()) };
+        let conn = self.reader.lock();
+        let mut stmt = conn.prepare_cached(
+            "SELECT s.id, s.title, s.profile_name, i.kind, i.ts_ms,
+                    snippet(search_index, 3, '[', ']', '…', 12)
+             FROM search_index i JOIN sessions s ON s.id = i.session_id
+             WHERE search_index MATCH ?1
+             ORDER BY bm25(search_index), i.ts_ms DESC
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![fts, limit as i64], |r| {
+            let id: String = r.get(0)?;
+            let kind: i64 = r.get(3)?;
+            Ok(SearchHit {
+                session: id.parse().unwrap_or_default(),
+                session_title: r.get(1)?,
+                profile_name: r.get(2)?,
+                kind: match kind {
+                    1 => HitKind::Command,
+                    2 => HitKind::Title,
+                    _ => HitKind::Output,
+                },
+                ts_ms: r.get(4)?,
+                snippet: r.get::<_, String>(5)?.replace('\n', " ⏎ "),
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn delete_session(&self, id: SessionId) -> anyhow::Result<()> {
+        self.flush();
+        let conn = self.reader.lock();
+        conn.execute("DELETE FROM search_index WHERE session_id = ?1", [id.to_string()])?;
+        conn.execute("DELETE FROM sessions WHERE id = ?1", [id.to_string()])?;
+        Ok(())
+    }
+
+    /// Deletes ended, unpinned sessions older than `days`.
+    pub fn prune(&self, days: u32) -> anyhow::Result<usize> {
+        if days == 0 {
+            return Ok(0);
+        }
+        self.flush();
+        let cutoff = now_ms() - days as i64 * 86_400_000;
+        let conn = self.reader.lock();
+        conn.execute(
+            "DELETE FROM search_index WHERE session_id IN
+                (SELECT id FROM sessions WHERE started_at < ?1 AND pinned = 0 AND open_tab = 0)",
+            [cutoff],
+        )?;
+        Ok(conn.execute("DELETE FROM sessions WHERE started_at < ?1 AND pinned = 0 AND open_tab = 0", [cutoff])?)
+    }
+
+    /// Writes an [asciicast v2](https://docs.asciinema.org/manual/asciicast/v2/) file.
+    pub fn export_asciicast(&self, id: SessionId, path: &Path) -> anyhow::Result<()> {
+        use std::io::Write as _;
+        let record = self.session(id)?.context("unknown session")?;
+        let conn = self.reader.lock();
+        let mut file = std::io::BufWriter::new(std::fs::File::create(path)?);
+        let header = serde_json::json!({
+            "version": 2,
+            "width": record.cols,
+            "height": record.rows,
+            "timestamp": record.started_at / 1000,
+            "title": record.title,
+        });
+        writeln!(file, "{header}")?;
+        let mut stmt = conn.prepare("SELECT ts_ms, kind, data FROM chunks WHERE session_id = ?1 ORDER BY seq")?;
+        let mut rows = stmt.query([id.to_string()])?;
+        while let Some(row) = rows.next()? {
+            let ts: i64 = row.get(0)?;
+            let kind: i64 = row.get(1)?;
+            let data: Vec<u8> = row.get(2)?;
+            let t = (ts - record.started_at).max(0) as f64 / 1000.0;
+            let (code, payload) = match kind {
+                0 => ("o", String::from_utf8_lossy(&data).into_owned()),
+                1 => ("i", String::from_utf8_lossy(&data).into_owned()),
+                _ => ("r", String::from_utf8_lossy(&data).into_owned()),
+            };
+            writeln!(file, "{}", serde_json::json!([t, code, payload]))?;
+        }
+        file.flush()?;
+        Ok(())
+    }
+}
+
+/// Turns free text into a safe FTS5 prefix query: every word must match.
+fn fts_query(query: &str) -> Option<String> {
+    let terms: Vec<String> = query
+        .split_whitespace()
+        .map(|t| t.replace('"', ""))
+        .filter(|t| !t.is_empty())
+        .map(|t| format!("\"{t}\"*"))
+        .collect();
+    (!terms.is_empty()).then(|| terms.join(" "))
+}
+
+/// Records one session; handed to the terminal engine as its observer.
+pub struct Recorder {
+    id: SessionId,
+    tx: Sender<WriteOp>,
+    cwd: Option<String>,
+    last_command: String,
+}
+
+impl Recorder {
+    pub fn id(&self) -> SessionId {
+        self.id
+    }
+}
+
+impl SessionObserver for Recorder {
+    fn on_output(&mut self, bytes: &[u8]) {
+        let _ = self.tx.send(WriteOp::Chunk {
+            session: self.id,
+            kind: ChunkKind::Output,
+            ts_ms: now_ms(),
+            data: bytes.to_vec(),
+        });
+    }
+
+    fn on_input(&mut self, bytes: &[u8]) {
+        let _ = self.tx.send(WriteOp::Chunk {
+            session: self.id,
+            kind: ChunkKind::Input,
+            ts_ms: now_ms(),
+            data: bytes.to_vec(),
+        });
+    }
+
+    fn on_resize(&mut self, cols: u16, rows: u16) {
+        let _ = self.tx.send(WriteOp::Resize { session: self.id, cols, rows });
+        let data = format!("{cols}x{rows}").into_bytes();
+        let _ = self.tx.send(WriteOp::Chunk { session: self.id, kind: ChunkKind::Resize, ts_ms: now_ms(), data });
+    }
+
+    fn on_title(&mut self, title: &str) {
+        let _ = self.tx.send(WriteOp::Title { session: self.id, title: title.to_owned() });
+    }
+
+    fn on_cwd(&mut self, cwd: &str) {
+        self.cwd = Some(cwd.to_owned());
+        let _ = self.tx.send(WriteOp::Cwd { session: self.id, cwd: cwd.to_owned() });
+    }
+
+    fn on_command(&mut self, command: &str) {
+        if command == self.last_command {
+            return;
+        }
+        self.last_command = command.to_owned();
+        let _ = self.tx.send(WriteOp::Command {
+            session: self.id,
+            ts_ms: now_ms(),
+            command: command.to_owned(),
+            cwd: self.cwd.clone(),
+        });
+    }
+
+    fn on_exit(&mut self, code: Option<i32>) {
+        let _ = self.tx.send(WriteOp::End { session: self.id, ts_ms: now_ms(), exit_code: code });
+    }
+}
+
+/// Per-session state kept by the writer thread.
+struct OpenSession {
+    seq: i64,
+    bytes: i64,
+    stripper: AnsiStripper,
+    text: String,
+    text_ts: i64,
+}
+
+struct Writer {
+    conn: Connection,
+    sessions: std::collections::HashMap<SessionId, OpenSession>,
+    max_bytes: i64,
+}
+
+const TEXT_FLUSH_BYTES: usize = 8 * 1024;
+const BATCH_WINDOW: Duration = Duration::from_millis(250);
+
+impl Writer {
+    fn new(conn: Connection, max_bytes: i64) -> Self {
+        Self { conn, sessions: Default::default(), max_bytes }
+    }
+
+    fn run(mut self, rx: Receiver<WriteOp>) {
+        loop {
+            let first = match rx.recv_timeout(Duration::from_secs(2)) {
+                Ok(op) => op,
+                Err(RecvTimeoutError::Timeout) => {
+                    self.flush_all_text();
+                    continue;
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
+            };
+            let mut batch = vec![first];
+            let deadline = Instant::now() + BATCH_WINDOW;
+            while let Ok(op) = rx.recv_deadline(deadline) {
+                let is_flush = matches!(op, WriteOp::Flush(_));
+                batch.push(op);
+                if is_flush || batch.len() > 4096 {
+                    break;
+                }
+            }
+            if let Err(err) = self.apply(batch) {
+                log::error!("history write failed: {err:#}");
+            }
+        }
+        self.flush_all_text();
+    }
+
+    fn apply(&mut self, batch: Vec<WriteOp>) -> anyhow::Result<()> {
+        let mut acks = Vec::new();
+        let tx = self.conn.transaction()?;
+        for op in batch {
+            match op {
+                WriteOp::Begin(r) => {
+                    tx.execute(
+                        "INSERT INTO sessions
+                            (id, profile_id, profile_name, kind, profile_json, title, cwd, started_at, cols, rows, open_tab)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1)
+                         ON CONFLICT(id) DO UPDATE SET
+                            ended_at = NULL, exit_code = NULL, open_tab = 1, cols = excluded.cols, rows = excluded.rows",
+                        params![
+                            r.id.to_string(),
+                            r.profile.id,
+                            r.profile.name,
+                            r.profile.kind.label(),
+                            serde_json::to_string(&r.profile)?,
+                            r.title,
+                            r.cwd,
+                            r.started_at,
+                            r.cols,
+                            r.rows
+                        ],
+                    )?;
+                    let seq: i64 = tx.query_row(
+                        "SELECT COALESCE(MAX(seq), -1) + 1 FROM chunks WHERE session_id = ?1",
+                        [r.id.to_string()],
+                        |row| row.get(0),
+                    )?;
+                    let bytes: i64 =
+                        tx.query_row("SELECT bytes FROM sessions WHERE id = ?1", [r.id.to_string()], |row| row.get(0))?;
+                    if seq == 0 {
+                        index(&tx, r.id, HitKind::Title, r.started_at, &r.title)?;
+                    }
+                    self.sessions.insert(
+                        r.id,
+                        OpenSession {
+                            seq,
+                            bytes,
+                            stripper: AnsiStripper::default(),
+                            text: String::new(),
+                            text_ts: r.started_at,
+                        },
+                    );
+                }
+                WriteOp::Chunk { session, kind, ts_ms, data } => {
+                    let Some(s) = self.sessions.get_mut(&session) else { continue };
+                    tx.execute(
+                        "INSERT INTO chunks (session_id, seq, ts_ms, kind, data) VALUES (?1, ?2, ?3, ?4, ?5)",
+                        params![session.to_string(), s.seq, ts_ms, kind as i64, data],
+                    )?;
+                    s.seq += 1;
+                    if kind == ChunkKind::Output {
+                        s.bytes += data.len() as i64;
+                        if s.text.is_empty() {
+                            s.text_ts = ts_ms;
+                        }
+                        s.stripper.push(&data, &mut s.text);
+                        if s.text.len() >= TEXT_FLUSH_BYTES {
+                            let text = std::mem::take(&mut s.text);
+                            index(&tx, session, HitKind::Output, s.text_ts, &text)?;
+                        }
+                        tx.execute(
+                            "UPDATE sessions SET bytes = ?2 WHERE id = ?1",
+                            params![session.to_string(), s.bytes],
+                        )?;
+                        if self.max_bytes > 0 && s.bytes > self.max_bytes {
+                            s.bytes = trim(&tx, session, self.max_bytes)?;
+                        }
+                    }
+                }
+                WriteOp::Command { session, ts_ms, command, cwd } => {
+                    tx.execute(
+                        "INSERT INTO commands (session_id, ts_ms, command, cwd) VALUES (?1, ?2, ?3, ?4)",
+                        params![session.to_string(), ts_ms, command, cwd],
+                    )?;
+                    index(&tx, session, HitKind::Command, ts_ms, &command)?;
+                }
+                WriteOp::Title { session, title } => {
+                    let changed = tx.execute(
+                        "UPDATE sessions SET title = ?2 WHERE id = ?1 AND title != ?2",
+                        params![session.to_string(), title],
+                    )?;
+                    if changed > 0 {
+                        index(&tx, session, HitKind::Title, now_ms(), &title)?;
+                    }
+                }
+                WriteOp::Cwd { session, cwd } => {
+                    tx.execute("UPDATE sessions SET cwd = ?2 WHERE id = ?1", params![session.to_string(), cwd])?;
+                }
+                WriteOp::Resize { session, cols, rows } => {
+                    tx.execute(
+                        "UPDATE sessions SET cols = ?2, rows = ?3 WHERE id = ?1",
+                        params![session.to_string(), cols, rows],
+                    )?;
+                }
+                WriteOp::End { session, ts_ms, exit_code } => {
+                    if let Some(mut s) = self.sessions.remove(&session) {
+                        let text = std::mem::take(&mut s.text);
+                        index(&tx, session, HitKind::Output, s.text_ts, &text)?;
+                    }
+                    tx.execute(
+                        "UPDATE sessions SET ended_at = ?2, exit_code = ?3 WHERE id = ?1",
+                        params![session.to_string(), ts_ms, exit_code],
+                    )?;
+                }
+                WriteOp::Flush(ack) => {
+                    for (id, s) in self.sessions.iter_mut() {
+                        let text = std::mem::take(&mut s.text);
+                        index(&tx, *id, HitKind::Output, s.text_ts, &text)?;
+                    }
+                    acks.push(ack);
+                }
+            }
+        }
+        tx.commit()?;
+        for ack in acks {
+            let _ = ack.send(());
+        }
+        Ok(())
+    }
+
+    fn flush_all_text(&mut self) {
+        let pending: Vec<(SessionId, i64, String)> = self
+            .sessions
+            .iter_mut()
+            .filter(|(_, s)| !s.text.is_empty())
+            .map(|(id, s)| (*id, s.text_ts, std::mem::take(&mut s.text)))
+            .collect();
+        for (id, ts, text) in pending {
+            if let Err(err) = index(&self.conn, id, HitKind::Output, ts, &text) {
+                log::error!("history index failed: {err:#}");
+            }
+        }
+    }
+}
+
+fn index(conn: &Connection, session: SessionId, kind: HitKind, ts_ms: i64, text: &str) -> rusqlite::Result<()> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(());
+    }
+    let kind = match kind {
+        HitKind::Output => 0,
+        HitKind::Command => 1,
+        HitKind::Title => 2,
+    };
+    conn.execute(
+        "INSERT INTO search_index (session_id, kind, ts_ms, body) VALUES (?1, ?2, ?3, ?4)",
+        params![session.to_string(), kind, ts_ms, text],
+    )?;
+    Ok(())
+}
+
+/// Drops the oldest output chunks until the session fits in `max` bytes.
+fn trim(conn: &Connection, session: SessionId, max: i64) -> rusqlite::Result<i64> {
+    let id = session.to_string();
+    let mut stmt =
+        conn.prepare_cached("SELECT seq, length(data) FROM chunks WHERE session_id = ?1 AND kind = 0 ORDER BY seq")?;
+    let sizes: Vec<(i64, i64)> = stmt.query_map([&id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+    let total: i64 = sizes.iter().map(|(_, s)| s).sum();
+    let mut excess = total - max * 3 / 4;
+    let mut remaining = total;
+    let mut cut = None;
+    for (seq, size) in sizes {
+        if excess <= 0 {
+            break;
+        }
+        excess -= size;
+        remaining -= size;
+        cut = Some(seq);
+    }
+    if let Some(seq) = cut {
+        conn.execute("DELETE FROM chunks WHERE session_id = ?1 AND seq <= ?2", params![id, seq])?;
+    }
+    Ok(remaining)
+}
+
+/// Minimal temp-file helper so tests don't need an extra dependency at runtime.
+pub mod tempfile_path {
+    use std::path::{Path, PathBuf};
+
+    pub struct TempPath(PathBuf);
+
+    impl TempPath {
+        #[allow(clippy::new_without_default)]
+        pub fn new() -> Self {
+            let name = format!("redshell-history-{}.sqlite3", uuid::Uuid::new_v4());
+            Self(std::env::temp_dir().join(name))
+        }
+
+        pub fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempPath {
+        fn drop(&mut self) {
+            for suffix in ["", "-wal", "-shm"] {
+                let _ = std::fs::remove_file(format!("{}{suffix}", self.0.display()));
+            }
+        }
+    }
+}
