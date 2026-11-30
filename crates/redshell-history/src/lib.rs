@@ -98,6 +98,56 @@ mod tests {
     }
 
     #[test]
+    fn search_accepts_any_user_text() {
+        let (store, _tmp) = HistoryStore::open_temp().unwrap();
+        let id = new_session_id();
+        let mut rec = store.begin_session(id, &profile(), 80, 24);
+        rec.on_output("grep -rn \"TODO\" src/ | wc -l\r\nnaïve café 日本語 C++ AND/OR\r\n".as_bytes());
+        store.flush();
+        let tricky = [
+            "-rn",
+            "--",
+            "---",
+            "*",
+            "TODO*",
+            "\"TODO\"",
+            "a\"b",
+            "(",
+            ")",
+            "NOT",
+            "AND",
+            "OR",
+            "NEAR(a b)",
+            "^grep",
+            "body:grep",
+            "src/",
+            "C++",
+            "{x}",
+            "naïve",
+            "café",
+            "日本語",
+            "🦀",
+            "'",
+            "\\",
+            ".",
+            ":",
+            "+",
+            "a\u{0}b",
+        ];
+        for q in tricky {
+            assert!(store.search(q, 10).is_ok(), "query {q:?} errored: {:?}", store.search(q, 10));
+        }
+        let found = |q: &str| !store.search(q, 10).unwrap().is_empty();
+        assert!(found("-rn"));
+        assert!(found("\"TODO\""));
+        assert!(found("naïve café"));
+        assert!(found("C++"));
+        assert!(found("src/ wc"));
+        assert!(found("AND"), "FTS operators are searched as plain words");
+        assert!(!found("zzzz"));
+    }
+
+    #[test]
     fn flush_does_not_wait_for_batch_window() {
         let (store, _tmp) = HistoryStore::open_temp().unwrap();
         let id = new_session_id();

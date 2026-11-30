@@ -452,7 +452,8 @@ fn incomplete_utf8_tail(bytes: &[u8]) -> usize {
 fn fts_query(query: &str) -> Option<String> {
     let terms: Vec<String> = query
         .split_whitespace()
-        .map(|t| t.replace('"', ""))
+        // Quotes would end the FTS string and NUL terminates it early.
+        .map(|t| t.chars().filter(|c| *c != '"' && !c.is_control()).collect::<String>())
         .filter(|t| !t.is_empty())
         .map(|t| format!("\"{t}\"*"))
         .collect();
