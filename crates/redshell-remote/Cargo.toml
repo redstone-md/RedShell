@@ -1,0 +1,13 @@
+[package]
+name = "redshell-remote"
+description = "SSH profiles and native tmux/screen management (local, remote, WSL)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+redshell-core.workspace = true
+anyhow.workspace = true
+log.workspace = true
+which.workspace = true
+dirs.workspace = true
