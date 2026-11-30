@@ -361,17 +361,21 @@ impl HistoryStore {
         self.flush();
         let cutoff = now_ms() - days as i64 * 86_400_000;
         let conn = self.reader.lock();
+        // Age is measured from the end of a session (a week-long session that
+        // ended yesterday is recent), and live sessions are never touched.
+        const PRUNABLE: &str =
+            "ended_at IS NOT NULL AND COALESCE(ended_at, started_at) < ?1 AND pinned = 0 AND open_tab = 0";
         conn.execute(
-            "DELETE FROM search_index WHERE session_id IN
-                (SELECT id FROM sessions WHERE started_at < ?1 AND pinned = 0 AND open_tab = 0)",
+            &format!("DELETE FROM search_index WHERE session_id IN (SELECT id FROM sessions WHERE {PRUNABLE})"),
             [cutoff],
         )?;
-        Ok(conn.execute("DELETE FROM sessions WHERE started_at < ?1 AND pinned = 0 AND open_tab = 0", [cutoff])?)
+        Ok(conn.execute(&format!("DELETE FROM sessions WHERE {PRUNABLE}"), [cutoff])?)
     }
 
     /// Writes an [asciicast v2](https://docs.asciinema.org/manual/asciicast/v2/) file.
     pub fn export_asciicast(&self, id: SessionId, path: &Path) -> anyhow::Result<()> {
         use std::io::Write as _;
+        self.flush();
         let record = self.session(id)?.context("unknown session")?;
         let conn = self.reader.lock();
         let mut file = std::io::BufWriter::new(std::fs::File::create(path)?);
@@ -385,21 +389,63 @@ impl HistoryStore {
         writeln!(file, "{header}")?;
         let mut stmt = conn.prepare("SELECT ts_ms, kind, data FROM chunks WHERE session_id = ?1 ORDER BY seq")?;
         let mut rows = stmt.query([id.to_string()])?;
+        let (mut utf8_out, mut utf8_in) = (Utf8Carry::default(), Utf8Carry::default());
         while let Some(row) = rows.next()? {
             let ts: i64 = row.get(0)?;
             let kind: i64 = row.get(1)?;
             let data: Vec<u8> = row.get(2)?;
             let t = (ts - record.started_at).max(0) as f64 / 1000.0;
+            // Chunks are cut at arbitrary byte offsets; carry incomplete UTF-8
+            // sequences over to the next chunk of the same stream instead of
+            // turning each half into U+FFFD.
             let (code, payload) = match kind {
-                0 => ("o", String::from_utf8_lossy(&data).into_owned()),
-                1 => ("i", String::from_utf8_lossy(&data).into_owned()),
+                0 => ("o", utf8_out.decode(&data)),
+                1 => ("i", utf8_in.decode(&data)),
                 _ => ("r", String::from_utf8_lossy(&data).into_owned()),
             };
-            writeln!(file, "{}", serde_json::json!([t, code, payload]))?;
+            if !payload.is_empty() {
+                writeln!(file, "{}", serde_json::json!([t, code, payload]))?;
+            }
         }
         file.flush()?;
         Ok(())
     }
+}
+
+/// Decodes a byte stream chunk by chunk, keeping a UTF-8 sequence that is
+/// split across chunks intact.
+#[derive(Default)]
+struct Utf8Carry {
+    pending: Vec<u8>,
+}
+
+impl Utf8Carry {
+    fn decode(&mut self, data: &[u8]) -> String {
+        self.pending.extend_from_slice(data);
+        let keep = incomplete_utf8_tail(&self.pending);
+        let tail = self.pending.split_off(self.pending.len() - keep);
+        let text = String::from_utf8_lossy(&self.pending).into_owned();
+        self.pending = tail;
+        text
+    }
+}
+
+/// Length of a truncated multi-byte sequence at the end of `bytes` (0..=3).
+fn incomplete_utf8_tail(bytes: &[u8]) -> usize {
+    for i in 1..=bytes.len().min(3) {
+        let b = bytes[bytes.len() - i];
+        if b & 0xC0 == 0x80 {
+            continue; // continuation byte, keep looking for the lead byte
+        }
+        let needed = match b {
+            0xC0..=0xDF => 2,
+            0xE0..=0xEF => 3,
+            0xF0..=0xF7 => 4,
+            _ => return 0,
+        };
+        return if needed > i { i } else { 0 };
+    }
+    0
 }
 
 /// Turns free text into a safe FTS5 prefix query: every word must match.

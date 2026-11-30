@@ -13,7 +13,7 @@ pub use strip::{AnsiStripper, strip_ansi};
 
 #[cfg(test)]
 mod tests {
-    use redshell_core::{CommandSpec, LaunchKind, LaunchProfile, SessionObserver, new_session_id};
+    use redshell_core::{CommandSpec, LaunchKind, LaunchProfile, SessionId, SessionObserver, new_session_id};
 
     use super::*;
 
@@ -150,5 +150,68 @@ mod tests {
         rec.on_exit(Some(0));
         store.flush();
         assert_eq!(store.session(id).unwrap().unwrap().bytes, stored);
+    }
+
+    #[test]
+    fn prune_only_removes_sessions_that_ended_long_ago() {
+        let (store, _tmp) = HistoryStore::open_temp().unwrap();
+        let day = 86_400_000;
+        let ids: Vec<_> = (0..3).map(|_| new_session_id()).collect();
+        let mut recs: Vec<_> = ids.iter().map(|id| store.begin_session(*id, &profile(), 80, 24)).collect();
+        for rec in &mut recs {
+            rec.on_output(b"needle output\r\n");
+        }
+        recs[0].on_exit(Some(0));
+        recs[1].on_exit(Some(0));
+        store.set_open_tabs(&[]).unwrap();
+        // All three started ten days ago; 0 ended an hour ago, 1 nine days
+        // ago, 2 is still running.
+        let conn = rusqlite::Connection::open(store.path()).unwrap();
+        let now = now_ms();
+        let set = |id: SessionId, ended: Option<i64>| {
+            conn.execute(
+                "UPDATE sessions SET started_at = ?2, ended_at = ?3 WHERE id = ?1",
+                rusqlite::params![id.to_string(), now - 10 * day, ended],
+            )
+            .unwrap();
+        };
+        set(ids[0], Some(now - 3_600_000));
+        set(ids[1], Some(now - 9 * day));
+        set(ids[2], None);
+
+        assert_eq!(store.prune(7).unwrap(), 1);
+        assert!(store.session(ids[0]).unwrap().is_some());
+        assert!(store.session(ids[1]).unwrap().is_none());
+        assert!(store.session(ids[2]).unwrap().is_some());
+        let hits = store.search("needle", 10).unwrap();
+        assert!(hits.iter().all(|h| h.session != ids[1]), "{hits:?}");
+        let remaining: i64 = conn
+            .query_row("SELECT count(*) FROM search_index WHERE session_id = ?1", [ids[1].to_string()], |r| r.get(0))
+            .unwrap();
+        assert_eq!(remaining, 0, "FTS rows of pruned sessions are removed");
+    }
+
+    #[test]
+    fn asciicast_keeps_utf8_split_across_chunks() {
+        let (store, _tmp) = HistoryStore::open_temp().unwrap();
+        let id = new_session_id();
+        let mut rec = store.begin_session(id, &profile(), 80, 24);
+        let euro = "€".as_bytes();
+        rec.on_output(&[b"price ", &euro[..1]].concat());
+        rec.on_output(&euro[1..2]);
+        rec.on_output(&[&euro[2..], b" 5"].concat());
+        // Export flushes by itself.
+        let out = std::env::temp_dir().join(format!("{id}.cast"));
+        store.export_asciicast(id, &out).unwrap();
+        let text = std::fs::read_to_string(&out).unwrap();
+        let _ = std::fs::remove_file(&out);
+        let output: String = text
+            .lines()
+            .skip(1)
+            .map(|l| serde_json::from_str::<(f64, String, String)>(l).unwrap())
+            .filter(|(_, code, _)| code == "o")
+            .map(|(_, _, data)| data)
+            .collect();
+        assert_eq!(output, "price € 5");
     }
 }
