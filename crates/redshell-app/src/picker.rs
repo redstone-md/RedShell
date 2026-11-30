@@ -21,6 +21,8 @@ pub enum PickerKind {
     History,
     /// tmux sessions to attach natively (control mode).
     NativeMux,
+    /// Installed font families (owned by the settings panel).
+    Fonts,
 }
 
 #[derive(Debug, Clone, Default)]

@@ -116,12 +116,18 @@ impl RenderOnce for Segmented {
 pub struct Stepper {
     id: ElementId,
     value: SharedString,
+    unit: Option<SharedString>,
     handler: Option<Handler<i32>>,
 }
 
 impl Stepper {
     pub fn new(id: impl Into<ElementId>, value: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), value: value.into(), handler: None }
+        Self { id: id.into(), value: value.into(), unit: None, handler: None }
+    }
+    /// Unit shown muted after the value (`px`, `%`, `days`…).
+    pub fn unit(mut self, unit: impl Into<SharedString>) -> Self {
+        self.unit = Some(unit.into());
+        self
     }
     /// Called with -1 or +1.
     pub fn on_step(mut self, f: impl Fn(i32, &mut Window, &mut App) + 'static) -> Self {
@@ -164,7 +170,17 @@ impl RenderOnce for Stepper {
             .border_color(ui.border)
             .text_size(t.text_sm())
             .child(btn("dec", "−", -1))
-            .child(div().min_w(px(52.)).flex().justify_center().font_family(t.mono_font.clone()).child(self.value))
+            .child(
+                div()
+                    .min_w(px(64.))
+                    .flex()
+                    .justify_center()
+                    .items_baseline()
+                    .gap(px(3.))
+                    .font_family(t.mono_font.clone())
+                    .child(self.value)
+                    .children(self.unit.map(|u| div().text_size(t.text_xs()).text_color(ui.muted_foreground).child(u))),
+            )
             .child(btn("inc", "+", 1))
     }
 }

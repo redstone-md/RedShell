@@ -940,6 +940,7 @@ impl Workspace {
                         }
                     }
                     PickerKind::NativeMux => self.native_pick(&id, window, cx),
+                    PickerKind::Fonts => {}
                     PickerKind::History => {
                         if let Ok(uuid) = id.parse() {
                             self.open_recording(uuid, strong, window, cx);
