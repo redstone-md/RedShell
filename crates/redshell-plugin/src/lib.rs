@@ -20,6 +20,7 @@ pub use manifest::{Manifest, ManifestPlugin};
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use std::time::Duration;
 
     use super::*;
