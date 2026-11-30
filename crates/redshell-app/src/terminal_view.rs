@@ -402,6 +402,28 @@ impl TerminalView {
         }
     }
 
+    // ----- pane commands ------------------------------------------------------
+
+    /// Commands from the table that act on the pane itself; the workspace
+    /// routes them to the active view's [`Self::run_command`].
+    pub fn handles_command(id: &str) -> bool {
+        matches!(id, "terminal.prev_prompt" | "terminal.next_prompt")
+    }
+
+    pub fn run_command(&mut self, id: &str, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(t) = self.terminal.clone() else { return };
+        match id {
+            "terminal.prev_prompt" => {
+                t.jump_to_prompt(true);
+            }
+            "terminal.next_prompt" => {
+                t.jump_to_prompt(false);
+            }
+            _ => return,
+        }
+        cx.notify();
+    }
+
     // ----- input -------------------------------------------------------------
 
     fn on_key_down(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {

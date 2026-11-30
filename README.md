@@ -86,6 +86,7 @@ Linux and Windows use Ctrl+Shift so that plain Ctrl stays with the shell. On mac
 | Next / previous pane | `Ctrl+Shift+]` / `Ctrl+Shift+[` |
 | Go to tab N | `Alt+1…9` |
 | Copy / paste | `Ctrl+Shift+C` / `Ctrl+Shift+V` |
+| Previous / next prompt | `Ctrl+Shift+Z` / `Ctrl+Shift+X` (macOS `⌘↑` / `⌘↓`) |
 | Zoom | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` |
 | Settings | `Ctrl+,` |
 | Theme picker | `Ctrl+K Ctrl+T` |
@@ -100,8 +101,9 @@ middle-click a tab to close it (with the usual confirmation).
 ## Shell integration (optional)
 
 Source the script for your shell from [`shell-integration/`](shell-integration). It reports the
-working directory (OSC 7) and exact command boundaries (OSC 133). Without it, RedShell falls
-back to reading the prompt line when you press Enter.
+working directory (OSC 7) and exact command boundaries (OSC 133). Prompt marks also enable
+*Jump to Previous/Next Prompt*. Without it, RedShell falls back to reading the prompt line when
+you press Enter.
 
 ```sh
 # ~/.bashrc

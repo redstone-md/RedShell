@@ -2029,6 +2029,11 @@ impl CommandTarget for Workspace {
                     });
                 }
             }
+            id if TerminalView::handles_command(id) => {
+                if let Some(v) = active_view {
+                    v.update(cx, |v, cx| v.run_command(id, window, cx));
+                }
+            }
             "terminal.select_all" => {
                 if let Some(t) = active_view.as_ref().and_then(|v| v.read(cx).terminal().cloned()) {
                     t.select_all();

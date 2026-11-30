@@ -10,7 +10,7 @@ use alacritty_terminal::index::{Column, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::{Config as TermConfig, Term, TermMode};
-use alacritty_terminal::vte::ansi::{Processor, Rgb};
+use alacritty_terminal::vte::ansi::Rgb;
 use anyhow::Context as _;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use parking_lot::{Mutex, RwLock};
@@ -19,7 +19,7 @@ use redshell_core::{CommandSpec, SessionObserver};
 use redshell_theme::TerminalPalette;
 
 use crate::input::{InputModes, encode_paste};
-use crate::osc::{OscEvent, OscScanner};
+use crate::output::{OutputParser, Parsed, prompt_lines};
 use crate::snapshot::{Snapshot, SnapshotOptions, build_snapshot};
 
 /// Notifications delivered to the UI thread.
@@ -273,6 +273,8 @@ pub struct Terminal {
     pty: Option<PtyHandle>,
     external: Option<Arc<dyn ExternalIo>>,
     exited: Arc<AtomicBool>,
+    /// Parser for [`Self::feed`] (kept so sequences may span calls).
+    feed_parser: Mutex<OutputParser>,
 }
 
 impl Terminal {
@@ -298,7 +300,15 @@ impl Terminal {
     /// Used to view recorded sessions.
     pub fn detached(mut opts: TerminalOptions) -> Self {
         let (term, shared, events) = Self::build(&mut opts);
-        let this = Self { term, shared, events, pty: None, external: None, exited: Arc::new(AtomicBool::new(true)) };
+        let this = Self {
+            term,
+            shared,
+            events,
+            pty: None,
+            external: None,
+            exited: Arc::new(AtomicBool::new(true)),
+            feed_parser: Mutex::new(OutputParser::default()),
+        };
         if let Some(prelude) = opts.prelude.take() {
             this.feed(&prelude);
         }
@@ -313,8 +323,7 @@ impl Terminal {
         let (term, shared, events) = Self::build(&mut opts);
         shared.answers_queries.store(false, Ordering::Relaxed);
         if let Some(prelude) = opts.prelude.take() {
-            let mut processor: Processor = Processor::new();
-            processor.advance(&mut *term.lock(), &prelude);
+            OutputParser::default().advance(&mut *term.lock(), &prelude, |_| {});
         }
         *shared.writer.lock() = Some(Box::new(ExternalWriter(io.clone())));
 
@@ -332,7 +341,15 @@ impl Terminal {
                 let _ = shared.events.send(TerminalEvent::Exited(None));
             })?;
         }
-        let this = Self { term, shared, events, pty: None, external: Some(io), exited };
+        let this = Self {
+            term,
+            shared,
+            events,
+            pty: None,
+            external: Some(io),
+            exited,
+            feed_parser: Mutex::new(OutputParser::default()),
+        };
         Ok((this, ExternalFeed(tx)))
     }
 
@@ -346,8 +363,7 @@ impl Terminal {
         let (term, shared, events) = Self::build(&mut opts);
 
         if let Some(prelude) = opts.prelude.take() {
-            let mut processor: Processor = Processor::new();
-            processor.advance(&mut *term.lock(), &prelude);
+            OutputParser::default().advance(&mut *term.lock(), &prelude, |_| {});
         }
 
         let pty_system = native_pty_system();
@@ -396,6 +412,7 @@ impl Terminal {
             pty: Some(PtyHandle { master: pair.master, killer: Mutex::new(killer), pid }),
             external: None,
             exited,
+            feed_parser: Mutex::new(OutputParser::default()),
         })
     }
 
@@ -409,10 +426,10 @@ impl Terminal {
         self.shared.wake_pending.store(false, Ordering::Release);
     }
 
-    /// Parses bytes as if the child had written them.
+    /// Parses bytes as if the child had written them (shell integration
+    /// marks are applied; observer callbacks are not invoked).
     pub fn feed(&self, bytes: &[u8]) {
-        let mut processor: Processor = Processor::new();
-        processor.advance(&mut *self.term.lock(), bytes);
+        self.feed_parser.lock().advance(&mut *self.term.lock(), bytes, |_| {});
         self.shared.wake();
     }
 
@@ -495,6 +512,35 @@ impl Terminal {
     pub fn scroll_to(&self, top: bool) {
         self.term.lock().scroll_display(if top { Scroll::Top } else { Scroll::Bottom });
         self.shared.wake();
+    }
+
+    /// Scrolls so the previous (`up`) or next shell prompt (OSC 133;A) sits
+    /// at the top of the viewport. Returns `false` when there is none.
+    pub fn jump_to_prompt(&self, up: bool) -> bool {
+        let mut term = self.term.lock();
+        let top = Line(-(term.grid().display_offset() as i32));
+        let prompts = prompt_lines(&term);
+        let target =
+            if up { prompts.into_iter().rev().find(|&l| l < top) } else { prompts.into_iter().find(|&l| l > top) };
+        let Some(target) = target else {
+            if !up && term.grid().display_offset() != 0 {
+                // Past the last prompt: return to the live screen.
+                term.scroll_display(Scroll::Bottom);
+                drop(term);
+                self.shared.wake();
+                return true;
+            }
+            return false;
+        };
+        term.scroll_display(Scroll::Delta(top.0 - target.0));
+        drop(term);
+        self.shared.wake();
+        true
+    }
+
+    /// Number of prompt marks in the scrollback and screen.
+    pub fn prompt_count(&self) -> usize {
+        prompt_lines(&self.term.lock()).len()
     }
 
     // ----- selection --------------------------------------------------------
@@ -667,13 +713,9 @@ impl Drop for Terminal {
     }
 }
 
-/// Reads child output until EOF, feeding the parser, the OSC scanner and the
-/// observer.
+/// Reads child output until EOF, feeding the parser and the observer.
 fn io_loop(mut reader: Box<dyn Read + Send>, term: &FairMutex<Term<Listener>>, shared: &Shared) {
-    let mut processor: Processor = Processor::new();
-    let mut scanner = OscScanner::default();
-    let mut osc_events = Vec::new();
-    let mut command_start: Option<Point> = None;
+    let mut parser = OutputParser::default();
     let mut buf = vec![0u8; 64 * 1024];
     loop {
         let n = match reader.read(&mut buf) {
@@ -684,49 +726,20 @@ fn io_loop(mut reader: Box<dyn Read + Send>, term: &FairMutex<Term<Listener>>, s
         };
         let chunk = &buf[..n];
         shared.bytes_out.fetch_add(n as u64, Ordering::Relaxed);
-        scanner.feed(chunk, &mut osc_events);
-        {
-            let mut term = term.lock();
-            processor.advance(&mut *term, chunk);
-            for event in osc_events.drain(..) {
-                match event {
-                    OscEvent::Cwd(cwd) => {
-                        shared.observe(|o| o.on_cwd(&cwd));
-                        let _ = shared.events.send(TerminalEvent::Cwd(cwd));
-                    }
-                    OscEvent::PromptStart => shared.integrated.store(true, Ordering::Release),
-                    OscEvent::CommandStart => command_start = Some(term.grid().cursor.point),
-                    OscEvent::OutputStart => {
-                        if let Some(start) = command_start.take() {
-                            let text = text_between(&term, start, term.grid().cursor.point);
-                            if !text.is_empty() {
-                                shared.observe(|o| o.on_command(&text));
-                            }
-                        }
-                    }
-                    OscEvent::CommandFinished(code) => {
-                        let _ = shared.events.send(TerminalEvent::CommandFinished(code));
-                    }
-                }
+        parser.advance(&mut *term.lock(), chunk, |event| match event {
+            Parsed::Cwd(cwd) => {
+                shared.observe(|o| o.on_cwd(&cwd));
+                let _ = shared.events.send(TerminalEvent::Cwd(cwd));
             }
-        }
+            Parsed::PromptStart => shared.integrated.store(true, Ordering::Release),
+            Parsed::Command(text) => shared.observe(|o| o.on_command(&text)),
+            Parsed::CommandFinished(code) => {
+                let _ = shared.events.send(TerminalEvent::CommandFinished(code));
+            }
+        });
         shared.observe(|o| o.on_output(chunk));
         shared.wake();
     }
-}
-
-fn text_between(term: &Term<Listener>, start: Point, end: Point) -> String {
-    let mut out = String::new();
-    let mut line = start.line;
-    while line <= end.line && line <= term.bottommost_line() {
-        let row = &term.grid()[line];
-        let from = if line == start.line { start.column.0 } else { 0 };
-        let to = if line == end.line && end.column.0 > 0 { end.column.0 } else { term.columns() };
-        let text: String = (from..to.min(term.columns())).map(|c| row[Column(c)].c).collect();
-        out.push_str(text.trim_end());
-        line += 1;
-    }
-    out.trim().to_owned()
 }
 
 /// Removes a typical shell prompt from the start of a line.
@@ -859,6 +872,31 @@ mod tests {
         t.write(b"ignored");
         assert!(io.input.lock().is_empty());
         drop(feed);
+    }
+
+    #[test]
+    fn jump_between_prompts() {
+        let t = Terminal::detached(opts());
+        for i in 0..4 {
+            t.feed(format!("\x1b]133;A\x07$ \x1b]133;B\x07c{i}\r\n1\r\n2\r\n3\r\n").as_bytes());
+        }
+        assert_eq!(t.prompt_count(), 4);
+        let top_text = |t: &Terminal| {
+            let snap = t.snapshot(SnapshotOptions::default());
+            snap.lines[0].iter().map(|s| s.text.as_str()).collect::<String>()
+        };
+        // The newest prompt is the viewport's top line, so "up" skips it.
+        assert_eq!(top_text(&t), "$c3");
+        assert!(t.jump_to_prompt(true));
+        assert_eq!(top_text(&t), "$c2");
+        assert!(t.jump_to_prompt(true));
+        assert_eq!(top_text(&t), "$c1");
+        assert!(t.jump_to_prompt(false));
+        assert_eq!(top_text(&t), "$c2");
+        assert!(t.jump_to_prompt(false));
+        assert_eq!(top_text(&t), "$c3");
+        assert_eq!(t.snapshot(SnapshotOptions::default()).display_offset, 0);
+        assert!(!t.jump_to_prompt(false));
     }
 
     #[cfg(unix)]

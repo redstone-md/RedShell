@@ -105,6 +105,8 @@ commands! {
     ScrollPageDown => "terminal.page_down", "Terminal", "Scroll Page Down", Some("shift-pagedown"), Some("shift-pagedown");
     ScrollToTop => "terminal.scroll_top", "Terminal", "Scroll to Top", Some("cmd-home"), Some("ctrl-shift-home");
     ScrollToBottom => "terminal.scroll_bottom", "Terminal", "Scroll to Bottom", Some("cmd-end"), Some("ctrl-shift-end");
+    PrevPrompt => "terminal.prev_prompt", "Terminal", "Jump to Previous Prompt", Some("cmd-up"), Some("ctrl-shift-z");
+    NextPrompt => "terminal.next_prompt", "Terminal", "Jump to Next Prompt", Some("cmd-down"), Some("ctrl-shift-x");
     ZoomIn => "view.zoom_in", "View", "Increase Font Size", Some("cmd-="), Some("ctrl-=");
     ZoomOut => "view.zoom_out", "View", "Decrease Font Size", Some("cmd--"), Some("ctrl--");
     ZoomReset => "view.zoom_reset", "View", "Reset Font Size", Some("cmd-0"), Some("ctrl-0");

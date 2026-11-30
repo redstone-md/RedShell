@@ -26,8 +26,9 @@ redshell-app ──► redshell-ui ──► redshell-theme (feature "gpui")
   the working directory, commands and exit to it. The history `Recorder` is one observer.
   `ObserverSet` fans out to several.
 * **`Terminal`** (terminal): owns the PTY and the VT state. An I/O thread parses output and
-  scans OSC 7/133. Wakeups are coalesced with an atomic flag, so a burst of output triggers one
-  repaint. `Snapshot` turns the grid into colour-resolved segments, which keeps all ANSI logic
+  scans OSC 7/133. The parser is advanced exactly up to each mark, and cells printed after
+  `OSC 133;A` carry an internal hyperlink id, so prompt positions follow scrolling and reflow.
+  Wakeups are coalesced with an atomic flag, so a burst of output triggers one repaint. `Snapshot` turns the grid into colour-resolved segments, which keeps all ANSI logic
   unit-testable without a GPU.
 * **`Multiplexer` × `MuxTarget`** (remote): *what* to run (tmux or screen argv) is kept separate
   from *where* to run it (locally, over SSH or through WSL). `MuxClient` combines them.
