@@ -4,6 +4,8 @@ description = "RedShell's GPUI component kit (shadcn-style), driven by redshell-
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 redshell-theme = { workspace = true, features = ["gpui"] }

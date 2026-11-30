@@ -4,6 +4,8 @@ description = "AI coding agent integration (Claude Code, Codex, Gemini CLI, Aide
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 redshell-core.workspace = true

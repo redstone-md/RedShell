@@ -4616,7 +4616,6 @@ version = "0.0.1"
 dependencies = [
  "anyhow",
  "chrono",
- "crossbeam-channel",
  "dirs 6.0.0",
  "env_logger",
  "futures",
@@ -4640,14 +4639,9 @@ name = "redshell-core"
 version = "0.0.1"
 dependencies = [
  "anyhow",
- "chrono",
  "dirs 6.0.0",
- "log",
- "parking_lot",
  "serde",
- "serde_json",
  "tempfile",
- "thiserror 2.0.21",
  "toml 0.9.12+spec-1.1.0",
  "uuid",
  "which 8.0.6",
@@ -4709,7 +4703,6 @@ dependencies = [
  "anyhow",
  "crossbeam-channel",
  "libc",
- "log",
  "parking_lot",
  "portable-pty",
  "redshell-core",
@@ -4722,7 +4715,6 @@ version = "0.0.1"
 dependencies = [
  "anyhow",
  "gpui",
- "log",
  "serde",
  "toml 0.9.12+spec-1.1.0",
 ]

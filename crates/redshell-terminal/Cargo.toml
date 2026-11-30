@@ -4,6 +4,8 @@ description = "Terminal engine: PTY, VT parsing, input encoding and render snaps
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 redshell-core.workspace = true
@@ -13,7 +15,6 @@ portable-pty.workspace = true
 parking_lot.workspace = true
 crossbeam-channel.workspace = true
 anyhow.workspace = true
-log.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

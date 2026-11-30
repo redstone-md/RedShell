@@ -4,6 +4,8 @@ description = "SSH profiles and native tmux/screen management (local, remote, WS
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 redshell-core.workspace = true
