@@ -112,4 +112,43 @@ mod tests {
         }
         assert_eq!(store.load_output(id).unwrap(), b"xxxxx");
     }
+
+    #[test]
+    fn deleting_a_live_session_does_not_drop_other_writes() {
+        let (store, _tmp) = HistoryStore::open_temp().unwrap();
+        let (a, b) = (new_session_id(), new_session_id());
+        let mut rec_a = store.begin_session(a, &profile(), 80, 24);
+        let mut rec_b = store.begin_session(b, &profile(), 80, 24);
+        rec_b.on_output(b"doomed ");
+        store.delete_session(b).unwrap();
+        // These land in one batch; b's row is gone, so its inserts fail.
+        rec_a.on_output(b"kept ");
+        rec_b.on_output(b"orphan ");
+        rec_b.on_command("ls");
+        rec_a.on_output(b"also kept");
+        store.flush();
+        assert_eq!(store.load_output(a).unwrap(), b"kept also kept");
+        assert!(store.session(b).unwrap().is_none());
+        assert!(store.load_output(b).unwrap().is_empty());
+    }
+
+    #[test]
+    fn trim_keeps_byte_count_consistent() {
+        let tmp = store::tempfile_path::TempPath::new();
+        let store = HistoryStore::open(tmp.path(), 1).unwrap();
+        let id = new_session_id();
+        let mut rec = store.begin_session(id, &profile(), 80, 24);
+        let chunk = vec![b'a'; 64 * 1024];
+        // 47 x 64 KiB: the last chunk is the one that triggers a trim.
+        for _ in 0..47 {
+            rec.on_output(&chunk);
+        }
+        store.flush();
+        let stored = store.load_output(id).unwrap().len() as i64;
+        assert!(stored > 0 && stored <= 1024 * 1024, "{stored}");
+        assert_eq!(store.session(id).unwrap().unwrap().bytes, stored);
+        rec.on_exit(Some(0));
+        store.flush();
+        assert_eq!(store.session(id).unwrap().unwrap().bytes, stored);
+    }
 }

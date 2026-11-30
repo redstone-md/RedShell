@@ -8,6 +8,7 @@
 //! Writes go through a dedicated thread that batches them into transactions,
 //! so the terminal I/O thread never waits on disk.
 
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -489,7 +490,7 @@ struct OpenSession {
 
 struct Writer {
     conn: Connection,
-    sessions: std::collections::HashMap<SessionId, OpenSession>,
+    sessions: HashMap<SessionId, OpenSession>,
     max_bytes: i64,
 }
 
@@ -531,118 +532,37 @@ impl Writer {
 
     fn apply(&mut self, batch: Vec<WriteOp>) -> anyhow::Result<()> {
         let mut acks = Vec::new();
+        let mut dirty = HashSet::new();
         let tx = self.conn.transaction()?;
         for op in batch {
-            match op {
-                WriteOp::Begin(r) => {
-                    tx.execute(
-                        "INSERT INTO sessions
-                            (id, profile_id, profile_name, kind, profile_json, title, cwd, started_at, cols, rows, open_tab)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1)
-                         ON CONFLICT(id) DO UPDATE SET
-                            ended_at = NULL, exit_code = NULL, open_tab = 1, cols = excluded.cols, rows = excluded.rows",
-                        params![
-                            r.id.to_string(),
-                            r.profile.id,
-                            r.profile.name,
-                            r.profile.kind.label(),
-                            serde_json::to_string(&r.profile)?,
-                            r.title,
-                            r.cwd,
-                            r.started_at,
-                            r.cols,
-                            r.rows
-                        ],
-                    )?;
-                    let seq: i64 = tx.query_row(
-                        "SELECT COALESCE(MAX(seq), -1) + 1 FROM chunks WHERE session_id = ?1",
-                        [r.id.to_string()],
-                        |row| row.get(0),
-                    )?;
-                    let bytes: i64 =
-                        tx.query_row("SELECT bytes FROM sessions WHERE id = ?1", [r.id.to_string()], |row| row.get(0))?;
-                    if seq == 0 {
-                        index(&tx, r.id, HitKind::Title, r.started_at, &r.title)?;
-                    }
-                    self.sessions.insert(
-                        r.id,
-                        OpenSession {
-                            seq,
-                            bytes,
-                            stripper: AnsiStripper::default(),
-                            text: String::new(),
-                            text_ts: r.started_at,
-                        },
-                    );
-                }
-                WriteOp::Chunk { session, kind, ts_ms, data } => {
-                    let Some(s) = self.sessions.get_mut(&session) else { continue };
-                    tx.execute(
-                        "INSERT INTO chunks (session_id, seq, ts_ms, kind, data) VALUES (?1, ?2, ?3, ?4, ?5)",
-                        params![session.to_string(), s.seq, ts_ms, kind as i64, data],
-                    )?;
-                    s.seq += 1;
-                    if kind == ChunkKind::Output {
-                        s.bytes += data.len() as i64;
-                        if s.text.is_empty() {
-                            s.text_ts = ts_ms;
-                        }
-                        s.stripper.push(&data, &mut s.text);
-                        if s.text.len() >= TEXT_FLUSH_BYTES {
-                            let text = std::mem::take(&mut s.text);
-                            index(&tx, session, HitKind::Output, s.text_ts, &text)?;
-                        }
-                        tx.execute(
-                            "UPDATE sessions SET bytes = ?2 WHERE id = ?1",
-                            params![session.to_string(), s.bytes],
-                        )?;
-                        if self.max_bytes > 0 && s.bytes > self.max_bytes {
-                            s.bytes = trim(&tx, session, self.max_bytes)?;
-                        }
+            if let WriteOp::Flush(ack) = op {
+                for (id, s) in self.sessions.iter_mut() {
+                    let text = std::mem::take(&mut s.text);
+                    if let Err(err) = index(&tx, *id, HitKind::Output, s.text_ts, &text) {
+                        log::error!("history index failed: {err:#}");
                     }
                 }
-                WriteOp::Command { session, ts_ms, command, cwd } => {
-                    tx.execute(
-                        "INSERT INTO commands (session_id, ts_ms, command, cwd) VALUES (?1, ?2, ?3, ?4)",
-                        params![session.to_string(), ts_ms, command, cwd],
-                    )?;
-                    index(&tx, session, HitKind::Command, ts_ms, &command)?;
+                acks.push(ack);
+                continue;
+            }
+            // One failing operation (e.g. output of a session whose row was
+            // deleted meanwhile) must not roll back everything else in the
+            // batch: a failed statement leaves the transaction usable.
+            let session = op.session();
+            if let Err(err) = apply_op(&tx, &mut self.sessions, &mut dirty, self.max_bytes, op) {
+                log::warn!("history write for session {session:?} failed: {err:#}");
+                if let Some(id) = session
+                    && !session_exists(&tx, id)
+                {
+                    // Deleted while live: stop recording it.
+                    self.sessions.remove(&id);
+                    dirty.remove(&id);
                 }
-                WriteOp::Title { session, title } => {
-                    let changed = tx.execute(
-                        "UPDATE sessions SET title = ?2 WHERE id = ?1 AND title != ?2",
-                        params![session.to_string(), title],
-                    )?;
-                    if changed > 0 {
-                        index(&tx, session, HitKind::Title, now_ms(), &title)?;
-                    }
-                }
-                WriteOp::Cwd { session, cwd } => {
-                    tx.execute("UPDATE sessions SET cwd = ?2 WHERE id = ?1", params![session.to_string(), cwd])?;
-                }
-                WriteOp::Resize { session, cols, rows } => {
-                    tx.execute(
-                        "UPDATE sessions SET cols = ?2, rows = ?3 WHERE id = ?1",
-                        params![session.to_string(), cols, rows],
-                    )?;
-                }
-                WriteOp::End { session, ts_ms, exit_code } => {
-                    if let Some(mut s) = self.sessions.remove(&session) {
-                        let text = std::mem::take(&mut s.text);
-                        index(&tx, session, HitKind::Output, s.text_ts, &text)?;
-                    }
-                    tx.execute(
-                        "UPDATE sessions SET ended_at = ?2, exit_code = ?3 WHERE id = ?1",
-                        params![session.to_string(), ts_ms, exit_code],
-                    )?;
-                }
-                WriteOp::Flush(ack) => {
-                    for (id, s) in self.sessions.iter_mut() {
-                        let text = std::mem::take(&mut s.text);
-                        index(&tx, *id, HitKind::Output, s.text_ts, &text)?;
-                    }
-                    acks.push(ack);
-                }
+            }
+        }
+        for id in dirty {
+            if let Some(s) = self.sessions.get(&id) {
+                tx.execute("UPDATE sessions SET bytes = ?2 WHERE id = ?1", params![id.to_string(), s.bytes])?;
             }
         }
         tx.commit()?;
@@ -665,6 +585,146 @@ impl Writer {
             }
         }
     }
+}
+
+impl WriteOp {
+    fn session(&self) -> Option<SessionId> {
+        match self {
+            Self::Begin(r) => Some(r.id),
+            Self::Chunk { session, .. }
+            | Self::Command { session, .. }
+            | Self::Title { session, .. }
+            | Self::Cwd { session, .. }
+            | Self::Resize { session, .. }
+            | Self::End { session, .. } => Some(*session),
+            Self::Flush(_) => None,
+        }
+    }
+}
+
+fn session_exists(conn: &Connection, id: SessionId) -> bool {
+    conn.query_row("SELECT 1 FROM sessions WHERE id = ?1", [id.to_string()], |_| Ok(()))
+        .optional()
+        .ok()
+        .flatten()
+        .is_some()
+}
+
+/// Applies one non-flush operation inside the writer's transaction.
+fn apply_op(
+    tx: &Connection,
+    sessions: &mut HashMap<SessionId, OpenSession>,
+    dirty: &mut HashSet<SessionId>,
+    max_bytes: i64,
+    op: WriteOp,
+) -> anyhow::Result<()> {
+    match op {
+        WriteOp::Begin(r) => {
+            tx.execute(
+                        "INSERT INTO sessions
+                            (id, profile_id, profile_name, kind, profile_json, title, cwd, started_at, cols, rows, open_tab)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1)
+                         ON CONFLICT(id) DO UPDATE SET
+                            ended_at = NULL, exit_code = NULL, open_tab = 1, cols = excluded.cols, rows = excluded.rows",
+                        params![
+                            r.id.to_string(),
+                            r.profile.id,
+                            r.profile.name,
+                            r.profile.kind.label(),
+                            serde_json::to_string(&r.profile)?,
+                            r.title,
+                            r.cwd,
+                            r.started_at,
+                            r.cols,
+                            r.rows
+                        ],
+                    )?;
+            let seq: i64 = tx.query_row(
+                "SELECT COALESCE(MAX(seq), -1) + 1 FROM chunks WHERE session_id = ?1",
+                [r.id.to_string()],
+                |row| row.get(0),
+            )?;
+            let bytes: i64 =
+                tx.query_row("SELECT bytes FROM sessions WHERE id = ?1", [r.id.to_string()], |row| row.get(0))?;
+            if seq == 0 {
+                index(tx, r.id, HitKind::Title, r.started_at, &r.title)?;
+            }
+            sessions.insert(
+                r.id,
+                OpenSession {
+                    seq,
+                    bytes,
+                    stripper: AnsiStripper::default(),
+                    text: String::new(),
+                    text_ts: r.started_at,
+                },
+            );
+        }
+        WriteOp::Chunk { session, kind, ts_ms, data } => {
+            let Some(s) = sessions.get_mut(&session) else { return Ok(()) };
+            tx.execute(
+                "INSERT INTO chunks (session_id, seq, ts_ms, kind, data) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![session.to_string(), s.seq, ts_ms, kind as i64, data],
+            )?;
+            s.seq += 1;
+            if kind == ChunkKind::Output {
+                s.bytes += data.len() as i64;
+                if s.text.is_empty() {
+                    s.text_ts = ts_ms;
+                }
+                s.stripper.push(&data, &mut s.text);
+                if s.text.len() >= TEXT_FLUSH_BYTES {
+                    let text = std::mem::take(&mut s.text);
+                    index(tx, session, HitKind::Output, s.text_ts, &text)?;
+                }
+                if max_bytes > 0 && s.bytes > max_bytes {
+                    s.bytes = trim(tx, session, max_bytes)?;
+                }
+                // `sessions.bytes` is written once per batch (after any
+                // trim), not once per chunk.
+                dirty.insert(session);
+            }
+        }
+        WriteOp::Command { session, ts_ms, command, cwd } => {
+            tx.execute(
+                "INSERT INTO commands (session_id, ts_ms, command, cwd) VALUES (?1, ?2, ?3, ?4)",
+                params![session.to_string(), ts_ms, command, cwd],
+            )?;
+            index(tx, session, HitKind::Command, ts_ms, &command)?;
+        }
+        WriteOp::Title { session, title } => {
+            let changed = tx.execute(
+                "UPDATE sessions SET title = ?2 WHERE id = ?1 AND title != ?2",
+                params![session.to_string(), title],
+            )?;
+            if changed > 0 {
+                index(tx, session, HitKind::Title, now_ms(), &title)?;
+            }
+        }
+        WriteOp::Cwd { session, cwd } => {
+            tx.execute("UPDATE sessions SET cwd = ?2 WHERE id = ?1", params![session.to_string(), cwd])?;
+        }
+        WriteOp::Resize { session, cols, rows } => {
+            tx.execute(
+                "UPDATE sessions SET cols = ?2, rows = ?3 WHERE id = ?1",
+                params![session.to_string(), cols, rows],
+            )?;
+        }
+        WriteOp::End { session, ts_ms, exit_code } => {
+            if let Some(mut s) = sessions.remove(&session) {
+                let text = std::mem::take(&mut s.text);
+                index(tx, session, HitKind::Output, s.text_ts, &text)?;
+                tx.execute("UPDATE sessions SET bytes = ?2 WHERE id = ?1", params![session.to_string(), s.bytes])?;
+            }
+            dirty.remove(&session);
+            tx.execute(
+                "UPDATE sessions SET ended_at = ?2, exit_code = ?3 WHERE id = ?1",
+                params![session.to_string(), ts_ms, exit_code],
+            )?;
+        }
+        WriteOp::Flush(_) => {}
+    }
+    Ok(())
 }
 
 fn index(conn: &Connection, session: SessionId, kind: HitKind, ts_ms: i64, text: &str) -> rusqlite::Result<()> {
