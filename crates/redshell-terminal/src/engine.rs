@@ -86,6 +86,68 @@ impl GridSize {
 
 type SharedWriter = Arc<Mutex<Option<Box<dyn Write + Send>>>>;
 
+/// The other end of a terminal that is not backed by a local PTY, such as a
+/// tmux pane driven through control mode. See [`Terminal::external`].
+pub trait ExternalIo: Send + Sync + 'static {
+    /// Input for the program (keys, pastes, mouse reports).
+    fn write(&self, bytes: &[u8]);
+    /// The view changed the grid size.
+    fn resize(&self, _size: GridSize) {}
+    /// The terminal was killed or dropped; stop feeding it.
+    fn close(&self) {}
+}
+
+/// Delivers program output to an external terminal. The terminal exits
+/// once every clone has been dropped.
+#[derive(Clone)]
+pub struct ExternalFeed(Sender<Vec<u8>>);
+
+impl ExternalFeed {
+    /// Returns `false` once the terminal is gone.
+    pub fn feed(&self, bytes: &[u8]) -> bool {
+        bytes.is_empty() || self.0.send(bytes.to_vec()).is_ok()
+    }
+}
+
+/// Adapts [`ExternalIo`] to the writer slot used for PTYs.
+struct ExternalWriter(Arc<dyn ExternalIo>);
+
+impl Write for ExternalWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.write(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A blocking reader over the chunks sent through an [`ExternalFeed`], so
+/// external terminals share the PTY I/O loop.
+struct ChannelReader {
+    rx: Receiver<Vec<u8>>,
+    chunk: Vec<u8>,
+    pos: usize,
+}
+
+impl Read for ChannelReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.pos >= self.chunk.len() {
+            match self.rx.recv() {
+                Ok(chunk) => {
+                    self.chunk = chunk;
+                    self.pos = 0;
+                }
+                Err(_) => return Ok(0),
+            }
+        }
+        let n = buf.len().min(self.chunk.len() - self.pos);
+        buf[..n].copy_from_slice(&self.chunk[self.pos..self.pos + n]);
+        self.pos += n;
+        Ok(n)
+    }
+}
+
 /// State shared between the UI handle, the VT listener and the I/O thread.
 struct Shared {
     writer: SharedWriter,
@@ -98,9 +160,18 @@ struct Shared {
     /// Shell integration (OSC 133) detected.
     integrated: AtomicBool,
     bytes_out: AtomicU64,
+    /// Answer terminal queries (DA, colour and size reports). Off for
+    /// external terminals whose far end (tmux) answers them itself.
+    answers_queries: AtomicBool,
 }
 
 impl Shared {
+    fn reply(&self, bytes: &[u8]) {
+        if self.answers_queries.load(Ordering::Relaxed) {
+            self.write_pty(bytes);
+        }
+    }
+
     fn write_pty(&self, bytes: &[u8]) {
         if let Some(w) = self.writer.lock().as_mut() {
             let _ = w.write_all(bytes).and_then(|_| w.flush());
@@ -128,7 +199,7 @@ impl EventListener for Listener {
     fn send_event(&self, event: VtEvent) {
         let shared = &self.0;
         match event {
-            VtEvent::PtyWrite(text) => shared.write_pty(text.as_bytes()),
+            VtEvent::PtyWrite(text) => shared.reply(text.as_bytes()),
             VtEvent::Title(title) => {
                 shared.observe(|o| o.on_title(&title));
                 let _ = shared.events.send(TerminalEvent::Title(title));
@@ -152,11 +223,11 @@ impl EventListener for Listener {
                     _ => palette.foreground,
                 };
                 let rgb = Rgb { r: (c.r * 255.0) as u8, g: (c.g * 255.0) as u8, b: (c.b * 255.0) as u8 };
-                shared.write_pty(format(rgb).as_bytes());
+                shared.reply(format(rgb).as_bytes());
             }
             VtEvent::TextAreaSizeRequest(format) => {
                 let size = *shared.size.read();
-                shared.write_pty(format(size.window()).as_bytes());
+                shared.reply(format(size.window()).as_bytes());
             }
             _ => {}
         }
@@ -200,6 +271,7 @@ pub struct Terminal {
     shared: Arc<Shared>,
     events: Receiver<TerminalEvent>,
     pty: Option<PtyHandle>,
+    external: Option<Arc<dyn ExternalIo>>,
     exited: Arc<AtomicBool>,
 }
 
@@ -215,6 +287,7 @@ impl Terminal {
             wake_pending: AtomicBool::new(false),
             integrated: AtomicBool::new(false),
             bytes_out: AtomicU64::new(0),
+            answers_queries: AtomicBool::new(true),
         });
         let config = TermConfig { scrolling_history: opts.scrollback, ..TermConfig::default() };
         let term = Term::new(config, &opts.size, Listener(shared.clone()));
@@ -225,11 +298,47 @@ impl Terminal {
     /// Used to view recorded sessions.
     pub fn detached(mut opts: TerminalOptions) -> Self {
         let (term, shared, events) = Self::build(&mut opts);
-        let this = Self { term, shared, events, pty: None, exited: Arc::new(AtomicBool::new(true)) };
+        let this = Self { term, shared, events, pty: None, external: None, exited: Arc::new(AtomicBool::new(true)) };
         if let Some(prelude) = opts.prelude.take() {
             this.feed(&prelude);
         }
         this
+    }
+
+    /// A terminal fed by an external byte source instead of a PTY: output
+    /// goes in through the returned [`ExternalFeed`], input and resizes go
+    /// out through `io`. Parsing, OSC scanning and the observer (history
+    /// recording) work exactly as for a PTY.
+    pub fn external(mut opts: TerminalOptions, io: Arc<dyn ExternalIo>) -> anyhow::Result<(Self, ExternalFeed)> {
+        let (term, shared, events) = Self::build(&mut opts);
+        shared.answers_queries.store(false, Ordering::Relaxed);
+        if let Some(prelude) = opts.prelude.take() {
+            let mut processor: Processor = Processor::new();
+            processor.advance(&mut *term.lock(), &prelude);
+        }
+        *shared.writer.lock() = Some(Box::new(ExternalWriter(io.clone())));
+
+        let (tx, rx) = unbounded();
+        let reader = Box::new(ChannelReader { rx, chunk: Vec::new(), pos: 0 });
+        let exited = Arc::new(AtomicBool::new(false));
+        {
+            let term = term.clone();
+            let shared = shared.clone();
+            let exited = exited.clone();
+            std::thread::Builder::new().name("redshell-external".into()).spawn(move || {
+                io_loop(reader, &term, &shared);
+                exited.store(true, Ordering::Release);
+                shared.observe(|o| o.on_exit(None));
+                let _ = shared.events.send(TerminalEvent::Exited(None));
+            })?;
+        }
+        let this = Self { term, shared, events, pty: None, external: Some(io), exited };
+        Ok((this, ExternalFeed(tx)))
+    }
+
+    /// `true` for terminals created with [`Self::external`].
+    pub fn is_external(&self) -> bool {
+        self.external.is_some()
     }
 
     /// Spawns `spec` in a new PTY.
@@ -285,6 +394,7 @@ impl Terminal {
             shared,
             events,
             pty: Some(PtyHandle { master: pair.master, killer: Mutex::new(killer), pid }),
+            external: None,
             exited,
         })
     }
@@ -353,6 +463,9 @@ impl Terminal {
         self.term.lock().resize(size);
         if let Some(pty) = &self.pty {
             let _ = pty.master.resize(size.pty());
+        }
+        if let Some(io) = &self.external {
+            io.resize(size);
         }
         self.shared.observe(|o| o.on_resize(size.cols, size.rows));
     }
@@ -539,6 +652,9 @@ impl Terminal {
         if let Some(pty) = self.pty.as_ref() {
             let _ = pty.killer.lock().kill();
         }
+        if let Some(io) = self.external.as_ref() {
+            io.close();
+        }
         *self.shared.writer.lock() = None;
     }
 }
@@ -658,6 +774,91 @@ mod tests {
         assert_eq!(strip_prompt("user@box:~$ ls -la").as_deref(), Some("ls -la"));
         assert_eq!(strip_prompt("❯ cargo build").as_deref(), Some("cargo build"));
         assert_eq!(strip_prompt("$ "), None);
+    }
+
+    #[derive(Default)]
+    struct Recorder {
+        input: Mutex<Vec<u8>>,
+        sizes: Mutex<Vec<(u16, u16)>>,
+        closed: AtomicBool,
+    }
+
+    impl ExternalIo for Recorder {
+        fn write(&self, bytes: &[u8]) {
+            self.input.lock().extend_from_slice(bytes);
+        }
+        fn resize(&self, size: GridSize) {
+            self.sizes.lock().push((size.cols, size.rows));
+        }
+        fn close(&self) {
+            self.closed.store(true, Ordering::Release);
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct SeenOutput(Arc<Mutex<Vec<u8>>>);
+
+    impl SessionObserver for SeenOutput {
+        fn on_output(&mut self, bytes: &[u8]) {
+            self.0.lock().extend_from_slice(bytes);
+        }
+    }
+
+    fn wait_for(t: &Terminal, what: impl Fn(&TerminalEvent) -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if let Ok(ev) = t.events().recv_timeout(std::time::Duration::from_millis(50))
+                && what(&ev)
+            {
+                return;
+            }
+            assert!(std::time::Instant::now() < deadline, "event not received");
+        }
+    }
+
+    #[test]
+    fn external_terminal_round_trip() {
+        let io = Arc::new(Recorder::default());
+        let seen = SeenOutput::default();
+        let (t, feed) =
+            Terminal::external(TerminalOptions { observer: Some(Box::new(seen.clone())), ..opts() }, io.clone())
+                .unwrap();
+        assert!(t.is_external() && !t.is_exited());
+
+        // Output: parsed into the grid and reported to the observer.
+        assert!(feed.feed(b"remote \x1b[32mok\x1b[0m\r\n"));
+        wait_for(&t, |ev| *ev == TerminalEvent::Wakeup);
+        t.ack_wakeup();
+        assert!(t.plain_text().starts_with("remote ok"));
+        assert_eq!(seen.0.lock().as_slice(), b"remote \x1b[32mok\x1b[0m\r\n");
+
+        // Input and resizes go to the sink.
+        t.write(b"ls\r");
+        t.paste("x");
+        assert_eq!(io.input.lock().as_slice(), b"ls\rx");
+        t.resize(GridSize { cols: 40, rows: 10, cell_width: 8, cell_height: 16 });
+        assert_eq!(io.sizes.lock().as_slice(), [(40, 10)]);
+
+        // Queries are answered by the far end, not by us.
+        feed.feed(b"\x1b[c");
+        wait_for(&t, |ev| *ev == TerminalEvent::Wakeup);
+        assert_eq!(io.input.lock().as_slice(), b"ls\rx");
+
+        // Dropping the feed ends the session.
+        drop(feed);
+        wait_for(&t, |ev| matches!(ev, TerminalEvent::Exited(None)));
+        assert!(t.is_exited());
+    }
+
+    #[test]
+    fn external_kill_closes_io() {
+        let io = Arc::new(Recorder::default());
+        let (t, feed) = Terminal::external(opts(), io.clone()).unwrap();
+        t.kill();
+        assert!(io.closed.load(Ordering::Acquire));
+        t.write(b"ignored");
+        assert!(io.input.lock().is_empty());
+        drop(feed);
     }
 
     #[cfg(unix)]

@@ -3,7 +3,9 @@
 //! The terminal engine, independent of any UI toolkit:
 //!
 //! * [`Terminal`] owns a PTY (ConPTY on Windows), runs an I/O thread that
-//!   feeds alacritty's VT parser, and reports [`TerminalEvent`]s.
+//!   feeds alacritty's VT parser, and reports [`TerminalEvent`]s. A
+//!   terminal can also be [`Terminal::external`]: fed by another byte
+//!   source (tmux control mode) instead of a PTY.
 //! * [`snapshot`] turns the grid into colour-resolved segments for painting.
 //! * [`input`] encodes keys and pastes into xterm byte sequences.
 //! * [`osc`] picks up shell integration marks (OSC 7 / OSC 133).
@@ -13,7 +15,7 @@ pub mod input;
 pub mod osc;
 pub mod snapshot;
 
-pub use engine::{GridSize, Terminal, TerminalEvent, TerminalOptions, strip_prompt};
+pub use engine::{ExternalFeed, ExternalIo, GridSize, Terminal, TerminalEvent, TerminalOptions, strip_prompt};
 pub use input::{InputModes, KeyMods, MouseButton, encode_key, encode_mouse, encode_paste};
 pub use snapshot::{BgSpan, CursorShape, CursorState, Segment, Snapshot, SnapshotOptions};
 
