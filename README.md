@@ -7,6 +7,8 @@ RedShell is a terminal emulator plus a session manager. It records every session
 search and restore it later, opens SSH hosts and AI coding agents as tabs, manages tmux and
 screen sessions natively, and makes it hard to close something by accident.
 
+![RedShell main window: sidebar with sessions, shells, agents, SSH hosts and tmux, and a tab running git log and tests](docs/screenshots/main.png)
+
 > **RU, коротко.** RedShell — лёгкий кроссплатформенный терминал на Rust + GPUI. Он побайтово
 > записывает каждую сессию в SQLite с полнотекстовым поиском и восстанавливает вкладки со
 > скроллбэком после перезапуска. Внутри — SSH-клиент (через системный OpenSSH и
@@ -34,6 +36,19 @@ screen sessions natively, and makes it hard to close something by accident.
 | **Themes** | The UI uses shadcn/ui tokens, so any [tweakcn](https://tweakcn.com) CSS export works as-is: drop the file into `themes/` or use *Import tweakcn Theme from Clipboard*. The theme picker previews live. Built in: RedShell (light and dark), Neutral, Nebula, Catppuccin Mocha, Tokyo Night, Nord, Gruvbox, Rosé Pine, Solarized Light. |
 | **Customisable** | Fonts, line height, padding, cursor, opacity, transparent or blurred window, background image, tab bar position, sidebar, status bar and every keybinding. `config.toml` hot-reloads. |
 | **Cross-platform** | Linux (X11 and Wayland), macOS, Windows (ConPTY). |
+
+## Screenshots
+
+| | |
+|---|---|
+| ![Split panes](docs/screenshots/splits.png) | ![Command palette](docs/screenshots/palette.png) |
+| **Split panes** | **Command palette** |
+| ![Theme grid in Settings](docs/screenshots/themes.png) | ![Full-text search across all recorded sessions](docs/screenshots/search.png) |
+| **Themes** | **Search across sessions** |
+| ![tmux session manager](docs/screenshots/mux.png) | |
+| **tmux / screen manager** | |
+
+Screenshots are taken headlessly with [`scripts/screenshot.sh`](scripts/screenshot.sh).
 
 ## Build
 
