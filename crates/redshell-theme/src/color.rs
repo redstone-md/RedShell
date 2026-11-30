@@ -211,6 +211,10 @@ fn hsl_from(values: &[Component], alpha: f32) -> Option<Rgba> {
 }
 
 fn parse_hex(hex: &str) -> Option<Rgba> {
+    // Byte-slicing below assumes ASCII; `#€` must not panic.
+    if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
     let expand: String = match hex.len() {
         3 | 4 => hex.chars().flat_map(|c| [c, c]).collect(),
         6 | 8 => hex.to_owned(),
@@ -269,6 +273,14 @@ mod tests {
     fn hex_forms() {
         assert_eq!(Rgba::parse("#fff").unwrap().to_hex(), "#ffffff");
         assert_eq!(Rgba::parse("#11223380").unwrap().to_hex(), "#11223380");
+    }
+
+    #[test]
+    fn malformed_input_is_rejected_without_panicking() {
+        for bad in ["#€", "#aé", "#ééé", "#12345", "#gggggg", "rgb(", "rgb(1 2)", "hsl()", "oklch(a b c)", "", "#"]
+        {
+            assert_eq!(Rgba::parse(bad), None, "{bad}");
+        }
     }
 
     #[test]
