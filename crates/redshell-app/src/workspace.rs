@@ -175,6 +175,11 @@ pub struct Workspace {
     preview_theme: Option<String>,
     toasts: Toasts,
     allow_close: bool,
+    /// Set while saved tabs are being reopened, so each reopened tab doesn't
+    /// rewrite the (still incomplete) open-tab list.
+    restoring: bool,
+    /// Id of the tab shown last time [`Self::activate`] ran.
+    shown_tab: Option<usize>,
     mux_cache: Vec<MuxSession>,
     recent: Vec<SessionRecord>,
     appearance: WindowAppearance,
@@ -223,6 +228,8 @@ impl Workspace {
             preview_theme: None,
             toasts: Toasts::default(),
             allow_close: false,
+            restoring: false,
+            shown_tab: None,
             mux_cache: Vec::new(),
             recent: Vec::new(),
             appearance: window.appearance(),
@@ -307,22 +314,44 @@ impl Workspace {
         if self.tabs.is_empty() {
             return;
         }
+        let previous = self.shown_tab;
         self.active = index.min(self.tabs.len() - 1);
+        self.shown_tab = Some(self.tabs[self.active].id);
+        // Only the focused pane of the visible tab counts as "active": every
+        // other pane is dimmed, and output in it raises the activity marker.
+        // Output the user could see (in the tab being shown or the one being
+        // left) is not "new activity".
         for (i, tab) in self.tabs.iter().enumerate() {
+            let visible = i == self.active;
             for v in tab.views() {
-                let active = i == self.active && v == tab.active;
-                v.update(cx, |v, _| v.active_in_tab = active || i != self.active);
+                let active = visible && v == tab.active;
+                v.update(cx, |v, _| {
+                    v.active_in_tab = active;
+                    if visible || Some(tab.id) == previous {
+                        v.has_activity = false;
+                    }
+                });
             }
         }
         if self.overlay.is_none() {
             let view = self.tabs[self.active].active.clone();
             view.update(cx, |v, cx| {
-                v.has_activity = false;
                 v.focus(window);
                 cx.notify();
             });
         }
         cx.notify();
+    }
+
+    /// Index of the tab with the stable id `id` (indices shift on reorder/close).
+    fn tab_index(&self, id: usize) -> Option<usize> {
+        self.tabs.iter().position(|t| t.id == id)
+    }
+
+    fn activate_tab_id(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(i) = self.tab_index(id) {
+            self.activate(i, window, cx);
+        }
     }
 
     pub fn active_view(&self) -> Option<&Entity<TerminalView>> {
@@ -512,7 +541,7 @@ impl Workspace {
         }
         let safety = cx.global::<AppState>().settings.safety.clone();
         if !needs_confirm(safety.confirm_close_window, self.any_running(cx)) {
-            self.persist(window, cx);
+            self.persist_closing_window(window, cx);
             return true;
         }
         self.confirm(
@@ -568,11 +597,11 @@ impl Workspace {
             }
             ConfirmAction::ClosePane(id) => self.remove_view(id, window, cx),
             ConfirmAction::CloseWindow => {
-                self.persist(window, cx);
                 self.allow_close = true;
                 if cx.windows().len() <= 1 {
                     self.quit(window, cx);
                 } else {
+                    self.persist_closing_window(window, cx);
                     window.remove_window();
                 }
             }
@@ -609,8 +638,23 @@ impl Workspace {
 
     /// Records the open tabs of every window, so they come back on restart.
     fn persist(&self, window: &Window, cx: &mut App) {
+        if !self.restoring {
+            self.persist_tabs(window, true, cx);
+        }
+    }
+
+    /// Persists before this window goes away. The last window keeps its tabs
+    /// (they come back on the next start, like quitting); closing one of
+    /// several windows ends its sessions for good, so they are dropped from
+    /// the open-tab list instead of reappearing next start.
+    fn persist_closing_window(&self, window: &Window, cx: &mut App) {
+        let last = cx.windows().len() <= 1;
+        self.persist_tabs(window, last, cx);
+    }
+
+    fn persist_tabs(&self, window: &Window, include_self: bool, cx: &mut App) {
         let Some(history) = cx.global::<AppState>().history.clone() else { return };
-        let mut ids = self.live_session_ids(cx);
+        let mut ids = if include_self { self.live_session_ids(cx) } else { Vec::new() };
         let me = window.window_handle().window_id();
         for handle in cx.windows() {
             if handle.window_id() == me {
@@ -641,6 +685,7 @@ impl Workspace {
         let Some(history) = state.history.clone() else { return };
         let replay = state.settings.history.restore_scrollback;
         let records = history.open_tabs().unwrap_or_default();
+        self.restoring = true;
         for record in records {
             let mut profile = record.profile.clone();
             if profile.command.program.is_empty() {
@@ -656,6 +701,8 @@ impl Workspace {
                 (replay && profile.kind != LaunchKind::Multiplexer).then(|| restore_prelude(&history, &record));
             self.open(LaunchRequest { profile, session: Some(record.id), prelude, read_only: false }, window, cx);
         }
+        self.restoring = false;
+        self.persist(window, cx);
     }
 
     fn open_recording(&mut self, id: SessionId, live: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -1010,6 +1057,7 @@ impl Workspace {
             let activity = tab.views().iter().any(|v| v.read(cx).has_activity);
             let exited = view.exited.is_some() && !view.read_only;
             let panes = tab.views().len();
+            let tab_id = tab.id;
             div()
                 .id(("tab", tab.id))
                 .group("tab")
@@ -1027,16 +1075,18 @@ impl Workspace {
                 .when(active, |d| d.bg(ui.background).shadow_sm().border_1().border_color(ui.border))
                 .when(!active, |d| d.text_color(ui.muted_foreground).hover(|s| s.bg(alpha(ui.accent, 0.6))))
                 .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, window, cx| {
+                    this.activate_tab_id(tab_id, window, cx);
                     if ev.click_count() >= 2 {
-                        this.active = i;
                         this.run_command("tab.rename", window, cx);
-                    } else {
-                        this.activate(i, window, cx);
                     }
                 }))
                 .on_mouse_down(
                     MouseButton::Middle,
-                    cx.listener(move |this, _, window, cx| this.request_close_tab(i, window, cx)),
+                    cx.listener(move |this, _, window, cx| {
+                        if let Some(i) = this.tab_index(tab_id) {
+                            this.request_close_tab(i, window, cx)
+                        }
+                    }),
                 )
                 .child(div().text_color(if active { ui.primary } else { ui.muted_foreground }).child(glyph(kind)))
                 .child(div().flex_1().min_w_0().whitespace_nowrap().text_ellipsis().child(SharedString::from(title)))
@@ -1058,7 +1108,9 @@ impl Workspace {
                         .hover(|s| s.bg(ui.accent).text_color(ui.foreground))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
-                            this.request_close_tab(i, window, cx)
+                            if let Some(i) = this.tab_index(tab_id) {
+                                this.request_close_tab(i, window, cx)
+                            }
                         }))
                         .child("×"),
                 )
@@ -1104,6 +1156,7 @@ impl Workspace {
             .iter()
             .enumerate()
             .map(|(i, tab)| {
+                let tab_id = tab.id;
                 let v = tab.active.read(cx);
                 let sub = v.cwd.clone().unwrap_or_else(|| v.profile.description.clone());
                 ListItem::new(("side-tab", tab.id), v.title())
@@ -1111,10 +1164,10 @@ impl Workspace {
                     .subtitle(sub)
                     .dense(true)
                     .selected(i == self.active)
-                    .when(tab.views().iter().any(|v| v.read(cx).has_activity), |l| {
+                    .when(i != self.active && tab.views().iter().any(|v| v.read(cx).has_activity), |l| {
                         l.end(div().size(px(6.)).rounded_full().bg(ui.primary))
                     })
-                    .on_click(cx.listener(move |this, _, w, cx| this.activate(i, w, cx)))
+                    .on_click(cx.listener(move |this, _, w, cx| this.activate_tab_id(tab_id, w, cx)))
             })
             .collect::<Vec<_>>();
 
