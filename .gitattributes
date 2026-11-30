@@ -1,0 +1,5 @@
+# Keep LF everywhere (also on Windows checkouts): shell integration scripts
+# and embedded theme files must not pick up CRLF line endings.
+* text=auto eol=lf
+*.png binary
+*.ico binary
