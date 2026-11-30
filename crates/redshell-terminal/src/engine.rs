@@ -499,7 +499,7 @@ impl Terminal {
             return;
         }
         *self.shared.size.write() = size;
-        self.term.lock().resize(size);
+        resize_keeping_top(&mut self.term.lock(), size);
         if let Some(pty) = &self.pty {
             let _ = pty.master.resize(size.pty());
         }
@@ -821,6 +821,30 @@ fn trim_line_ends(text: &str) -> String {
     out
 }
 
+/// Resizes the grid. When narrower columns re-wrap lines above the cursor,
+/// alacritty keeps the cursor row fixed and pushes the extra rows into the
+/// scrollback, so the top of a half-empty screen (e.g. a long command line
+/// after splitting a pane) seems to vanish. Those rows are pulled back while
+/// there are blank rows below the cursor to make room.
+fn resize_keeping_top<T: EventListener>(term: &mut Term<T>, size: GridSize) {
+    let history = term.history_size();
+    let narrower = size.cols < term.columns() as u16;
+    term.resize(size);
+    if !narrower || term.mode().contains(TermMode::ALT_SCREEN) {
+        return;
+    }
+    let pushed = term.history_size().saturating_sub(history);
+    let cursor = term.grid().cursor.point.line.0.max(0) as usize;
+    let rows = term.screen_lines();
+    let blank_below = (cursor + 1..rows).rev().take_while(|&l| term.grid()[Line(l as i32)].is_clear()).count();
+    let restore = pushed.min(blank_below) as u16;
+    if restore > 0 {
+        // Dropping blank bottom rows and growing back takes rows from history.
+        term.resize(GridSize { rows: size.rows - restore, ..size });
+        term.resize(size);
+    }
+}
+
 /// Removes a typical shell prompt from the start of a line.
 pub fn strip_prompt(line: &str) -> Option<String> {
     const MARKERS: [&str; 7] = ["$ ", "# ", "% ", "> ", "❯ ", "➜ ", "λ "];
@@ -1016,6 +1040,28 @@ mod tests {
         let elapsed = started.elapsed();
         assert_eq!(status.total, 2); // 01234 and 11234
         eprintln!("search over 20k lines took {elapsed:?}");
+    }
+
+    #[test]
+    fn narrowing_keeps_wrapped_lines_on_screen() {
+        let g = |cols, rows| GridSize { cols, rows, cell_width: 8, cell_height: 16 };
+        let t = Terminal::detached(TerminalOptions { size: g(120, 20), ..Default::default() });
+        let x = "x".repeat(90);
+        t.feed(format!("$ echo START-{x}-END --all\r\nSTART-{x}-END --all\r\n$ ").as_bytes());
+        t.resize(g(40, 20));
+        let snap = t.snapshot(SnapshotOptions::default());
+        let top: String = snap.lines[0].iter().map(|s| s.text.as_str()).collect();
+        assert!(top.starts_with("$echo"), "{top:?}");
+        assert_eq!(snap.history_size, 0);
+        assert_eq!(snap.cursor_pos, Some((6, 2)));
+        assert!(t.plain_text().starts_with("$ echo START-"));
+
+        // A full screen still scrolls into the history as before.
+        let t = Terminal::detached(TerminalOptions { size: g(120, 3), ..Default::default() });
+        t.feed(format!("$ echo {x}\r\nok\r\n$ ").as_bytes());
+        t.resize(g(40, 3));
+        assert!(t.plain_text().starts_with("$ echo xxx"));
+        assert_eq!(t.snapshot(SnapshotOptions::default()).cursor_pos, Some((2, 2)));
     }
 
     #[test]
