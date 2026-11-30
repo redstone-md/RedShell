@@ -52,6 +52,16 @@ screen sessions natively, and makes it hard to close something by accident.
 
 Screenshots are taken headlessly with [`scripts/screenshot.sh`](scripts/screenshot.sh).
 
+## Install
+
+Download an archive for your platform from
+[Releases](https://github.com/redstone-md/RedShell/releases), unpack it and run `redshell`
+(`redshell.exe` on Windows). Each archive has a `.sha256` checksum next to it.
+
+Linux builds need the runtime libraries GPUI uses (Vulkan loader, xkbcommon, Wayland/X11,
+fontconfig), which desktop distributions already ship. Pre-1.0 builds are not code-signed, so
+macOS Gatekeeper and Windows SmartScreen will ask before the first start.
+
 ## Build
 
 ```sh
