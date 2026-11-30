@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing tag to (re)build, e.g. v0.0.1
+        description: Tag to build and publish, e.g. v0.0.1 (created at this branch's head if missing)
         required: true
 
 permissions:
@@ -31,11 +31,11 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: ${{ env.TAG }}
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
+      - name: Rust toolchain (from rust-toolchain.toml)
+        shell: bash
+        run: |
+          rustup toolchain install || rustup show
+          rustup target add ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
@@ -78,6 +78,7 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.TAG }}
+          target_commitish: ${{ github.sha }}
           name: RedShell ${{ env.TAG }}
           generate_release_notes: true
           prerelease: ${{ startsWith(env.TAG, 'v0.0.') }}

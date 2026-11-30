@@ -1,0 +1,5 @@
+# Pin the compiler so local builds, CI and releases use the same rustc and lints.
+[toolchain]
+channel = "1.97.0"
+components = ["clippy", "rustfmt"]
+profile = "minimal"
