@@ -215,6 +215,7 @@ impl Render for TextInput {
             .rounded(t.radius_md())
             .border_1()
             .border_color(if focused { ui.ring } else { ui.input })
+            .when(focused, |d| d.shadow(t.focus_ring()))
             .bg(ui.background.with_alpha(0.0))
             .text_size(t.ui_size)
             .text_color(ui.foreground)

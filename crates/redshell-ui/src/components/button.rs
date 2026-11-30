@@ -5,7 +5,7 @@ use gpui::{AnyElement, App, ClickEvent, ElementId, FontWeight, Hsla, SharedStrin
 
 use crate::components::kbd::Kbd;
 use crate::components::tooltip::Tooltip;
-use crate::theme::{ThemeExt, alpha};
+use crate::theme::{ThemeExt, alpha, space};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ButtonVariant {
@@ -40,6 +40,7 @@ pub struct Button {
     selected: bool,
     kbd: Option<SharedString>,
     full_width: bool,
+    align_start: bool,
     on_click: Option<ClickHandler>,
     tooltip: Option<SharedString>,
 }
@@ -56,6 +57,7 @@ impl Button {
             selected: false,
             kbd: None,
             full_width: false,
+            align_start: false,
             on_click: None,
             tooltip: None,
         }
@@ -94,6 +96,11 @@ impl Button {
         self.full_width = true;
         self
     }
+    /// Left-aligns icon and label (navigation lists) instead of centring.
+    pub fn align_start(mut self) -> Self {
+        self.align_start = true;
+        self
+    }
     pub fn tooltip(mut self, t: impl Into<SharedString>) -> Self {
         self.tooltip = Some(t.into());
         self
@@ -108,24 +115,45 @@ impl RenderOnce for Button {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = cx.theme();
         let ui = *t.ui();
-        let (bg, fg, border, hover): (Hsla, Hsla, Option<Hsla>, Hsla) = match self.variant {
-            ButtonVariant::Primary => (ui.primary.into(), ui.primary_foreground.into(), None, alpha(ui.primary, 0.9)),
-            ButtonVariant::Secondary => {
-                (ui.secondary.into(), ui.secondary_foreground.into(), None, alpha(ui.secondary, 0.8))
+        // (background, text, border, hover background, hover text)
+        let (bg, fg, border, hover, hover_fg): (Hsla, Hsla, Option<Hsla>, Hsla, Hsla) = match self.variant {
+            ButtonVariant::Primary => (
+                ui.primary.into(),
+                ui.primary_foreground.into(),
+                None,
+                alpha(ui.primary, 0.9),
+                ui.primary_foreground.into(),
+            ),
+            ButtonVariant::Secondary => (
+                ui.secondary.into(),
+                ui.secondary_foreground.into(),
+                None,
+                alpha(ui.secondary, 0.8),
+                ui.secondary_foreground.into(),
+            ),
+            ButtonVariant::Outline => (
+                alpha(ui.background, 0.0),
+                ui.foreground.into(),
+                Some(ui.border.into()),
+                ui.accent.into(),
+                ui.accent_foreground.into(),
+            ),
+            ButtonVariant::Ghost => {
+                (alpha(ui.background, 0.0), ui.foreground.into(), None, ui.accent.into(), ui.accent_foreground.into())
             }
-            ButtonVariant::Outline => {
-                (alpha(ui.background, 0.0), ui.foreground.into(), Some(ui.border.into()), ui.accent.into())
-            }
-            ButtonVariant::Ghost => (alpha(ui.background, 0.0), ui.foreground.into(), None, ui.accent.into()),
-            ButtonVariant::Destructive => {
-                (ui.destructive.into(), ui.destructive_foreground.into(), None, alpha(ui.destructive, 0.9))
-            }
+            ButtonVariant::Destructive => (
+                ui.destructive.into(),
+                ui.destructive_foreground.into(),
+                None,
+                alpha(ui.destructive, 0.9),
+                ui.destructive_foreground.into(),
+            ),
         };
         let bg = if self.selected { Hsla::from(ui.accent) } else { bg };
         let (h, px_x, text) = match self.size {
-            ButtonSize::Xs => (px(22.), px(6.), t.text_xs()),
-            ButtonSize::Sm => (px(28.), px(10.), t.text_sm()),
-            ButtonSize::Md => (px(34.), px(14.), t.ui_size),
+            ButtonSize::Xs => (px(22.), space::S1_5, t.text_xs()),
+            ButtonSize::Sm => (px(28.), space::S2_5, t.text_sm()),
+            ButtonSize::Md => (px(34.), space::S3, t.ui_size),
             ButtonSize::Icon => (px(28.), px(0.), t.ui_size),
         };
         let radius = t.radius_md();
@@ -136,8 +164,7 @@ impl RenderOnce for Button {
             .flex()
             .flex_none()
             .items_center()
-            .justify_center()
-            .gap(px(6.))
+            .gap(space::S1_5)
             .h(h)
             .px(px_x)
             .rounded(radius)
@@ -146,6 +173,7 @@ impl RenderOnce for Button {
             .text_size(text)
             .font_weight(FontWeight::MEDIUM)
             .whitespace_nowrap();
+        el = if self.align_start { el.justify_start() } else { el.justify_center() };
         if self.size == ButtonSize::Icon {
             el = el.w(h);
         }
@@ -159,9 +187,12 @@ impl RenderOnce for Button {
             el = el.tooltip(Tooltip::text(tip));
         }
         if self.disabled {
-            el = el.opacity(0.5);
+            el = el.opacity(0.5).cursor_not_allowed();
         } else {
-            el = el.cursor_pointer().hover(move |s| s.bg(hover)).active(|s| s.opacity(0.85));
+            el = el
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover).text_color(hover_fg))
+                .active(move |s| s.bg(hover).opacity(0.8));
             if let Some(handler) = self.on_click {
                 el = el.on_click(move |ev, window, cx| {
                     cx.stop_propagation();

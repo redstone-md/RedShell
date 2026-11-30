@@ -1,7 +1,7 @@
 //! The active theme as a GPUI global, plus typography/metrics derived from
 //! settings. Components read everything from here, never from constants.
 
-use gpui::{App, Global, Hsla, Pixels, SharedString, px};
+use gpui::{App, BoxShadow, Global, Hsla, Pixels, SharedString, point, px};
 use redshell_core::settings::AppearanceSettings;
 use redshell_theme::{Rgba, Theme, UiPalette};
 
@@ -67,6 +67,39 @@ impl ActiveTheme {
     pub fn hover(&self) -> Hsla {
         self.ui().accent.into()
     }
+
+    /// shadcn-style focus ring (`ring-[3px] ring-ring/50`), drawn outside
+    /// the element so it never shifts layout.
+    pub fn focus_ring(&self) -> Vec<BoxShadow> {
+        vec![BoxShadow {
+            color: alpha(self.ui().ring, 0.35),
+            offset: point(px(0.), px(0.)),
+            blur_radius: px(0.),
+            spread_radius: px(3.),
+        }]
+    }
+}
+
+/// Spacing scale shared by components (multiples of 4 px, like Tailwind).
+pub mod space {
+    use gpui::{Pixels, px};
+
+    /// 2 px: hairline gaps (segmented options, icon groups).
+    pub const HALF: Pixels = px(2.);
+    /// 4 px.
+    pub const S1: Pixels = px(4.);
+    /// 6 px: gap between an icon and its label.
+    pub const S1_5: Pixels = px(6.);
+    /// 8 px.
+    pub const S2: Pixels = px(8.);
+    /// 10 px: horizontal padding of list rows.
+    pub const S2_5: Pixels = px(10.);
+    /// 12 px.
+    pub const S3: Pixels = px(12.);
+    /// 16 px.
+    pub const S4: Pixels = px(16.);
+    /// 24 px: modal content inset.
+    pub const S6: Pixels = px(24.);
 }
 
 /// `cx.theme()` shorthand.

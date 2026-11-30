@@ -3,7 +3,7 @@
 use gpui::prelude::*;
 use gpui::{AnyElement, App, ClickEvent, ElementId, FontWeight, SharedString, Window, div, px};
 
-use crate::theme::{ThemeExt, alpha};
+use crate::theme::{ThemeExt, alpha, space};
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
@@ -77,22 +77,31 @@ impl RenderOnce for ListItem {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = cx.theme();
         let ui = *t.ui();
-        let hover = alpha(ui.accent, 0.7);
+        // Hover is a light wash; the (keyboard) selection is a full accent
+        // fill plus a primary bar on the left, so the two never look alike.
+        let hover = alpha(ui.accent, 0.4);
         let mut row = div()
             .id(self.id)
+            .relative()
             .flex()
             .items_center()
-            .gap(px(10.))
+            .gap(space::S2_5)
             .w_full()
-            .px(px(10.))
+            .min_w_0()
+            .px(space::S2_5)
             .py(px(if self.dense { 4. } else { 7. }))
             .rounded(t.radius_md())
             .cursor_pointer()
             .text_size(t.text_sm())
             .text_color(ui.foreground)
-            .hover(move |s| s.bg(hover));
+            .active(|s| s.opacity(0.85));
         if self.selected {
-            row = row.bg(ui.accent).text_color(ui.accent_foreground);
+            row = row
+                .bg(ui.accent)
+                .text_color(ui.accent_foreground)
+                .child(div().absolute().left_0().top(px(6.)).bottom(px(6.)).w(px(2.)).rounded_full().bg(ui.primary));
+        } else {
+            row = row.hover(move |s| s.bg(hover));
         }
         if self.dimmed {
             row = row.opacity(0.55);
@@ -121,9 +130,17 @@ impl RenderOnce for ListItem {
                 .flex_1()
                 .min_w_0()
                 .overflow_hidden()
-                .child(div().font_weight(FontWeight::MEDIUM).whitespace_nowrap().text_ellipsis().child(self.title))
+                .child(
+                    div()
+                        .w_full()
+                        .font_weight(FontWeight::MEDIUM)
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(self.title),
+                )
                 .children(self.subtitle.map(|s| {
                     div()
+                        .w_full()
                         .text_size(t.text_xs())
                         .text_color(ui.muted_foreground)
                         .whitespace_nowrap()

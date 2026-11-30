@@ -16,4 +16,4 @@ pub use components::modal::{Modal, modal_footer, modal_header};
 pub use components::text_input::{InputEvent, TextInput};
 pub use components::toast::{Toast, ToastAction, ToastKind, Toasts};
 pub use components::tooltip::Tooltip;
-pub use theme::{ActiveTheme, ThemeExt, alpha};
+pub use theme::{ActiveTheme, ThemeExt, alpha, space};

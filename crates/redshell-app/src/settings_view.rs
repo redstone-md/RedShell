@@ -917,6 +917,7 @@ impl Render for SettingsView {
                                     .variant(ButtonVariant::Ghost)
                                     .selected(active)
                                     .full_width()
+                                    .align_start()
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.tab = tab;
                                         this.reset_armed = None;

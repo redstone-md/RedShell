@@ -3,7 +3,7 @@
 use gpui::prelude::*;
 use gpui::{AnyElement, App, ClickEvent, ElementId, FontWeight, SharedString, Window, div, px};
 
-use crate::theme::{ThemeExt, alpha};
+use crate::theme::{ThemeExt, alpha, space};
 
 type Handler<T> = Box<dyn Fn(T, &mut Window, &mut App) + 'static>;
 
@@ -41,6 +41,8 @@ impl RenderOnce for Switch {
             .rounded_full()
             .cursor_pointer()
             .bg(if on { ui.primary } else { ui.input })
+            .hover(|s| s.opacity(0.9))
+            .active(|s| s.opacity(0.75))
             .when(on, |d| d.justify_end())
             .on_click(move |_: &ClickEvent, w, cx| {
                 if let Some(h) = &handler {
@@ -86,7 +88,7 @@ impl RenderOnce for Segmented {
         let t = cx.theme();
         let ui = *t.ui();
         let handler = std::rc::Rc::new(self.handler);
-        div().id(self.id).flex().p(px(3.)).gap(px(2.)).rounded(t.radius_md()).bg(ui.muted).children(
+        div().id(self.id).flex().p(px(3.)).gap(space::HALF).rounded(t.radius_md()).bg(ui.muted).children(
             self.options.into_iter().enumerate().map(|(i, (value, label))| {
                 let active = value == self.selected;
                 let handler = handler.clone();
@@ -100,6 +102,10 @@ impl RenderOnce for Segmented {
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(if active { ui.foreground } else { ui.muted_foreground })
                     .when(active, |d| d.bg(ui.background).shadow_sm())
+                    .when(!active, |d| {
+                        d.hover(move |s| s.text_color(ui.foreground).bg(alpha(ui.background, 0.5)))
+                            .active(|s| s.opacity(0.8))
+                    })
                     .on_click(move |_, w, cx| {
                         if let Some(h) = handler.as_ref() {
                             h(value.clone(), w, cx)
@@ -151,7 +157,8 @@ impl RenderOnce for Stepper {
                 .size(px(26.))
                 .rounded(t.radius_sm())
                 .cursor_pointer()
-                .hover(move |s| s.bg(ui.accent))
+                .hover(move |s| s.bg(ui.accent).text_color(ui.accent_foreground))
+                .active(|s| s.opacity(0.75))
                 .on_click(move |_, w, cx| {
                     if let Some(h) = handler.as_ref() {
                         h(delta, w, cx)
@@ -163,8 +170,8 @@ impl RenderOnce for Stepper {
             .id(self.id)
             .flex()
             .items_center()
-            .gap(px(2.))
-            .p(px(2.))
+            .gap(space::HALF)
+            .p(space::HALF)
             .rounded(t.radius_md())
             .border_1()
             .border_color(ui.border)
@@ -189,9 +196,9 @@ impl RenderOnce for Stepper {
 pub fn section_label(label: impl Into<SharedString>, cx: &App) -> impl IntoElement {
     let t = cx.theme();
     div()
-        .px(px(10.))
+        .px(space::S2_5)
         .pt(px(14.))
-        .pb(px(6.))
+        .pb(space::S1_5)
         .text_size(t.text_xs())
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(t.ui().muted_foreground)
@@ -210,8 +217,8 @@ pub fn setting_row(
     div()
         .flex()
         .items_center()
-        .gap(px(16.))
-        .py(px(10.))
+        .gap(space::S4)
+        .py(space::S2_5)
         .border_b_1()
         .border_color(alpha(ui.border, 0.6))
         .child(
