@@ -42,9 +42,15 @@ impl PluginHost {
         if self.disabled.contains(&info.id) || self.plugins.iter().any(|p| p.info.id == info.id) {
             return;
         }
-        let mut ctx = PluginContext { plugin_id: &info.id, contributions: &mut self.contributions };
+        // Contributions only count once activation succeeded; a plugin that
+        // fails halfway must not leave orphaned commands behind.
+        let mut contributions = Contributions::default();
+        let mut ctx = PluginContext { plugin_id: &info.id, contributions: &mut contributions };
         match plugin.activate(&mut ctx) {
-            Ok(()) => self.plugins.push(Loaded { info, plugin }),
+            Ok(()) => {
+                self.contributions.append(contributions);
+                self.plugins.push(Loaded { info, plugin });
+            }
             Err(err) => self.errors.push(format!("{}: {err:#}", info.id)),
         }
     }

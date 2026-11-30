@@ -49,6 +49,15 @@ pub struct Contributions {
     pub snippets: Vec<Snippet>,
 }
 
+impl Contributions {
+    pub(crate) fn append(&mut self, other: Contributions) {
+        self.commands.extend(other.commands);
+        self.profiles.extend(other.profiles);
+        self.themes.extend(other.themes);
+        self.snippets.extend(other.snippets);
+    }
+}
+
 /// Handed to [`Plugin::activate`] for registering contributions.
 pub struct PluginContext<'a> {
     pub(crate) plugin_id: &'a str,

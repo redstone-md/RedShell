@@ -98,6 +98,25 @@ file = "t.css"
     }
 
     #[test]
+    fn failed_activation_leaves_no_contributions() {
+        struct Broken;
+        impl Plugin for Broken {
+            fn info(&self) -> PluginInfo {
+                PluginInfo { id: "broken".into(), ..Default::default() }
+            }
+            fn activate(&mut self, ctx: &mut PluginContext<'_>) -> anyhow::Result<()> {
+                ctx.command("half", "Half registered");
+                anyhow::bail!("missing dependency")
+            }
+        }
+        let mut host = PluginHost::new(vec![]);
+        host.register(Box::new(Broken));
+        assert!(host.contributions().commands.is_empty());
+        assert_eq!(host.errors().len(), 1);
+        assert_eq!(host.plugins().count(), 0);
+    }
+
+    #[test]
     fn disabled_plugins_are_skipped() {
         struct P;
         impl Plugin for P {
