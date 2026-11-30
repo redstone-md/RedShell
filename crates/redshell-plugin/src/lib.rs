@@ -144,6 +144,29 @@ file = "t.css"
         assert_eq!(*log.lock(), ["com.example.git:run", "com:run"]);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn hook_that_never_reads_does_not_block_events() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("deaf");
+        std::fs::create_dir_all(&p).unwrap();
+        std::fs::write(p.join("plugin.toml"), "id = \"deaf\"\n[hook]\ncommand = \"sleep\"\nargs = [\"30\"]\n").unwrap();
+        let mut host = PluginHost::new(vec![]);
+        host.load_dir(dir.path());
+        assert!(host.errors().is_empty(), "{:?}", host.errors());
+        let (done_tx, done_rx) = crossbeam_channel::bounded(1);
+        std::thread::spawn(move || {
+            // Far more than a pipe buffer holds.
+            let event = redshell_core::AppEvent::ThemeChanged { theme: "x".repeat(1000) };
+            for _ in 0..5_000 {
+                host.emit(&event);
+            }
+            drop(host);
+            let _ = done_tx.send(());
+        });
+        assert!(done_rx.recv_timeout(Duration::from_secs(10)).is_ok(), "emit blocked on a hook that does not read");
+    }
+
     #[test]
     fn disabled_plugins_are_skipped() {
         struct P;

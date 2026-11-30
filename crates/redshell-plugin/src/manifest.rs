@@ -37,7 +37,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 
-use crossbeam_channel::Sender;
+use crossbeam_channel::{Sender, TrySendError, bounded};
 use redshell_core::{AppEvent, CommandSpec, LaunchKind, LaunchProfile};
 use redshell_theme::ThemeRegistry;
 use serde::{Deserialize, Serialize};
@@ -112,8 +112,15 @@ enum HookMessage<'a> {
 
 struct HookProcess {
     child: Child,
-    stdin: ChildStdin,
+    /// Lines for the stdin writer thread. Writing to the pipe directly could
+    /// block the UI thread forever once a hook stops reading its input.
+    input: Option<Sender<String>>,
+    /// Set while events are being dropped, so the warning is logged once.
+    stalled: bool,
 }
+
+/// Events buffered for a hook that is slow to read them.
+const HOOK_QUEUE: usize = 1024;
 
 impl HookProcess {
     fn spawn(
@@ -122,14 +129,22 @@ impl HookProcess {
         plugin_id: &str,
         actions: Sender<(String, PluginAction)>,
     ) -> anyhow::Result<Self> {
-        let mut child = Command::new(&entry.command)
+        let mut command = Command::new(&entry.command);
+        command
             .args(&entry.args)
             .current_dir(dir)
             .env("REDSHELL_PLUGIN_ID", plugin_id)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()?;
+            .stderr(Stdio::inherit());
+        #[cfg(windows)]
+        {
+            // RedShell is a GUI app; don't flash a console window per hook.
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
+        let mut child = command.spawn()?;
         let stdin = child.stdin.take().expect("piped stdin");
         let stdout = child.stdout.take().expect("piped stdout");
         let id = plugin_id.to_owned();
@@ -149,18 +164,38 @@ impl HookProcess {
                 }
             }
         })?;
-        Ok(Self { child, stdin })
+        let (input, lines) = bounded::<String>(HOOK_QUEUE);
+        std::thread::Builder::new().name(format!("plugin-{plugin_id}-stdin")).spawn(move || {
+            let mut stdin: ChildStdin = stdin;
+            for line in lines {
+                if writeln!(stdin, "{line}").and_then(|_| stdin.flush()).is_err() {
+                    break;
+                }
+            }
+        })?;
+        Ok(Self { child, input: Some(input), stalled: false })
     }
 
     fn send(&mut self, msg: &HookMessage<'_>) {
-        if let Ok(line) = serde_json::to_string(msg) {
-            let _ = writeln!(self.stdin, "{line}").and_then(|_| self.stdin.flush());
+        let Some(input) = &self.input else { return };
+        let Ok(line) = serde_json::to_string(msg) else { return };
+        match input.try_send(line) {
+            Ok(()) => self.stalled = false,
+            Err(TrySendError::Full(_)) => {
+                if !std::mem::replace(&mut self.stalled, true) {
+                    log::warn!("plugin hook is not reading its input; dropping events");
+                }
+            }
+            Err(TrySendError::Disconnected(_)) => self.input = None,
         }
     }
 }
 
 impl Drop for HookProcess {
     fn drop(&mut self) {
+        // Closing the queue ends the writer thread; killing the child unblocks
+        // a write that is stuck on a full pipe.
+        self.input = None;
         let _ = self.child.kill();
         let _ = self.child.wait();
     }

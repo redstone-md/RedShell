@@ -56,7 +56,9 @@ directory and `REDSHELL_PLUGIN_ID` set in the environment.
 {"action":"run_command","command":"session.search"}
 ```
 
-When RedShell quits, it kills the hook process.
+When RedShell quits, it kills the hook process. Events are written from a background thread and
+up to 1024 of them are buffered; a hook that stops reading stdin loses further events instead of
+freezing RedShell.
 
 ## Rust plugins
 
