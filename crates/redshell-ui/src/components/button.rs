@@ -16,6 +16,8 @@ pub enum ButtonVariant {
     Outline,
     Ghost,
     Destructive,
+    /// Ghost button for destructive actions: destructive text, tinted hover.
+    GhostDestructive,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -148,6 +150,13 @@ impl RenderOnce for Button {
                 None,
                 alpha(ui.destructive, 0.9),
                 ui.destructive_foreground.into(),
+            ),
+            ButtonVariant::GhostDestructive => (
+                alpha(ui.background, 0.0),
+                ui.destructive.into(),
+                None,
+                alpha(ui.destructive, 0.12),
+                ui.destructive.into(),
             ),
         };
         let bg = if self.selected { Hsla::from(ui.accent) } else { bg };
