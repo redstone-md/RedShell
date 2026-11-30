@@ -1,0 +1,13 @@
+/* A tweakcn-style theme shipped by a plugin. */
+.dark {
+  --background: oklch(0.18 0.03 40);
+  --foreground: oklch(0.95 0.02 70);
+  --card: oklch(0.22 0.04 40);
+  --primary: oklch(0.72 0.17 50);
+  --primary-foreground: oklch(0.18 0.03 40);
+  --accent: oklch(0.3 0.06 30);
+  --muted: oklch(0.26 0.04 40);
+  --muted-foreground: oklch(0.72 0.04 60);
+  --border: oklch(1 0 0 / 9%);
+  --radius: 0.75rem;
+}

@@ -1,0 +1,38 @@
+# Copy this folder into <config dir>/redshell/plugins/ and restart RedShell.
+id = "hello"
+name = "Hello"
+version = "0.1.0"
+description = "Example plugin: a command, a profile, a snippet, a theme and a Python hook."
+author = "you"
+
+[[commands]]
+id = "greet"
+title = "Say hello in the terminal"
+send_text = "echo 'hello from the hello plugin'\n"
+
+[[commands]]
+id = "top"
+title = "Open htop in a new tab"
+open = ["htop"]
+
+[[commands]]
+id = "ping"
+title = "Ask the hook process for a notification"
+hook = true
+
+[[profiles]]
+id = "python"
+name = "Python REPL"
+description = "python3 in a fresh tab"
+command = "python3"
+
+[[snippets]]
+name = "hello: list big files"
+text = "find . -type f -size +50M -exec ls -lh {} +"
+
+[[themes]]
+file = "sunset.css"
+
+[hook]
+command = "python3"
+args = ["hook.py"]
