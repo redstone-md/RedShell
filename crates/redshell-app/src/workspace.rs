@@ -1,7 +1,7 @@
 //! The window's root view: tabs, split panes, sidebar, status bar and every
 //! overlay (palette, search, settings, multiplexer manager, confirmations).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use gpui::prelude::*;
@@ -20,10 +20,10 @@ use redshell_ui::{
 };
 
 use crate::commands::{COMMANDS, CommandTarget, key_for, keymap, register_actions};
-use crate::confirm::{ConfirmAction, ConfirmDialog, ConfirmEvent};
+use crate::confirm::{ConfirmAction, ConfirmDialog, ConfirmEvent, HistoryList};
 use crate::mux_view::{MuxEvent, MuxManager};
 use crate::panes::{Axis, PaneNode, divider_positions};
-use crate::picker::{Picker, PickerEvent, PickerItem, PickerKind};
+use crate::picker::{ItemAction, Picker, PickerEvent, PickerItem, PickerKind};
 use crate::search::{SearchEvent, SessionSearch, human_bytes};
 use crate::settings_view::{SettingsEvent, SettingsView};
 use crate::state::{AppState, after_settings_change, apply_theme, update_settings};
@@ -195,6 +195,9 @@ impl Workspace {
 
         if restore {
             this.restore_tabs(window, cx);
+        }
+        if let Some(id) = cx.global_mut::<AppState>().pending_recording.take() {
+            this.open_recording(id, false, window, cx);
         }
         if this.tabs.is_empty() {
             let profile = cx.global::<AppState>().new_local_profile(None);
@@ -571,11 +574,16 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let label = label.to_owned();
-        let dialog = cx.new(|cx| ConfirmDialog::new(title, body, label, action, typed, window, cx));
-        let sub = cx.subscribe_in(&dialog, window, |this, _, ev: &ConfirmEvent, window, cx| {
+        let dialog = cx.new(|cx| ConfirmDialog::new(title, body, label, action.clone(), typed, window, cx));
+        let sub = cx.subscribe_in(&dialog, window, move |this, _, ev: &ConfirmEvent, window, cx| {
             this.close_overlay(window, cx);
-            if let ConfirmEvent::Confirmed(action) = ev {
-                this.on_confirmed(action.clone(), window, cx);
+            match ev {
+                ConfirmEvent::Confirmed(action) => this.on_confirmed(action.clone(), window, cx),
+                ConfirmEvent::Cancelled => {
+                    if let ConfirmAction::DeleteSession { reopen, session } = &action {
+                        this.reopen_history(reopen.clone(), Some(*session), window, cx);
+                    }
+                }
             }
         });
         self.set_overlay(Overlay::Confirm(dialog), Some(sub), cx);
@@ -599,6 +607,18 @@ impl Workspace {
                 }
             }
             ConfirmAction::Quit => self.quit(window, cx),
+            ConfirmAction::DeleteSession { session, reopen } => {
+                if let Some(h) = cx.global::<AppState>().history.clone() {
+                    match h.delete_session(session) {
+                        Ok(()) => self.toasts.push(ToastKind::Success, "Recording deleted", None),
+                        Err(err) => {
+                            self.toasts.push(ToastKind::Error, "Could not delete recording", Some(format!("{err:#}")))
+                        }
+                    }
+                }
+                self.refresh_sidebar_data(cx);
+                self.reopen_history(reopen, None, window, cx);
+            }
             ConfirmAction::DetachNative(tab) => self.native_close(tab, false, window, cx),
             ConfirmAction::KillNative(tab) => self.native_close(tab, true, window, cx),
             ConfirmAction::Paste(text) => {
@@ -859,6 +879,11 @@ impl Workspace {
         let title = title.to_owned();
         let picker = cx.new(|cx| {
             let mut p = Picker::new(kind, title, placeholder, items, window, cx);
+            if kind == PickerKind::History {
+                p = p.with_item_actions(
+                    "↵ view · ctrl+↵ restore live · alt+p pin · alt+↵ new window · shift+del delete · esc close",
+                );
+            }
             if let Some(id) = &select {
                 p.select_id(id);
             }
@@ -881,6 +906,12 @@ impl Workspace {
             }
             PickerEvent::Highlighted { .. } => {}
             PickerEvent::Dismissed { .. } => self.close_overlay(window, cx),
+            PickerEvent::Action { kind: PickerKind::History, id, action } => {
+                if let Ok(session) = id.parse() {
+                    self.history_action(session, action, HistoryList::Browser, window, cx);
+                }
+            }
+            PickerEvent::Action { .. } => {}
             PickerEvent::Confirmed { kind, id, strong } => {
                 self.preview_theme = None;
                 self.close_overlay(window, cx);
@@ -929,8 +960,8 @@ impl Workspace {
                 title: format!("{}: {}", c.category, c.title),
                 subtitle: String::new(),
                 kbd: key_for(c.id, &keys),
-                dimmed: false,
                 keywords: c.id.into(),
+                ..Default::default()
             })
             .collect();
         for c in &cx.global::<AppState>().plugins.contributions().commands {
@@ -959,17 +990,24 @@ impl Workspace {
                 dimmed: !p.available,
                 keywords: p.command.display(),
                 id: p.id,
-                kbd: None,
+                ..Default::default()
             })
             .collect()
     }
 
     fn history_items(&self, cx: &App) -> Vec<PickerItem> {
         let Some(h) = &cx.global::<AppState>().history else { return Vec::new() };
+        let live = self.open_sessions(cx);
         h.list_sessions(200, 0)
             .unwrap_or_default()
             .into_iter()
             .map(|r| PickerItem {
+                badge: Some(if live.contains(&r.id) {
+                    ("live".into(), BadgeVariant::Success)
+                } else {
+                    ("ended".into(), BadgeVariant::Secondary)
+                }),
+                pinned: r.pinned,
                 id: r.id.to_string(),
                 glyph: glyph(r.profile.kind).into(),
                 title: r.title.clone(),
@@ -983,6 +1021,117 @@ impl Workspace {
                 ..Default::default()
             })
             .collect()
+    }
+
+    /// Sessions shown in a tab of any window (live, or a recording being viewed).
+    fn open_sessions(&self, cx: &App) -> HashSet<SessionId> {
+        let mut out: HashSet<SessionId> = self.tabs.iter().flat_map(Tab::views).map(|v| v.read(cx).session).collect();
+        for handle in cx.windows() {
+            if let Some(ws) = handle.downcast::<Workspace>()
+                && let Ok(other) = ws.read(cx)
+                && !std::ptr::eq(other, self)
+            {
+                out.extend(other.tabs.iter().flat_map(Tab::views).map(|v| v.read(cx).session));
+            }
+        }
+        out
+    }
+
+    /// Pin, delete or open-in-new-window from the history browser or search.
+    fn history_action(
+        &mut self,
+        session: SessionId,
+        action: ItemAction,
+        from: HistoryList,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(history) = cx.global::<AppState>().history.clone() else { return };
+        match action {
+            ItemAction::TogglePin => {
+                let pinned = history.session(session).ok().flatten().is_some_and(|r| r.pinned);
+                if let Err(err) = history.set_pinned(session, !pinned) {
+                    self.toasts.push(ToastKind::Error, "Could not pin session", Some(format!("{err:#}")));
+                }
+                if let Some(Overlay::Picker(p)) = &self.overlay {
+                    let items = self.history_items(cx);
+                    p.update(cx, |p, cx| p.set_items(items, cx));
+                }
+                self.refresh_sidebar_data(cx);
+            }
+            ItemAction::OpenInNewWindow => {
+                self.close_overlay(window, cx);
+                cx.global_mut::<AppState>().pending_recording = Some(session);
+                crate::open_window(false, cx);
+            }
+            ItemAction::Delete => {
+                if self.open_sessions(cx).contains(&session) {
+                    self.toasts.push(
+                        ToastKind::Error,
+                        "This session is open in a tab",
+                        Some("Close its tab first; the recording stays until then.".into()),
+                    );
+                    return cx.notify();
+                }
+                let title = history.session(session).ok().flatten().map(|r| r.title).unwrap_or_default();
+                self.confirm(
+                    format!("Delete the recording of “{title}”?"),
+                    "Its output, commands and search index are removed for good. This cannot be undone.",
+                    "Delete recording",
+                    ConfirmAction::DeleteSession { session, reopen: from },
+                    None,
+                    window,
+                    cx,
+                );
+            }
+        }
+        cx.notify();
+    }
+
+    /// Reopens the history list a confirmation came from.
+    fn reopen_history(
+        &mut self,
+        list: HistoryList,
+        select: Option<SessionId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match list {
+            HistoryList::Browser => {
+                self.run_command("session.history", window, cx);
+                if let (Some(id), Some(Overlay::Picker(p))) = (select, &self.overlay) {
+                    p.update(cx, |p, _| p.select_id(&id.to_string()));
+                }
+            }
+            HistoryList::Search(query) => self.open_search(&query, window, cx),
+        }
+    }
+
+    fn open_search(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(store) = cx.global::<AppState>().history.clone() else {
+            self.toasts.push(ToastKind::Error, "History is disabled", Some("Enable [history] in settings.".into()));
+            return cx.notify();
+        };
+        let live = self.open_sessions(cx);
+        let search = cx.new(|cx| SessionSearch::new(store, live, query, window, cx));
+        let sub = cx.subscribe_in(&search, window, |this, _, ev: &SearchEvent, window, cx| match ev {
+            SearchEvent::View(id) => {
+                this.close_overlay(window, cx);
+                this.open_recording(*id, false, window, cx)
+            }
+            SearchEvent::Restore(id) => {
+                this.close_overlay(window, cx);
+                this.open_recording(*id, true, window, cx)
+            }
+            SearchEvent::Delete { session, query } => {
+                this.history_action(*session, ItemAction::Delete, HistoryList::Search(query.clone()), window, cx)
+            }
+            SearchEvent::OpenInNewWindow(id) => {
+                this.history_action(*id, ItemAction::OpenInNewWindow, HistoryList::Search(String::new()), window, cx)
+            }
+            SearchEvent::Dismissed => this.close_overlay(window, cx),
+        });
+        self.set_overlay(Overlay::Search(search), Some(sub), cx);
     }
 
     fn import_theme_from_clipboard(&mut self, cx: &mut Context<Self>) {
@@ -1677,26 +1826,7 @@ impl CommandTarget for Workspace {
                     cx,
                 );
             }
-            "session.search" => {
-                let Some(store) = cx.global::<AppState>().history.clone() else {
-                    self.toasts.push(
-                        ToastKind::Error,
-                        "History is disabled",
-                        Some("Enable [history] in settings.".into()),
-                    );
-                    return cx.notify();
-                };
-                let search = cx.new(|cx| SessionSearch::new(store, window, cx));
-                let sub = cx.subscribe_in(&search, window, |this, _, ev: &SearchEvent, window, cx| {
-                    this.close_overlay(window, cx);
-                    match ev {
-                        SearchEvent::View(id) => this.open_recording(*id, false, window, cx),
-                        SearchEvent::Restore(id) => this.open_recording(*id, true, window, cx),
-                        SearchEvent::Dismissed => {}
-                    }
-                });
-                self.set_overlay(Overlay::Search(search), Some(sub), cx);
-            }
+            "session.search" => self.open_search("", window, cx),
             "session.history" => {
                 let items = self.history_items(cx);
                 self.open_picker(

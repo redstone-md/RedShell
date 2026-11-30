@@ -25,6 +25,19 @@ pub enum ConfirmAction {
     DetachNative(usize),
     /// Close a native tmux tab and kill its tmux window.
     KillNative(usize),
+    /// Delete a recorded session; `reopen` is the list to return to.
+    DeleteSession {
+        session: redshell_core::SessionId,
+        reopen: HistoryList,
+    },
+}
+
+/// Which history list a confirmation came from (it is reopened afterwards,
+/// whether the user confirmed or cancelled).
+#[derive(Debug, Clone, PartialEq)]
+pub enum HistoryList {
+    Browser,
+    Search(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]

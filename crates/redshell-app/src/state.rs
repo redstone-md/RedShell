@@ -24,6 +24,9 @@ pub struct AppState {
     pub plugins: PluginHost,
     pub agents: AgentRegistry,
     pub ssh: SshProvider,
+    /// A recording the next new window opens instead of a fresh shell
+    /// ("open in new window" from the history lists).
+    pub pending_recording: Option<redshell_core::SessionId>,
     settings_mtime: Option<SystemTime>,
     themes_mtime: Option<SystemTime>,
 }
@@ -114,7 +117,19 @@ impl AppState {
         let settings_mtime = mtime(&paths.settings_file());
         let themes_mtime = dir_mtime(&paths.themes_dir());
 
-        Self { paths, settings, problems, themes, history, plugins, agents, ssh, settings_mtime, themes_mtime }
+        Self {
+            paths,
+            settings,
+            problems,
+            themes,
+            history,
+            plugins,
+            agents,
+            ssh,
+            pending_recording: None,
+            settings_mtime,
+            themes_mtime,
+        }
     }
 
     /// Picks the theme id for the current OS appearance.

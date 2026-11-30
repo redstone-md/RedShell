@@ -78,6 +78,7 @@ Linux and Windows use Ctrl+Shift so that plain Ctrl stays with the shell. On mac
 | Launch AI agent / connect SSH | `Ctrl+Shift+I` / `Ctrl+Shift+S` |
 | Search all sessions | `Ctrl+Shift+F` |
 | Session history | `Ctrl+Shift+H` |
+| In history / search: pin, open in new window, delete | `Alt+P` / `Alt+Enter` / `Shift+Delete` |
 | tmux / screen manager | `Ctrl+Shift+M` |
 | Attach tmux natively | palette: *Attach tmux Session Natively…* (`mux.attach_native`) |
 | New / close tab | `Ctrl+Shift+T` / `Ctrl+Shift+W` |

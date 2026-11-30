@@ -7,7 +7,9 @@ use gpui::{
     px,
 };
 use redshell_core::fuzzy;
-use redshell_ui::{InputEvent, Kbd, ListItem, Modal, TextInput, ThemeExt};
+use redshell_ui::{
+    Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, InputEvent, Kbd, ListItem, Modal, TextInput, ThemeExt,
+};
 
 /// What a picker is choosing (tells the owner how to interpret ids).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,13 +33,87 @@ pub struct PickerItem {
     pub dimmed: bool,
     /// Extra text matched by the filter but not shown.
     pub keywords: String,
+    /// Small status label at the end of the row (e.g. "live").
+    pub badge: Option<(String, BadgeVariant)>,
+    /// Shown as pinned (only meaningful with [`Picker::with_item_actions`]).
+    pub pinned: bool,
+}
+
+/// Per-item actions some pickers offer besides "open" (session history).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ItemAction {
+    TogglePin,
+    Delete,
+    OpenInNewWindow,
+}
+
+impl ItemAction {
+    /// Keystroke (in gpui notation) that triggers the action in a list.
+    pub fn key(self) -> &'static str {
+        match self {
+            ItemAction::TogglePin => "alt-p",
+            ItemAction::Delete => "shift-delete",
+            ItemAction::OpenInNewWindow => "alt-enter",
+        }
+    }
+
+    /// Maps a key press to an action.
+    pub fn from_keystroke(k: &gpui::Keystroke) -> Option<Self> {
+        let m = k.modifiers;
+        match k.key.as_str() {
+            "p" if m.alt && !m.control && !m.platform => Some(ItemAction::TogglePin),
+            "delete" if m.shift => Some(ItemAction::Delete),
+            "enter" if m.alt => Some(ItemAction::OpenInNewWindow),
+            _ => None,
+        }
+    }
+
+    /// Small ghost buttons for the selected row (pin, new window, delete).
+    pub fn row_buttons(
+        id_prefix: &str,
+        pinned: bool,
+        on: impl Fn(ItemAction, &mut Window, &mut App) + 'static,
+    ) -> gpui::AnyElement {
+        let on = std::rc::Rc::new(on);
+        let button = |action: ItemAction, icon: &'static str, tip: &'static str| {
+            let on = on.clone();
+            Button::new(SharedString::from(format!("{id_prefix}-{action:?}")))
+                .icon(icon)
+                .size(ButtonSize::Xs)
+                .variant(ButtonVariant::Ghost)
+                .tooltip(format!("{tip} ({})", redshell_ui::pretty_keys(action.key())))
+                .on_click(move |_, w, cx| on(action, w, cx))
+        };
+        div()
+            .flex()
+            .gap(px(2.))
+            .child(button(ItemAction::TogglePin, if pinned { "★" } else { "☆" }, if pinned { "Unpin" } else { "Pin" }))
+            .child(button(ItemAction::OpenInNewWindow, "⧉", "Open in new window"))
+            .child(button(ItemAction::Delete, "✕", "Delete recording"))
+            .into_any_element()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum PickerEvent {
-    Confirmed { kind: PickerKind, id: String, strong: bool },
-    Highlighted { kind: PickerKind, id: String },
-    Dismissed { kind: PickerKind },
+    Confirmed {
+        kind: PickerKind,
+        id: String,
+        strong: bool,
+    },
+    Highlighted {
+        kind: PickerKind,
+        id: String,
+    },
+    Dismissed {
+        kind: PickerKind,
+    },
+    /// An [`ItemAction`] on an item (only with [`Picker::with_item_actions`]).
+    Action {
+        kind: PickerKind,
+        id: String,
+        action: ItemAction,
+    },
 }
 
 pub struct Picker {
@@ -49,6 +125,7 @@ pub struct Picker {
     selected: usize,
     hint: SharedString,
     scroll: ScrollHandle,
+    item_actions: bool,
     _sub: Subscription,
 }
 
@@ -83,7 +160,25 @@ impl Picker {
             selected: 0,
             hint: "↑↓ navigate · ↵ select · esc close".into(),
             scroll: ScrollHandle::new(),
+            item_actions: false,
             _sub: sub,
+        }
+    }
+
+    /// Enables pin / delete / open-in-new-window on items (keys and buttons).
+    pub fn with_item_actions(mut self, hint: impl Into<SharedString>) -> Self {
+        self.item_actions = true;
+        self.hint = hint.into();
+        self
+    }
+
+    fn on_capture_key(&mut self, ev: &gpui::KeyDownEvent, _w: &mut Window, cx: &mut Context<Self>) {
+        if !self.item_actions {
+            return;
+        }
+        if let (Some(action), Some(item)) = (ItemAction::from_keystroke(&ev.keystroke), self.current()) {
+            cx.emit(PickerEvent::Action { kind: self.kind, id: item.id.clone(), action });
+            cx.stop_propagation();
         }
     }
 
@@ -165,9 +260,13 @@ impl Render for Picker {
         let t = cx.theme().clone();
         let ui = *t.ui();
         let kind = self.kind;
+        let actions = self.item_actions;
+        let this = cx.entity().downgrade();
         let rows = self.filtered.iter().enumerate().map(|(pos, &i)| {
             let item = &self.items[i];
             let id = item.id.clone();
+            let action_id = item.id.clone();
+            let this = this.clone();
             let mut row = ListItem::new(("pick", pos), item.title.clone())
                 .glyph(item.glyph.clone())
                 .subtitle(item.subtitle.clone())
@@ -178,6 +277,18 @@ impl Render for Picker {
                 }));
             if let Some(k) = &item.kbd {
                 row = row.end(Kbd::new(k.clone()));
+            }
+            if item.pinned {
+                row = row.end(Badge::new("pinned").variant(BadgeVariant::Primary));
+            }
+            if let Some((label, variant)) = &item.badge {
+                row = row.end(Badge::new(label.clone()).variant(*variant));
+            }
+            if actions && pos == self.selected {
+                row = row.end(ItemAction::row_buttons("pick-act", item.pinned, move |action, _, cx| {
+                    let id = action_id.clone();
+                    this.update(cx, |_, cx| cx.emit(PickerEvent::Action { kind, id, action })).ok();
+                }));
             }
             row
         });
@@ -212,7 +323,7 @@ impl Render for Picker {
                     .child(self.title.clone())
                     .child(SharedString::from(format!("{} / {}", self.filtered.len(), self.items.len()))),
             )
-            .child(div().p(px(10.)).child(self.input.clone()))
+            .child(div().p(px(10.)).capture_key_down(cx.listener(Self::on_capture_key)).child(self.input.clone()))
             .child(
                 div()
                     .id("picker-list")
