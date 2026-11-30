@@ -336,6 +336,20 @@ impl Workspace {
         window.focus(&handle);
     }
 
+    /// Makes the pane holding keyboard focus the active pane of its tab, so
+    /// commands act on the pane the user is typing into even if the focus
+    /// change has not been observed yet.
+    fn follow_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get_mut(self.active) else { return };
+        let focused = tab.views().into_iter().find(|v| v.focus_handle(cx).contains_focused(window, cx));
+        if let Some(view) = focused
+            && view != tab.active
+        {
+            tab.active = view;
+            self.activate(self.active, window, cx);
+        }
+    }
+
     /// Index of the tab with the stable id `id` (indices shift on reorder/close).
     fn tab_index(&self, id: usize) -> Option<usize> {
         self.tabs.iter().position(|t| t.id == id)
@@ -1804,6 +1818,7 @@ impl CommandTarget for Workspace {
             cx.notify();
             return;
         }
+        self.follow_focus(window, cx);
         let active_view = self.active_view().cloned();
         match id {
             "tab.new" => {

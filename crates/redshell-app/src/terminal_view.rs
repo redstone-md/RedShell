@@ -579,6 +579,10 @@ impl TerminalView {
 
     fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window);
+        // Tell the workspace right away rather than when the focus change is
+        // observed on the next frame, so a shortcut pressed straight after
+        // the click already targets this pane.
+        cx.emit(TerminalViewEvent::Focused);
         let Some(t) = self.terminal.clone() else { return };
         let layout = self.layout.get();
         let (line, col, right) = layout.cell_at(ev.position);
