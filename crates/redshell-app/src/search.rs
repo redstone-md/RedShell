@@ -304,7 +304,6 @@ impl Render for SessionSearch {
                             (ItemAction::TogglePin.key(), "pin"),
                             (ItemAction::OpenInNewWindow.key(), "new window"),
                             (ItemAction::Delete.key(), "delete"),
-                            ("escape", "close"),
                         ],
                         cx,
                     )),
