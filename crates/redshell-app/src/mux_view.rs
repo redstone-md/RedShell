@@ -8,8 +8,8 @@ use gpui::{
 use redshell_core::LaunchProfile;
 use redshell_remote::{MuxSession, MuxWindow};
 use redshell_ui::{
-    Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, IconName, InputEvent, ListItem, Modal, TextInput, ThemeExt,
-    alpha, section_label,
+    ActiveTheme, Button, ButtonSize, ButtonVariant, Icon, IconName, IconSize, InputEvent, ListItem, Modal, TextInput,
+    ThemeExt, alpha, section_label,
 };
 
 use crate::state::AppState;
@@ -179,10 +179,17 @@ impl Render for MuxManager {
                     let native_target = self.target.clone();
                     let kill_name = s.name.clone();
                     let target = self.target.clone();
+                    let program = self.program;
+                    let meta = format!(
+                        "{} window{}{}",
+                        s.windows,
+                        if s.windows == 1 { "" } else { "s" },
+                        if s.attached { " · attached elsewhere" } else { "" }
+                    );
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(6.))
+                        .gap(px(10.))
                         .p(px(12.))
                         .rounded(t.radius_lg())
                         .border_1()
@@ -192,28 +199,55 @@ impl Render for MuxManager {
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(8.))
-                                .child(div().text_color(ui.primary).child("▦"))
+                                .gap(px(10.))
                                 .child(
                                     div()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .flex_1()
-                                        .child(SharedString::from(s.name.clone())),
+                                        .flex()
+                                        .flex_none()
+                                        .items_center()
+                                        .justify_center()
+                                        .size(px(32.))
+                                        .rounded(t.radius_md())
+                                        .bg(alpha(ui.muted, 0.8))
+                                        .child(
+                                            Icon::new(IconName::LayoutGrid).size(IconSize::Medium).color(ui.foreground),
+                                        ),
                                 )
-                                .child(Badge::new(format!("{} win", s.windows)))
-                                .when(s.attached, |d| d.child(Badge::new("attached").variant(BadgeVariant::Success)))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(
+                                            div()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .whitespace_nowrap()
+                                                .text_ellipsis()
+                                                .child(SharedString::from(s.name.clone())),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(t.text_xs())
+                                                .text_color(ui.muted_foreground)
+                                                .child(SharedString::from(meta)),
+                                        ),
+                                )
                                 .child(
                                     Button::new(("attach", i))
                                         .label("Attach")
                                         .size(ButtonSize::Sm)
+                                        .variant(ButtonVariant::Secondary)
+                                        .tooltip(format!("Open {program} attach in a new tab"))
                                         .on_click(cx.listener(move |this, _, _, cx| this.attach(&name, cx))),
                                 )
-                                .when(self.program == "tmux", |d| {
+                                .when(program == "tmux", |d| {
                                     d.child(
                                         Button::new(("attach-native", i))
                                             .label("Attach natively")
                                             .size(ButtonSize::Sm)
                                             .variant(ButtonVariant::Outline)
+                                            .tooltip("tmux windows become RedShell tabs and panes")
                                             .on_click(cx.listener(move |_, _, _, cx| {
                                                 cx.emit(MuxEvent::AttachNative {
                                                     target: native_target.clone(),
@@ -224,9 +258,10 @@ impl Render for MuxManager {
                                 })
                                 .child(
                                     Button::new(("kill", i))
-                                        .label("Kill")
-                                        .size(ButtonSize::Sm)
-                                        .variant(ButtonVariant::Ghost)
+                                        .icon(IconName::Trash)
+                                        .size(ButtonSize::Icon)
+                                        .variant(ButtonVariant::GhostDestructive)
+                                        .tooltip("Kill session…")
                                         .on_click(cx.listener(move |_, _, _, cx| {
                                             cx.emit(MuxEvent::RequestKill {
                                                 target: target.clone(),
@@ -236,10 +271,14 @@ impl Render for MuxManager {
                                 ),
                         )
                         .when(!windows.is_empty(), |d| {
-                            d.child(div().flex().flex_wrap().gap(px(6.)).children(windows.iter().map(|w| {
-                                Badge::new(format!("{}:{}{}", w.index, w.name, if w.active { " *" } else { "" }))
-                                    .variant(if w.active { BadgeVariant::Primary } else { BadgeVariant::Outline })
-                            })))
+                            d.child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap(px(6.))
+                                    .pl(px(42.))
+                                    .children(windows.iter().map(|w| window_chip(w, &t))),
+                            )
                         })
                 }))
                 .into_any_element(),
@@ -256,7 +295,8 @@ impl Render for MuxManager {
                     .track_focus(&self.focus)
                     .on_key_down(cx.listener(Self::on_key))
                     .flex()
-                    .h(px(520.))
+                    .min_h(px(320.))
+                    .max_h(px(560.))
                     .child(
                         div()
                             .id("mux-targets")
@@ -298,7 +338,7 @@ impl Render for MuxManager {
                                             .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
                                     ),
                             )
-                            .child(div().id("mux-list").flex_1().overflow_y_scroll().child(body))
+                            .child(div().id("mux-list").flex_1().min_h_0().overflow_y_scroll().child(body))
                             .child(
                                 div()
                                     .flex()
@@ -318,4 +358,23 @@ impl Render for MuxManager {
                     ),
             )
     }
+}
+
+/// A tmux window as a quiet chip; the active window gets a primary dot.
+fn window_chip(w: &MuxWindow, t: &ActiveTheme) -> impl IntoElement {
+    let ui = *t.ui();
+    div()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .h(px(22.))
+        .px(px(8.))
+        .rounded(t.radius_sm())
+        .border_1()
+        .border_color(ui.border)
+        .bg(alpha(ui.muted, if w.active { 0.9 } else { 0.4 }))
+        .text_size(t.text_xs())
+        .text_color(if w.active { ui.foreground } else { ui.muted_foreground })
+        .when(w.active, |d| d.child(div().size(px(6.)).rounded_full().bg(ui.primary)))
+        .child(SharedString::from(format!("{}: {}", w.index, w.name)))
 }
