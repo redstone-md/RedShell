@@ -4691,8 +4691,10 @@ name = "redshell-remote"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "crossbeam-channel",
  "dirs 6.0.0",
  "log",
+ "parking_lot",
  "redshell-core",
  "which 8.0.6",
 ]

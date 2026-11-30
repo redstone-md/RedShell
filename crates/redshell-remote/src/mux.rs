@@ -63,7 +63,7 @@ fn argv(parts: &[&str]) -> Vec<String> {
 
 /// Field separator for tmux `-F` formats (tmux escapes control characters
 /// such as tabs in format output, so a printable delimiter is used).
-const SEP: &str = "|:|";
+pub(crate) const SEP: &str = "|:|";
 
 pub struct Tmux;
 
