@@ -90,7 +90,7 @@ impl ItemAction {
             .flex()
             .gap(px(2.))
             .child(button(ItemAction::TogglePin, if pinned { "★" } else { "☆" }, if pinned { "Unpin" } else { "Pin" }))
-            .child(button(ItemAction::OpenInNewWindow, "⧉", "Open in new window"))
+            .child(button(ItemAction::OpenInNewWindow, "↗", "Open in new window"))
             .child(button(ItemAction::Delete, "✕", "Delete recording"))
             .into_any_element()
     }

@@ -217,7 +217,12 @@ impl Render for SessionSearch {
                 ),
             };
             let this = this.clone();
+            let (title, marks) = match row {
+                Row::Hit(_) => parse_snippet(&title),
+                Row::Recent(_) => (title, Vec::new()),
+            };
             ListItem::new(("hit", i), title)
+                .title_highlights(marks)
                 .glyph(glyph)
                 .subtitle(subtitle)
                 .selected(i == self.selected)
@@ -325,6 +330,27 @@ impl Render for SessionSearch {
     }
 }
 
+/// Splits an FTS snippet with `[match]` markers into plain text plus the
+/// byte ranges of the matches.
+pub fn parse_snippet(snippet: &str) -> (String, Vec<std::ops::Range<usize>>) {
+    let mut text = String::with_capacity(snippet.len());
+    let mut ranges = Vec::new();
+    let mut start = None;
+    for ch in snippet.chars() {
+        match ch {
+            '[' if start.is_none() => start = Some(text.len()),
+            ']' if start.is_some() => {
+                let s = start.take().unwrap();
+                if s < text.len() {
+                    ranges.push(s..text.len());
+                }
+            }
+            _ => text.push(ch),
+        }
+    }
+    (text, ranges)
+}
+
 pub fn human_bytes(b: i64) -> String {
     let b = b as f64;
     if b < 1024.0 {
@@ -333,5 +359,19 @@ pub fn human_bytes(b: i64) -> String {
         format!("{:.1} KB", b / 1024.0)
     } else {
         format!("{:.1} MB", b / 1024.0 / 1024.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_snippet;
+
+    #[test]
+    fn snippet_markers_become_ranges() {
+        let (text, ranges) = parse_snippet("…cargo [build] --release [ok]");
+        assert_eq!(text, "…cargo build --release ok");
+        assert_eq!(ranges.iter().map(|r| &text[r.clone()]).collect::<Vec<_>>(), ["build", "ok"]);
+        let (text, ranges) = parse_snippet("no markers");
+        assert_eq!((text.as_str(), ranges.len()), ("no markers", 0));
     }
 }

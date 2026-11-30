@@ -331,7 +331,7 @@ impl SettingsView {
             .id(SharedString::from(format!("theme-{}", theme.id)))
             .flex()
             .flex_col()
-            .w(px(168.))
+            .w(px(154.))
             .rounded(t.radius_lg())
             .border_2()
             .border_color(if active { ui.ring } else { ui.border })
@@ -365,6 +365,16 @@ impl SettingsView {
                             .flex()
                             .gap(px(3.))
                             .children(ansi[1..7].iter().map(|c| div().w(px(14.)).h(px(6.)).rounded(px(2.)).bg(*c))),
+                    )
+                    // UI palette swatches, out of the way of the name.
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(px(3.))
+                            .child(swatch(p.primary))
+                            .child(swatch(p.accent))
+                            .child(swatch(p.background)),
                     ),
             )
             .child(
@@ -377,20 +387,16 @@ impl SettingsView {
                     .bg(p.card)
                     .text_color(p.card_foreground)
                     .text_size(px(12.))
+                    .gap(px(6.))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
                             .font_weight(FontWeight::MEDIUM)
                             .whitespace_nowrap()
                             .text_ellipsis()
                             .child(theme.name.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(3.))
-                            .child(swatch(p.primary))
-                            .child(swatch(p.accent))
-                            .child(swatch(p.background)),
                     ),
             )
     }

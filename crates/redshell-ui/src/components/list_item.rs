@@ -1,7 +1,11 @@
 //! Row used in pickers, the sidebar and search results.
 
 use gpui::prelude::*;
-use gpui::{AnyElement, App, ClickEvent, ElementId, FontWeight, SharedString, Window, div, px};
+use std::ops::Range;
+
+use gpui::{
+    AnyElement, App, ClickEvent, ElementId, FontWeight, HighlightStyle, SharedString, StyledText, Window, div, px,
+};
 
 use crate::theme::{ThemeExt, alpha, space};
 
@@ -19,6 +23,7 @@ pub struct ListItem {
     end: Vec<AnyElement>,
     on_click: Option<ClickHandler>,
     dense: bool,
+    highlights: Vec<Range<usize>>,
 }
 
 impl ListItem {
@@ -34,6 +39,7 @@ impl ListItem {
             end: Vec::new(),
             on_click: None,
             dense: false,
+            highlights: Vec::new(),
         }
     }
     pub fn glyph(mut self, g: impl Into<SharedString>) -> Self {
@@ -57,6 +63,11 @@ impl ListItem {
     }
     pub fn dimmed(mut self, d: bool) -> Self {
         self.dimmed = d;
+        self
+    }
+    /// Byte ranges of the title to emphasise (e.g. search matches).
+    pub fn title_highlights(mut self, ranges: Vec<Range<usize>>) -> Self {
+        self.highlights = ranges.into_iter().filter(|r| r.start < r.end && r.end <= self.title.len()).collect();
         self
     }
     pub fn dense(mut self, d: bool) -> Self {
@@ -110,6 +121,19 @@ impl RenderOnce for ListItem {
             row = row.on_click(handler);
         }
         let glyph_color = if self.accent_glyph || self.selected { ui.primary } else { ui.muted_foreground };
+        let mark = HighlightStyle {
+            color: Some(ui.primary.into()),
+            background_color: Some(alpha(ui.primary, 0.14)),
+            font_weight: Some(FontWeight::SEMIBOLD),
+            ..Default::default()
+        };
+        let title: AnyElement = if self.highlights.is_empty() {
+            self.title.into_any_element()
+        } else {
+            StyledText::new(self.title)
+                .with_highlights(self.highlights.into_iter().map(|r| (r, mark)))
+                .into_any_element()
+        };
         row.children(self.glyph.map(|g| {
             div()
                 .flex()
@@ -130,14 +154,7 @@ impl RenderOnce for ListItem {
                 .flex_1()
                 .min_w_0()
                 .overflow_hidden()
-                .child(
-                    div()
-                        .w_full()
-                        .font_weight(FontWeight::MEDIUM)
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .child(self.title),
-                )
+                .child(div().w_full().font_weight(FontWeight::MEDIUM).whitespace_nowrap().text_ellipsis().child(title))
                 .children(self.subtitle.map(|s| {
                     div()
                         .w_full()

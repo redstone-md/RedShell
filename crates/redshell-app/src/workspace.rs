@@ -2,7 +2,7 @@
 //! overlay (palette, search, settings, multiplexer manager, confirmations).
 
 use std::collections::{HashMap, HashSet};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
 use gpui::{
@@ -16,7 +16,7 @@ use redshell_plugin::PluginAction;
 use redshell_remote::MuxSession;
 use redshell_ui::{
     ActiveTheme, Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, InputEvent, Kbd, ListItem, Modal, TextInput,
-    ThemeExt, ToastAction, ToastKind, Toasts, Tooltip, alpha, modal_header, section_label,
+    ThemeExt, ToastAction, ToastKind, Toasts, Tooltip, alpha, modal_header,
 };
 
 use crate::commands::{COMMANDS, CommandTarget, key_for, keymap, register_actions};
@@ -138,6 +138,9 @@ pub struct Workspace {
     recent: Vec<SessionRecord>,
     appearance: WindowAppearance,
     view_subs: HashMap<EntityId, Subscription>,
+    /// When each view was created: output right after that (a replayed
+    /// scrollback, the first prompt) is not "new activity".
+    born: HashMap<EntityId, Instant>,
     native: tmux_native::NativeState,
     ticks: u64,
     _tick: Task<()>,
@@ -188,6 +191,7 @@ impl Workspace {
             recent: Vec::new(),
             appearance: window.appearance(),
             view_subs: HashMap::new(),
+            born: HashMap::new(),
             native: Default::default(),
             ticks: 0,
             _tick: tick,
@@ -232,6 +236,7 @@ impl Workspace {
     ) -> Entity<TerminalView> {
         let sub = cx.subscribe_in(&view, window, Self::on_view_event);
         self.view_subs.insert(view.entity_id(), sub);
+        self.born.insert(view.entity_id(), Instant::now());
         let (session, profile, title) = {
             let v = view.read(cx);
             (v.session, v.profile.id.clone(), v.title())
@@ -423,6 +428,7 @@ impl Workspace {
     fn finish_view(&mut self, view: &Entity<TerminalView>, cx: &mut Context<Self>) {
         view.read(cx).kill();
         self.view_subs.remove(&view.entity_id());
+        self.born.remove(&view.entity_id());
     }
 
     fn remove_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -433,6 +439,7 @@ impl Workspace {
         for v in tab.views() {
             self.finish_view(&v, cx);
         }
+        self.refresh_sidebar_data(cx);
         if self.tabs.is_empty() {
             // The last tab never takes the window down with it.
             let profile = cx.global::<AppState>().new_local_profile(None);
@@ -773,7 +780,12 @@ impl Workspace {
             TerminalViewEvent::Exited(code) => {
                 cx.global_mut::<AppState>().emit(AppEvent::SessionExited { session, exit_code: *code });
             }
-            TerminalViewEvent::Activity | TerminalViewEvent::Bell => {}
+            TerminalViewEvent::Activity => {
+                if self.born.get(&view.entity_id()).is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
+                    view.update(cx, |v, _| v.has_activity = false);
+                }
+            }
+            TerminalViewEvent::Bell => {}
         }
         cx.notify();
     }
@@ -810,7 +822,7 @@ impl Workspace {
     fn refresh_sidebar_data(&mut self, cx: &mut Context<Self>) {
         let state = cx.global::<AppState>();
         if let Some(h) = &state.history {
-            self.recent = h.list_sessions(8, 0).unwrap_or_default();
+            self.recent = h.list_sessions(40, 0).unwrap_or_default();
         }
         let client = state.local_mux();
         if !client.locally_available() {
@@ -1346,9 +1358,10 @@ impl Workspace {
                 .when(active, |d| d.bg(ui.background).shadow_sm().border_1().border_color(ui.border))
                 .when(!active, |d| {
                     d.border_1()
-                        .border_color(alpha(ui.border, 0.0))
+                        .border_color(alpha(ui.border, 0.5))
+                        .bg(alpha(ui.muted, 0.35))
                         .text_color(ui.muted_foreground)
-                        .hover(|s| s.bg(alpha(ui.accent, 0.6)))
+                        .hover(|s| s.bg(alpha(ui.accent, 0.6)).text_color(ui.foreground))
                 })
                 .tooltip(tooltip)
                 .on_drag(dragged, |tab, _, _, cx| cx.new(|_| tab.clone()))
@@ -1491,7 +1504,12 @@ impl Workspace {
                 let name = s.name.clone();
                 ListItem::new(SharedString::from(format!("mux-{}", s.name)), s.name.clone())
                     .glyph("▦")
-                    .subtitle(format!("{} window(s){}", s.windows, if s.attached { " · attached" } else { "" }))
+                    .subtitle(format!(
+                        "{} window{}{}",
+                        s.windows,
+                        if s.windows == 1 { "" } else { "s" },
+                        if s.attached { " · attached" } else { "" }
+                    ))
                     .dense(true)
                     .on_click(cx.listener(move |this, _, w, cx| {
                         let p = cx.global::<AppState>().local_mux().attach_profile(&name);
@@ -1499,7 +1517,8 @@ impl Workspace {
                     }))
             })
             .collect();
-        let recent_rows: Vec<_> = recent
+        let open_now = self.open_sessions(cx);
+        let recent_rows: Vec<_> = recent_entries(recent, &open_now)
             .into_iter()
             .map(|r| {
                 let id = r.id;
@@ -1519,12 +1538,20 @@ impl Workspace {
                 .on_click(cx.listener(move |this, _, w, cx| this.run_command(cmd, w, cx)))
         };
         let section = |label: &str, action: Option<AnyElement>, cx: &App| {
+            let t = cx.theme();
             div()
                 .flex()
                 .items_center()
                 .justify_between()
-                .pr(px(6.))
-                .child(section_label(label.to_owned(), cx))
+                .h(px(24.))
+                .mt(px(10.))
+                .mb(px(2.))
+                .pl(px(10.))
+                .pr(px(4.))
+                .text_size(t.text_xs())
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(t.ui().muted_foreground)
+                .child(label.to_uppercase())
                 .children(action)
         };
 
@@ -1635,7 +1662,7 @@ impl Workspace {
                         ))
                     })
                     .when(history_on && recent_rows.is_empty(), |d| {
-                        d.child(sidebar_hint("Sessions you open are recorded and listed here.", None, cx))
+                        d.child(sidebar_hint("Closed sessions are listed here, ready to view or restore.", None, cx))
                     })
                     .children(recent_rows),
             )
@@ -1701,6 +1728,18 @@ impl Workspace {
             .child(div().px(px(24.)).pb(px(16.)).text_size(t.text_xs()).text_color(ui.muted_foreground).child("Plugins contribute commands, launch profiles, themes and snippets via plugin.toml, and may run a hook process (any language) that receives events as JSON lines."))
             .into_any_element()
     }
+}
+
+/// The sidebar's Recent list: sessions not open in a tab, newest first, with
+/// repeats of the same title and folder collapsed into the newest one.
+fn recent_entries(records: Vec<SessionRecord>, open: &HashSet<SessionId>) -> Vec<SessionRecord> {
+    let mut seen = HashSet::new();
+    records
+        .into_iter()
+        .filter(|r| !open.contains(&r.id))
+        .filter(|r| seen.insert((r.title.clone(), r.cwd.clone(), r.profile.id.clone())))
+        .take(6)
+        .collect()
 }
 
 /// Muted explanatory text with an optional action, for empty sidebar sections.
