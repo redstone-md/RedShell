@@ -1239,21 +1239,31 @@ impl Workspace {
         multi: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let ui = *cx.theme().ui();
+        let t = cx.theme().clone();
+        let ui = *t.ui();
+        // Split separators: theme-derived but visible on any background.
+        let divider = alpha(ui.muted_foreground, 0.22);
         match node {
+            // The focused pane of a split gets a soft inset ring (inactive
+            // panes are dimmed by the view itself); the ring floats inside
+            // the terminal padding so it never touches the dividers.
             PaneNode::Leaf(v) => div()
+                .relative()
                 .flex_1()
                 .size_full()
                 .min_w_0()
                 .min_h_0()
-                .when(multi, |d| {
-                    d.border_1().border_color(if v.entity_id() == active {
-                        alpha(ui.ring, 0.55)
-                    } else {
-                        alpha(ui.border, 0.0)
-                    })
-                })
                 .child(v.clone())
+                .when(multi && v.entity_id() == active, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .inset(px(3.))
+                            .rounded(t.radius_lg())
+                            .border_1()
+                            .border_color(alpha(ui.ring, 0.35)),
+                    )
+                })
                 .into_any_element(),
             PaneNode::Split { axis, children, ratios } => {
                 let horizontal = *axis == Axis::Horizontal;
@@ -1272,7 +1282,7 @@ impl Workspace {
                             .min_h_0()
                             .when(i > 0, |d| {
                                 let d = if horizontal { d.border_l_1() } else { d.border_t_1() };
-                                d.border_color(ui.border)
+                                d.border_color(divider)
                             })
                             .child(inner)
                             .into_any_element(),
@@ -1689,11 +1699,17 @@ impl Workspace {
                 if let Some(cwd) = &v.cwd {
                     left.push_str(&format!("  ·  {cwd}"));
                 }
-                let size = v.grid_size().map(|s| format!("{}×{}", s.cols, s.rows)).unwrap_or_default();
+                let size = v.grid_size().map(|s| format!("{} × {}", s.cols, s.rows)).unwrap_or_default();
                 (Some(v.kind()), left, size)
             }
             None => (None, String::new(), String::new()),
         };
+        // "Pane 2 of 3" when the tab is split.
+        let pane = self.tabs.get(self.active).and_then(|tab| {
+            let views = tab.views();
+            let at = views.iter().position(|v| *v == tab.active)?;
+            (views.len() > 1).then(|| format!("Pane {} of {}", at + 1, views.len()))
+        });
         let theme_name = t.theme.name.clone();
         let _ = window;
         div()
@@ -1718,8 +1734,27 @@ impl Workspace {
                     .children(kind.map(|k| Icon::new(k.into()).size(IconSize::XSmall)))
                     .child(div().min_w_0().whitespace_nowrap().text_ellipsis().child(SharedString::from(left))),
             )
-            .child(SharedString::from(size))
-            .child(SharedString::from(theme_name))
+            .children(pane.map(SharedString::from))
+            .when(!size.is_empty(), |d| {
+                d.child(
+                    div()
+                        .id("status-size")
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .tooltip(Tooltip::text("Terminal size in columns × rows"))
+                        .child(Icon::new(IconName::Rows).size(IconSize::XSmall))
+                        .child(SharedString::from(size)),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(Icon::new(IconName::Palette).size(IconSize::XSmall))
+                    .child(SharedString::from(theme_name)),
+            )
             .child(div().flex().gap(px(4.)).items_center().child(Kbd::new(search_key)).child("search"))
             .child(div().flex().gap(px(4.)).items_center().child(Kbd::new(palette_key)).child("commands"))
     }
