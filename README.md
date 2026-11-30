@@ -86,6 +86,7 @@ Linux and Windows use Ctrl+Shift so that plain Ctrl stays with the shell. On mac
 | Next / previous pane | `Ctrl+Shift+]` / `Ctrl+Shift+[` |
 | Go to tab N | `Alt+1…9` |
 | Copy / paste | `Ctrl+Shift+C` / `Ctrl+Shift+V` |
+| Find in terminal | `Ctrl+Shift+G` (macOS `⌘F`); `Enter` / `Shift+Enter` older / newer match, `Alt+C` case, `Alt+R` regex, `Esc` close |
 | Previous / next prompt | `Ctrl+Shift+Z` / `Ctrl+Shift+X` (macOS `⌘↑` / `⌘↓`) |
 | Zoom | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` |
 | Settings | `Ctrl+,` |

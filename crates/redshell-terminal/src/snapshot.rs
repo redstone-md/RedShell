@@ -9,8 +9,11 @@ use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::term::Term;
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::color::Colors;
+use alacritty_terminal::term::search::RegexSearch;
 use alacritty_terminal::vte::ansi::{Color, CursorShape as VtCursorShape, NamedColor, Rgb};
 use redshell_theme::{Rgba, TerminalPalette};
+
+use crate::search::visible_matches;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CursorShape {
@@ -56,12 +59,24 @@ pub struct BgSpan {
     pub color: Rgba,
 }
 
+/// A search match on one viewport line (`col_end` exclusive). The focused
+/// match is also the selection; `current` lets the UI outline it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MatchSpan {
+    pub line: usize,
+    pub col_start: usize,
+    pub col_end: usize,
+    pub current: bool,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Snapshot {
     pub cols: usize,
     pub rows: usize,
     pub lines: Vec<Vec<Segment>>,
     pub backgrounds: Vec<BgSpan>,
+    /// Find-in-scrollback matches on screen.
+    pub matches: Vec<MatchSpan>,
     pub cursor: Option<CursorState>,
     pub default_bg: Rgba,
     pub default_fg: Rgba,
@@ -156,6 +171,7 @@ pub fn build_snapshot<T: alacritty_terminal::event::EventListener>(
     term: &Term<T>,
     palette: &TerminalPalette,
     opts: SnapshotOptions,
+    search: Option<&mut RegexSearch>,
 ) -> Snapshot {
     let resolver = ColorResolver::new(palette, term.colors());
     let content = term.renderable_content();
@@ -278,11 +294,14 @@ pub fn build_snapshot<T: alacritty_terminal::event::EventListener>(
         })
     };
 
+    let matches = search.map(|regex| match_spans(term, regex)).unwrap_or_default();
+
     Snapshot {
         cols,
         rows,
         lines,
         backgrounds,
+        matches,
         cursor,
         default_bg,
         default_fg,
@@ -290,4 +309,27 @@ pub fn build_snapshot<T: alacritty_terminal::event::EventListener>(
         history_size: term.history_size(),
         alt_screen: term.mode().contains(alacritty_terminal::term::TermMode::ALT_SCREEN),
     }
+}
+
+/// Splits the visible matches into per-line spans clipped to the viewport.
+fn match_spans<T>(term: &Term<T>, regex: &mut RegexSearch) -> Vec<MatchSpan> {
+    let offset = term.grid().display_offset() as i32;
+    let rows = term.screen_lines() as i32;
+    let cols = term.columns();
+    let focused = term.selection.as_ref().and_then(|s| s.to_range(term));
+    let mut spans = Vec::new();
+    for m in visible_matches(term, regex) {
+        let current = focused.is_some_and(|f| f.start == *m.start() && f.end == *m.end());
+        let (start, end) = (*m.start(), *m.end());
+        for line in start.line.0..=end.line.0 {
+            let viewport = line + offset;
+            if !(0..rows).contains(&viewport) {
+                continue;
+            }
+            let col_start = if line == start.line.0 { start.column.0 } else { 0 };
+            let col_end = if line == end.line.0 { end.column.0 + 1 } else { cols };
+            spans.push(MatchSpan { line: viewport as usize, col_start, col_end: col_end.min(cols), current });
+        }
+    }
+    spans
 }

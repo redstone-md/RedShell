@@ -7,6 +7,7 @@
 //!   terminal can also be [`Terminal::external`]: fed by another byte
 //!   source (tmux control mode) instead of a PTY.
 //! * [`snapshot`] turns the grid into colour-resolved segments for painting.
+//! * [`search`] finds text in the scrollback (literal or regex).
 //! * [`input`] encodes keys and pastes into xterm byte sequences.
 //! * [`osc`] picks up shell integration marks (OSC 7 / OSC 133); prompt
 //!   positions are kept in the grid for prompt-to-prompt navigation.
@@ -15,11 +16,13 @@ pub mod engine;
 pub mod input;
 pub mod osc;
 mod output;
+pub mod search;
 pub mod snapshot;
 
 pub use engine::{ExternalFeed, ExternalIo, GridSize, Terminal, TerminalEvent, TerminalOptions, strip_prompt};
 pub use input::{InputModes, KeyMods, MouseButton, encode_key, encode_mouse, encode_paste};
-pub use snapshot::{BgSpan, CursorShape, CursorState, Segment, Snapshot, SnapshotOptions};
+pub use search::{SearchDirection, SearchQuery, SearchStatus};
+pub use snapshot::{BgSpan, CursorShape, CursorState, MatchSpan, Segment, Snapshot, SnapshotOptions};
 
 /// Terminal mode flags (DECSET state) reported by [`Terminal::mode`].
 pub use alacritty_terminal::term::TermMode;

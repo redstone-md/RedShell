@@ -9,6 +9,7 @@ use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::sync::FairMutex;
+use alacritty_terminal::term::search::RegexSearch;
 use alacritty_terminal::term::{Config as TermConfig, Term, TermMode};
 use alacritty_terminal::vte::ansi::Rgb;
 use anyhow::Context as _;
@@ -20,6 +21,7 @@ use redshell_theme::TerminalPalette;
 
 use crate::input::{InputModes, encode_paste};
 use crate::output::{OutputParser, Parsed, prompt_lines};
+use crate::search::{self, SearchDirection, SearchQuery, SearchStatus};
 use crate::snapshot::{Snapshot, SnapshotOptions, build_snapshot};
 
 /// Notifications delivered to the UI thread.
@@ -275,6 +277,8 @@ pub struct Terminal {
     exited: Arc<AtomicBool>,
     /// Parser for [`Self::feed`] (kept so sequences may span calls).
     feed_parser: Mutex<OutputParser>,
+    /// Active find-in-scrollback pattern.
+    search: Mutex<Option<RegexSearch>>,
 }
 
 impl Terminal {
@@ -308,6 +312,7 @@ impl Terminal {
             external: None,
             exited: Arc::new(AtomicBool::new(true)),
             feed_parser: Mutex::new(OutputParser::default()),
+            search: Mutex::new(None),
         };
         if let Some(prelude) = opts.prelude.take() {
             this.feed(&prelude);
@@ -349,6 +354,7 @@ impl Terminal {
             external: Some(io),
             exited,
             feed_parser: Mutex::new(OutputParser::default()),
+            search: Mutex::new(None),
         };
         Ok((this, ExternalFeed(tx)))
     }
@@ -413,6 +419,7 @@ impl Terminal {
             external: None,
             exited,
             feed_parser: Mutex::new(OutputParser::default()),
+            search: Mutex::new(None),
         })
     }
 
@@ -494,7 +501,47 @@ impl Terminal {
 
     pub fn snapshot(&self, opts: SnapshotOptions) -> Snapshot {
         let palette = *self.shared.palette.read();
-        build_snapshot(&self.term.lock(), &palette, opts)
+        let mut search = self.search.lock();
+        build_snapshot(&self.term.lock(), &palette, opts, search.as_mut())
+    }
+
+    // ----- find -------------------------------------------------------------
+
+    /// Sets the find pattern and focuses the nearest match (keeping the
+    /// current one while it still matches). An empty query ends the search.
+    /// Errors describe an invalid regular expression.
+    pub fn search(&self, query: &SearchQuery) -> Result<SearchStatus, String> {
+        if query.text.is_empty() {
+            self.end_search();
+            return Ok(SearchStatus::default());
+        }
+        let regex = query.compile()?;
+        *self.search.lock() = Some(regex);
+        Ok(self.search_step(SearchDirection::Refine))
+    }
+
+    /// Focuses the next match towards older or newer output (wrapping).
+    pub fn search_step(&self, dir: SearchDirection) -> SearchStatus {
+        let mut guard = self.search.lock();
+        let Some(regex) = guard.as_mut() else { return SearchStatus::default() };
+        let mut term = self.term.lock();
+        let status = match search::step(&mut term, regex, dir) {
+            Some(_) => search::status(&term, regex),
+            None => {
+                term.selection = None;
+                SearchStatus::default()
+            }
+        };
+        drop(term);
+        self.shared.wake();
+        status
+    }
+
+    /// Stops highlighting matches; the focused match stays selected.
+    pub fn end_search(&self) {
+        if self.search.lock().take().is_some() {
+            self.shared.wake();
+        }
     }
 
     // ----- scrolling --------------------------------------------------------
@@ -872,6 +919,41 @@ mod tests {
         t.write(b"ignored");
         assert!(io.input.lock().is_empty());
         drop(feed);
+    }
+
+    #[test]
+    fn find_highlights_and_focuses_matches() {
+        let t = Terminal::detached(opts());
+        t.feed(b"alpha beta\r\nBETA gamma\r\nbetamax\r\n");
+        let status = t.search(&SearchQuery::literal("beta")).unwrap();
+        assert_eq!(status, SearchStatus { current: 3, total: 3 });
+        let snap = t.snapshot(SnapshotOptions::default());
+        let spans: Vec<_> = snap.matches.iter().map(|m| (m.line, m.col_start, m.col_end, m.current)).collect();
+        assert_eq!(spans, vec![(0, 6, 10, false), (1, 0, 4, false), (2, 0, 4, true)]);
+        assert_eq!(t.search_step(SearchDirection::Older).current, 2);
+        assert_eq!(t.selection_text().as_deref(), Some("BETA"));
+        assert!(t.search(&SearchQuery { text: "[".into(), case_sensitive: false, regex: true }).is_err());
+        t.end_search();
+        assert!(t.snapshot(SnapshotOptions::default()).matches.is_empty());
+        assert_eq!(t.search(&SearchQuery::literal("zzz")).unwrap(), SearchStatus::default());
+    }
+
+    #[test]
+    fn find_counts_large_scrollback_quickly() {
+        let t = Terminal::detached(TerminalOptions {
+            size: GridSize { cols: 120, rows: 40, cell_width: 8, cell_height: 16 },
+            ..Default::default()
+        });
+        let mut text = String::new();
+        for i in 0..20_000 {
+            text.push_str(&format!("{i:05} lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod\r\n"));
+        }
+        t.feed(text.as_bytes());
+        let started = std::time::Instant::now();
+        let status = t.search(&SearchQuery::literal("1234 lorem")).unwrap();
+        let elapsed = started.elapsed();
+        assert_eq!(status.total, 2); // 01234 and 11234
+        eprintln!("search over 20k lines took {elapsed:?}");
     }
 
     #[test]

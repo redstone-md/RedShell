@@ -71,8 +71,12 @@ the replay because tmux and screen redraw themselves on attach.
 
 1. Measure the cell size from the font and resize the PTY to fit the pane.
 2. Take a `Snapshot`.
-3. Paint background spans, the block cursor, text segments and the bar, underline or hollow
+3. Paint background spans, find matches, the block cursor, text segments and the bar, underline or hollow
    cursor, then the scroll indicator and the dimming of inactive panes.
+
+Find-in-terminal (`search.rs`) runs alacritty's lazy-DFA regex over the scrollback. The focused
+match is the grid selection, so alacritty keeps it in place while output scrolls, and the
+snapshot carries the visible matches.
 
 Each non-ASCII glyph is shaped on its own and placed at its cell column, so font fallback
 cannot shift the grid.

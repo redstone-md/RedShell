@@ -105,6 +105,9 @@ commands! {
     ScrollPageDown => "terminal.page_down", "Terminal", "Scroll Page Down", Some("shift-pagedown"), Some("shift-pagedown");
     ScrollToTop => "terminal.scroll_top", "Terminal", "Scroll to Top", Some("cmd-home"), Some("ctrl-shift-home");
     ScrollToBottom => "terminal.scroll_bottom", "Terminal", "Scroll to Bottom", Some("cmd-end"), Some("ctrl-shift-end");
+    Find => "terminal.find", "Terminal", "Find in Terminal…", Some("cmd-f"), Some("ctrl-shift-g");
+    FindNext => "terminal.find_next", "Terminal", "Find Next (Older)", Some("cmd-g"), None;
+    FindPrev => "terminal.find_prev", "Terminal", "Find Previous (Newer)", Some("cmd-shift-g"), None;
     PrevPrompt => "terminal.prev_prompt", "Terminal", "Jump to Previous Prompt", Some("cmd-up"), Some("ctrl-shift-z");
     NextPrompt => "terminal.next_prompt", "Terminal", "Jump to Next Prompt", Some("cmd-down"), Some("ctrl-shift-x");
     ZoomIn => "view.zoom_in", "View", "Increase Font Size", Some("cmd-="), Some("ctrl-=");

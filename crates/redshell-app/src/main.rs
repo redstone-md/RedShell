@@ -2,6 +2,7 @@
 
 mod commands;
 mod confirm;
+mod find_bar;
 mod mux_view;
 mod panes;
 mod picker;

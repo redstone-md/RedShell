@@ -8,19 +8,20 @@ use std::time::{Duration, Instant};
 use futures::StreamExt as _;
 use gpui::prelude::*;
 use gpui::{
-    App, Bounds, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, Font, FontFallbacks, FontStyle,
+    App, Bounds, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Font, FontFallbacks, FontStyle,
     FontWeight, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
-    ScrollDelta, ScrollWheelEvent, SharedString, StrikethroughStyle, Task, TextRun, UnderlineStyle, Window, canvas,
-    div, fill, font, point, px, size,
+    ScrollDelta, ScrollWheelEvent, SharedString, StrikethroughStyle, Subscription, Task, TextRun, UnderlineStyle,
+    Window, canvas, div, fill, font, point, px, size,
 };
 use redshell_core::settings::CursorStyle;
 use redshell_core::{LaunchKind, LaunchProfile, SessionId};
 use redshell_terminal::{
-    CursorShape, ExternalFeed, ExternalIo, GridSize, KeyMods, Snapshot, SnapshotOptions, TermMode, Terminal,
-    TerminalEvent, TerminalOptions, encode_key, encode_mouse,
+    CursorShape, ExternalFeed, ExternalIo, GridSize, KeyMods, SearchDirection, SearchQuery, Snapshot, SnapshotOptions,
+    TermMode, Terminal, TerminalEvent, TerminalOptions, encode_key, encode_mouse,
 };
 use redshell_ui::{ThemeExt, alpha};
 
+use crate::find_bar::{FindBar, FindEvent, FindStatus};
 use crate::state::AppState;
 
 /// How a pane should be created.
@@ -97,6 +98,8 @@ struct PaintStyle {
     dim: f32,
     snapshot: SnapshotOptions,
     selection_hint: Hsla,
+    match_bg: Hsla,
+    match_outline: Hsla,
 }
 
 pub struct TerminalView {
@@ -119,6 +122,9 @@ pub struct TerminalView {
     scroll_accum: f32,
     pub active_in_tab: bool,
     palette_theme: String,
+    find: Option<(Entity<FindBar>, Subscription)>,
+    /// Debounced search for the query being typed.
+    find_task: Option<Task<()>>,
     _tasks: Vec<Task<()>>,
 }
 
@@ -223,6 +229,8 @@ impl TerminalView {
             scroll_accum: 0.0,
             active_in_tab: true,
             palette_theme: cx.theme().theme.id.clone(),
+            find: None,
+            find_task: None,
             _tasks: tasks,
         }
     }
@@ -407,12 +415,22 @@ impl TerminalView {
     /// Commands from the table that act on the pane itself; the workspace
     /// routes them to the active view's [`Self::run_command`].
     pub fn handles_command(id: &str) -> bool {
-        matches!(id, "terminal.prev_prompt" | "terminal.next_prompt")
+        matches!(
+            id,
+            "terminal.prev_prompt"
+                | "terminal.next_prompt"
+                | "terminal.find"
+                | "terminal.find_next"
+                | "terminal.find_prev"
+        )
     }
 
-    pub fn run_command(&mut self, id: &str, _window: &mut Window, cx: &mut Context<Self>) {
+    pub fn run_command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(t) = self.terminal.clone() else { return };
         match id {
+            "terminal.find" => self.open_find(window, cx),
+            "terminal.find_next" => self.find_step(SearchDirection::Older, window, cx),
+            "terminal.find_prev" => self.find_step(SearchDirection::Newer, window, cx),
             "terminal.prev_prompt" => {
                 t.jump_to_prompt(true);
             }
@@ -424,9 +442,83 @@ impl TerminalView {
         cx.notify();
     }
 
+    // ----- find ----------------------------------------------------------------
+
+    /// Shows (or refocuses) the find bar, seeded with a one-line selection.
+    fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let seed =
+            self.terminal.as_ref().and_then(|t| t.selection_text()).filter(|s| !s.contains('\n') && s.len() <= 200);
+        let bar = match &self.find {
+            Some((bar, _)) => bar.clone(),
+            None => {
+                let bar = cx.new(|cx| FindBar::new(window, cx));
+                let sub = cx.subscribe_in(&bar, window, |this, _, ev: &FindEvent, window, cx| match ev {
+                    FindEvent::Query(q) => this.schedule_search(q.clone(), cx),
+                    FindEvent::Step(dir) => this.find_step(*dir, window, cx),
+                    FindEvent::Close => this.close_find(window, cx),
+                });
+                self.find = Some((bar.clone(), sub));
+                bar
+            }
+        };
+        if let Some(seed) = seed {
+            bar.update(cx, |b, cx| b.set_text(&seed, cx));
+        }
+        bar.read(cx).focus(window, cx);
+        cx.notify();
+    }
+
+    fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.find = None;
+        self.find_task = None;
+        if let Some(t) = &self.terminal {
+            t.end_search();
+        }
+        self.focus.focus(window);
+        cx.notify();
+    }
+
+    /// Runs the search shortly after typing pauses (counting matches walks
+    /// the whole scrollback).
+    fn schedule_search(&mut self, query: SearchQuery, cx: &mut Context<Self>) {
+        self.find_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(60)).await;
+            let _ = this.update(cx, |this, cx| this.run_search(&query, cx));
+        }));
+    }
+
+    fn run_search(&mut self, query: &SearchQuery, cx: &mut Context<Self>) {
+        self.find_task = None;
+        let (Some(t), Some((bar, _))) = (&self.terminal, &self.find) else { return };
+        let status = match t.search(query) {
+            Ok(s) => FindStatus::Found(s),
+            Err(_) => FindStatus::Invalid,
+        };
+        bar.update(cx, |b, cx| b.set_status(status, cx));
+        cx.notify();
+    }
+
+    fn find_step(&mut self, dir: SearchDirection, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((bar, _)) = &self.find else {
+            return self.open_find(window, cx);
+        };
+        if self.find_task.is_some() {
+            // The typed query has not been applied yet.
+            let query = bar.read(cx).query(cx);
+            return self.run_search(&query, cx);
+        }
+        let Some(t) = &self.terminal else { return };
+        let status = t.search_step(dir);
+        bar.update(cx, |b, cx| b.set_status(FindStatus::Found(status), cx));
+        cx.notify();
+    }
+
     // ----- input -------------------------------------------------------------
 
-    fn on_key_down(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+    fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.focus.is_focused(window) {
+            return; // a child (the find bar) has focus
+        }
         let k = &ev.keystroke;
         let m = k.modifiers;
         if m.platform {
@@ -585,6 +677,8 @@ impl TerminalView {
                 },
             },
             selection_hint: alpha(cx.theme().ui().primary, 0.8),
+            match_bg: alpha(cx.theme().ui().primary, 0.3),
+            match_outline: cx.theme().ui().primary.into(),
         }
     }
 }
@@ -618,6 +712,15 @@ fn paint_grid(
             cell_rect(span.line, span.col_start, span.col_end - span.col_start),
             Hsla::from(span.color),
         ));
+    }
+
+    for m in &snap.matches {
+        let r = cell_rect(m.line, m.col_start, m.col_end - m.col_start);
+        if m.current {
+            window.paint_quad(gpui::outline(r, style.match_outline, gpui::BorderStyle::Solid));
+        } else {
+            window.paint_quad(fill(r, style.match_bg));
+        }
     }
 
     // Block cursor sits behind the glyph.
@@ -892,6 +995,7 @@ impl Render for TerminalView {
             .on_scroll_wheel(cx.listener(Self::on_scroll))
             .child(grid)
             .children(overlay)
+            .children(self.find.as_ref().map(|(bar, _)| div().absolute().top(px(8.)).right(px(12.)).child(bar.clone())))
             .when(bell, |d| d.child(div().absolute().inset_0().border_2().border_color(ui.primary.with_alpha(0.6))))
     }
 }
