@@ -167,7 +167,16 @@ struct QueueBudget {
 impl QueueBudget {
     fn try_reserve(&self, n: usize) -> bool {
         let limit = self.limit.load(Ordering::Relaxed);
-        self.queued.fetch_update(Ordering::AcqRel, Ordering::Acquire, |q| (q + n <= limit).then_some(q + n)).is_ok()
+        let mut current = self.queued.load(Ordering::Acquire);
+        loop {
+            if current + n > limit {
+                return false;
+            }
+            match self.queued.compare_exchange_weak(current, current + n, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => return true,
+                Err(actual) => current = actual,
+            }
+        }
     }
 
     fn release(&self, n: usize) {
