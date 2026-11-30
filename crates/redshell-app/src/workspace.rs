@@ -1864,9 +1864,20 @@ fn restore_prelude(history: &redshell_history::HistoryStore, record: &SessionRec
         bytes.drain(..bytes.len() - MAX_PRELUDE);
     }
     bytes.extend_from_slice(b"\x1b[?1049l\x1b[?25h\x1b[0m\r\n");
-    let stamp = chrono::Local::now().format("%Y-%m-%d %H:%M");
-    bytes.extend_from_slice(format!("\x1b[2m── restored by RedShell · {stamp} ──\x1b[0m\r\n").as_bytes());
+    let stamp = record.started().format("%b %d %H:%M");
+    bytes.extend_from_slice(restore_rule(&format!("restored session from {stamp}"), record.cols as usize).as_bytes());
     bytes
+}
+
+/// A dim full-width rule with a centred label (`──── label ────`), sized to
+/// the recorded grid width (bounded, so it never wraps in a typical pane).
+fn restore_rule(label: &str, cols: usize) -> String {
+    let width = cols.clamp(40, 120);
+    let label = format!(" {label} ");
+    let side = width.saturating_sub(label.chars().count()) / 2;
+    let left = "─".repeat(side.max(2));
+    let right = "─".repeat(width.saturating_sub(side + label.chars().count()).max(2));
+    format!("\r\n\x1b[2m{left}\x1b[22;3m{label}\x1b[23;2m{right}\x1b[0m\r\n\r\n")
 }
 
 impl CommandTarget for Workspace {
@@ -2295,7 +2306,7 @@ impl Render for Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::move_item;
+    use super::{move_item, restore_rule};
 
     #[test]
     fn install_command_is_extracted_from_descriptions() {
@@ -2306,6 +2317,26 @@ mod tests {
         );
         assert_eq!(install_command("Not installed — see block.github.io/goose"), None);
         assert_eq!(install_command("Anthropic's agentic coding tool"), None);
+    }
+
+    #[test]
+    fn restore_rule_fills_the_width() {
+        let rule = restore_rule("restored", 60);
+        // Drop SGR sequences (ESC [ … m) to measure what is visible.
+        let mut visible = String::new();
+        let mut in_escape = false;
+        for c in rule.chars() {
+            match c {
+                '\x1b' => in_escape = true,
+                'm' if in_escape => in_escape = false,
+                _ if !in_escape => visible.push(c),
+                _ => {}
+            }
+        }
+        assert_eq!(visible.trim().chars().count(), 60);
+        assert!(rule.contains(" restored "));
+        // Narrow or unknown grids still get a readable rule.
+        assert!(restore_rule("restored", 0).matches('─').count() >= 30);
     }
 
     #[test]
