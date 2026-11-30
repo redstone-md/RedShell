@@ -7,6 +7,7 @@ use gpui::prelude::*;
 use gpui::{Animation, AnimationExt, App, FontWeight, SharedString, Window, div, ease_out_quint, px};
 
 use crate::components::button::{Button, ButtonSize, ButtonVariant};
+use crate::components::icon::{Icon, IconName, IconSize};
 use crate::theme::ThemeExt;
 
 type ActionFn = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -111,10 +112,10 @@ impl Toasts {
         let ui = *t.ui();
         div().absolute().bottom(px(40.)).right(px(16.)).flex().flex_col().gap(px(8.)).w(px(340.)).children(
             self.items.iter().map(|toast| {
-                let accent = match toast.kind {
-                    ToastKind::Info => ui.primary,
-                    ToastKind::Success => ui.chart_2,
-                    ToastKind::Error => ui.destructive,
+                let (accent, icon) = match toast.kind {
+                    ToastKind::Info => (ui.foreground, IconName::Info),
+                    ToastKind::Success => (ui.chart_2, IconName::Check),
+                    ToastKind::Error => (ui.destructive, IconName::CircleAlert),
                 };
                 div()
                     .id(("toast", toast.id as usize))
@@ -128,7 +129,7 @@ impl Toasts {
                     .shadow_lg()
                     .text_color(ui.popover_foreground)
                     .text_size(t.text_sm())
-                    .child(div().flex_none().w(px(3.)).min_h(px(18.)).rounded_full().bg(accent))
+                    .child(div().flex_none().pt(px(1.)).child(Icon::new(icon).size(IconSize::Medium).color(accent)))
                     .child(
                         div()
                             .flex()
