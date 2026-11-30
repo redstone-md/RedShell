@@ -129,6 +129,8 @@ pub struct Picker {
     input: Entity<TextInput>,
     items: Vec<PickerItem>,
     filtered: Vec<usize>,
+    /// Byte ranges of each filtered item's title that matched the query.
+    marks: Vec<Vec<std::ops::Range<usize>>>,
     selected: usize,
     /// Footer key hints: (keystroke, label).
     hints: Vec<(&'static str, &'static str)>,
@@ -165,6 +167,7 @@ impl Picker {
             input,
             items,
             filtered,
+            marks: Vec::new(),
             selected: 0,
             hints: vec![("up down", "navigate"), ("enter", "select"), ("escape", "close")],
             scroll: ScrollHandle::new(),
@@ -223,6 +226,11 @@ impl Picker {
             format!("{} {} {}", item.title, item.subtitle, item.keywords)
         });
         self.filtered = scored.into_iter().map(|(i, _)| *i).collect();
+        self.marks = self
+            .filtered
+            .iter()
+            .map(|&i| fuzzy::match_ranges(query, &self.items[i].title).map(|(_, r)| r).unwrap_or_default())
+            .collect();
         self.selected = 0;
         self.scroll.scroll_to_item(0);
     }
@@ -282,6 +290,7 @@ impl Render for Picker {
             let action_id = item.id.clone();
             let this = this.clone();
             let mut row = ListItem::new(("pick", pos), item.title.clone())
+                .title_highlights(self.marks.get(pos).cloned().unwrap_or_default())
                 .when_some(item.icon, |row, icon| row.icon(icon))
                 .subtitle(item.subtitle.clone())
                 .selected(pos == self.selected)
@@ -316,6 +325,9 @@ impl Render for Picker {
                 .child("No matches")
         });
 
+        let list_height =
+            ListItem::fit_rows(self.filtered.iter().map(|&i| !self.items[i].subtitle.is_empty()), false, px(432.))
+                + px(6.);
         Modal::new("picker")
             .top()
             .width(px(640.))
@@ -343,7 +355,7 @@ impl Render for Picker {
                     .id("picker-list")
                     .track_scroll(&self.scroll)
                     .overflow_y_scroll()
-                    .max_h(px(420.))
+                    .max_h(list_height)
                     .px(px(6.))
                     .pb(px(6.))
                     .children(rows)

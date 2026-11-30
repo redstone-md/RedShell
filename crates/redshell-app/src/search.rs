@@ -277,7 +277,7 @@ impl Render for SessionSearch {
                     .id("search-results")
                     .track_scroll(&self.scroll)
                     .overflow_y_scroll()
-                    .max_h(px(460.))
+                    .max_h(ListItem::fit_rows(self.rows.iter().map(|_| true), false, px(480.)) + px(6.))
                     .px(px(6.))
                     .pb(px(6.))
                     .children(rows)
