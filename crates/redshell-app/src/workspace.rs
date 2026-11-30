@@ -1432,7 +1432,19 @@ impl Workspace {
                             .bg(ui.primary),
                     )
                 })
-                .when(panes > 1, |d| d.child(Badge::new(format!("{panes}")).variant(BadgeVariant::Outline)))
+                .when(panes > 1, |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(px(3.))
+                            .text_size(t.text_xs())
+                            .text_color(ui.muted_foreground)
+                            .child(Icon::new(IconName::LayoutGrid).size(IconSize::XSmall))
+                            .child(SharedString::from(format!("{panes}"))),
+                    )
+                })
                 .when(activity && !active, |d| d.child(div().size(px(6.)).rounded_full().bg(ui.primary)))
                 .when(exited, |d| d.child(div().size(px(6.)).rounded_full().bg(ui.muted_foreground)))
                 .child(
