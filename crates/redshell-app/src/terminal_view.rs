@@ -21,7 +21,7 @@ use redshell_terminal::{
     CursorShape, ExternalFeed, ExternalIo, GridSize, KeyMods, Link, SearchDirection, SearchQuery, Snapshot,
     SnapshotOptions, TermMode, Terminal, TerminalEvent, TerminalOptions, encode_key, encode_mouse,
 };
-use redshell_ui::{ThemeExt, alpha};
+use redshell_ui::{Button, ButtonSize, ButtonVariant, Icon, IconName, IconSize, ThemeExt, alpha};
 
 use crate::find_bar::{FindBar, FindEvent, FindStatus};
 use crate::state::AppState;
@@ -1251,9 +1251,10 @@ impl Render for TerminalView {
                             .flex()
                             .items_center()
                             .gap(px(10.))
-                            .px(px(14.))
-                            .py(px(8.))
-                            .rounded(t.radius_lg())
+                            .pl(px(14.))
+                            .pr(px(6.))
+                            .py(px(6.))
+                            .rounded(t.radius_xl())
                             .border_1()
                             .border_color(ui.border)
                             .bg(ui.popover)
@@ -1265,11 +1266,27 @@ impl Render for TerminalView {
                             } else {
                                 ui.destructive
                             }))
-                            .child(SharedString::from(label))
+                            .child(div().font_weight(gpui::FontWeight::MEDIUM).child(SharedString::from(label)))
+                            .child(div().text_color(ui.muted_foreground).child("Kept in history"))
+                            .child(div().w(px(4.)))
                             .child(
-                                div()
-                                    .text_color(ui.muted_foreground)
-                                    .child("· session kept in history · use Restart Session or Close Tab"),
+                                Button::new("exited-restart")
+                                    .label("Restart")
+                                    .icon(IconName::Refresh)
+                                    .size(ButtonSize::Sm)
+                                    .variant(ButtonVariant::Secondary)
+                                    .on_click(|_, window, cx| {
+                                        window.dispatch_action(Box::new(crate::commands::RestartSession), cx)
+                                    }),
+                            )
+                            .child(
+                                Button::new("exited-close")
+                                    .label("Close tab")
+                                    .size(ButtonSize::Sm)
+                                    .variant(ButtonVariant::Ghost)
+                                    .on_click(|_, window, cx| {
+                                        window.dispatch_action(Box::new(crate::commands::CloseTab), cx)
+                                    }),
                             ),
                     )
                     .into_any_element(),
@@ -1280,13 +1297,17 @@ impl Render for TerminalView {
                     .absolute()
                     .top(px(8.))
                     .right(px(12.))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
                     .px(px(8.))
-                    .py(px(2.))
+                    .py(px(3.))
                     .rounded_full()
                     .bg(alpha(ui.primary, 0.15))
                     .text_color(ui.primary)
                     .text_size(t.text_xs())
-                    .child("● recorded session · read-only")
+                    .child(Icon::new(IconName::History).size(IconSize::XSmall).color(ui.primary))
+                    .child("Recorded session · read-only")
                     .into_any_element(),
             )
         } else {
