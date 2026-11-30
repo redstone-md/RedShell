@@ -1,0 +1,11 @@
+name: Linux build dependencies
+description: System libraries needed to build GPUI on Linux.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends \
+          libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev \
+          libx11-xcb-dev libxcb-xkb-dev libfontconfig-dev libfreetype-dev libzstd-dev tmux
