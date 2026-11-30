@@ -4,7 +4,8 @@ use gpui::prelude::*;
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, App, ClickEvent, ElementId, FontWeight, HighlightStyle, SharedString, StyledText, Window, div, px,
+    AnyElement, App, ClickEvent, ElementId, FontWeight, HighlightStyle, Pixels, SharedString, StyledText, Window, div,
+    px,
 };
 
 use crate::components::icon::{Icon, IconName};
@@ -84,6 +85,29 @@ impl ListItem {
         self.on_click = Some(Box::new(f));
         self
     }
+
+    /// Fixed row height, so scrolling lists can be sized to whole rows.
+    pub fn height(has_subtitle: bool, dense: bool) -> Pixels {
+        px(match (has_subtitle, dense) {
+            (true, false) => 48.,
+            (false, false) => 36.,
+            (true, true) => 42.,
+            (false, true) => 32.,
+        })
+    }
+
+    /// Height of a list showing at most `max` worth of whole rows.
+    pub fn fit_rows(rows: impl IntoIterator<Item = bool>, dense: bool, max: Pixels) -> Pixels {
+        let mut total = px(0.);
+        for has_subtitle in rows {
+            let h = Self::height(has_subtitle, dense);
+            if total + h > max {
+                break;
+            }
+            total += h;
+        }
+        total
+    }
 }
 
 impl RenderOnce for ListItem {
@@ -102,7 +126,7 @@ impl RenderOnce for ListItem {
             .w_full()
             .min_w_0()
             .px(space::S2_5)
-            .py(px(if self.dense { 4. } else { 7. }))
+            .h(Self::height(self.subtitle.is_some(), self.dense))
             .rounded(t.radius_md())
             .cursor_pointer()
             .text_size(t.text_sm())
