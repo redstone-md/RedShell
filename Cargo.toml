@@ -1,0 +1,55 @@
+[workspace]
+resolver = "2"
+members = [
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/redstone-md/RedShell"
+rust-version = "1.88"
+
+[workspace.dependencies]
+redshell-core = { path = "crates/redshell-core" }
+redshell-theme = { path = "crates/redshell-theme" }
+redshell-terminal = { path = "crates/redshell-terminal" }
+redshell-history = { path = "crates/redshell-history" }
+redshell-remote = { path = "crates/redshell-remote" }
+redshell-agents = { path = "crates/redshell-agents" }
+redshell-plugin = { path = "crates/redshell-plugin" }
+redshell-ui = { path = "crates/redshell-ui" }
+
+gpui = "0.2.2"
+alacritty_terminal = "0.26.0"
+portable-pty = "0.9"
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.9"
+anyhow = "1"
+thiserror = "2"
+parking_lot = "0.12"
+log = "0.4"
+env_logger = "0.11"
+dirs = "6"
+which = "8"
+crossbeam-channel = "0.5"
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
+tempfile = "3"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+# gpui -> gpui_http_client -> zed-async-tar -> xattr 0.2.3 references libc::ENOATTR,
+# which newer libc releases removed on Linux. The vendored copy maps it to ENODATA.
+[patch.crates-io]
+xattr = { path = "vendor/xattr" }
