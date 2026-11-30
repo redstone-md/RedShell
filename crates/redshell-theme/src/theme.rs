@@ -351,6 +351,11 @@ pub struct Theme {
     pub source: String,
 }
 
+/// Rejects radii the renderer cannot use (`NaN`, `inf` and negative values parse fine).
+pub(crate) fn sane_radius(r: f32) -> Option<f32> {
+    r.is_finite().then(|| r.clamp(0.0, 64.0))
+}
+
 fn default_radius() -> f32 {
     10.0
 }
@@ -396,7 +401,7 @@ impl Theme {
             radius: raw
                 .get("radius")
                 .and_then(|v| v.as_float().or_else(|| v.as_integer().map(|i| i as f64)))
-                .map(|r| r as f32)
+                .and_then(|r| sane_radius(r as f32))
                 .unwrap_or_else(default_radius),
             font_sans: s("font_sans"),
             font_mono: s("font_mono"),

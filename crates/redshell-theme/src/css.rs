@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use crate::color::Rgba;
-use crate::theme::{Appearance, TerminalPalette, Theme, UiPalette};
+use crate::theme::{Appearance, TerminalPalette, Theme, UiPalette, sane_radius};
 
 /// A `selector { --var: value; … }` block.
 #[derive(Debug, Default)]
@@ -195,7 +195,7 @@ fn theme_from_vars(id: String, name: String, vars: &BTreeMap<String, String>, fa
         id,
         name,
         appearance,
-        radius: vars.get("radius").and_then(|v| length_px(v)).unwrap_or(10.0),
+        radius: vars.get("radius").and_then(|v| length_px(v)).and_then(sane_radius).unwrap_or(10.0),
         font_sans: vars.get("font-sans").and_then(|v| first_font(v)),
         font_mono: vars.get("font-mono").and_then(|v| first_font(v)),
         ui,
@@ -335,6 +335,18 @@ mod tests {
         assert_eq!(themes.len(), 2);
         assert_eq!(themes[0].ui.background.to_hex(), "#ffffff");
         assert_eq!(themes[1].ui.background.to_hex(), "#000000");
+    }
+
+    #[test]
+    fn nonsense_radius_falls_back() {
+        let radius = |r: &str| import_css(&format!(":root{{--background:#fff;--radius:{r}}}"), "r", "R")[0].radius;
+        assert_eq!(radius("NaNpx"), 10.0);
+        assert_eq!(radius("infpx"), 10.0);
+        assert_eq!(radius("-4px"), 0.0);
+        assert_eq!(radius("100rem"), 64.0);
+        let toml = |r: &str| Theme::from_toml(&format!("id = \"t\"\nradius = {r}\n")).unwrap().radius;
+        assert_eq!(toml("nan"), 10.0);
+        assert_eq!(toml("-3"), 0.0);
     }
 
     #[test]
