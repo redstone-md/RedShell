@@ -170,7 +170,9 @@ a command id, which the palette shows. An empty value removes a default binding.
   `catppuccin-mocha`, `tokyo-night`, `nord`, `gruvbox-dark`, `rose-pine`, `solarized-light`.
 * **tweakcn / shadcn CSS:** put `mytheme.css` in `config/themes/`. Its `:root` and `.dark`
   blocks become `mytheme-light` and `mytheme-dark`. oklch, hsl, bare `H S% L%`, hex and rgb
-  colours are all accepted. RedShell also reads these optional variables: `--terminal-background`,
+  colours are all accepted, blocks may be nested in `@layer`, `var(--x)` references (with
+  fallbacks) are resolved, a `prefers-color-scheme: dark` media block counts as `.dark`, and
+  values RedShell cannot evaluate (such as `color-mix()`) keep the default. RedShell also reads these optional variables: `--terminal-background`,
   `--terminal-foreground`, `--terminal-cursor`, `--terminal-selection` and
   `--terminal-ansi-0` … `--terminal-ansi-15`.
 * **TOML:** set `id`, `name`, `appearance` and `radius`, plus `[ui]` (shadcn token names) and
