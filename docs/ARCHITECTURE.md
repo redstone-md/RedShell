@@ -1,0 +1,66 @@
+# Architecture
+
+RedShell is a Cargo workspace. Each crate has one job, and only `redshell-ui` and
+`redshell-app` depend on GPUI, so the rest of the workspace builds and tests quickly without a
+GPU.
+
+```
+redshell-app ──► redshell-ui ──► redshell-theme (feature "gpui")
+     │
+     ├──► redshell-terminal ──► alacritty_terminal, portable-pty
+     ├──► redshell-history  ──► rusqlite (bundled, FTS5)
+     ├──► redshell-remote   (ssh, tmux, screen, WSL)
+     ├──► redshell-agents
+     ├──► redshell-plugin   ──► redshell-theme
+     └──► redshell-core     (shared by every crate)
+```
+
+## Key abstractions
+
+* **`Launchable` / `LaunchProfile`** (core): anything that can open in a tab. Local shells, SSH
+  hosts, AI agents, multiplexer sessions and plugin profiles all implement it and resolve to a
+  `CommandSpec`. The UI has a single code path for opening, recording and restoring tabs.
+* **`LaunchProvider`**: SSH, agents and plugins each provide profiles, and the app concatenates
+  them.
+* **`SessionObserver`** (core): the terminal I/O thread reports output, input, resizes, titles,
+  the working directory, commands and exit to it. The history `Recorder` is one observer.
+  `ObserverSet` fans out to several.
+* **`Terminal`** (terminal): owns the PTY and the VT state. An I/O thread parses output and
+  scans OSC 7/133. Wakeups are coalesced with an atomic flag, so a burst of output triggers one
+  repaint. `Snapshot` turns the grid into colour-resolved segments, which keeps all ANSI logic
+  unit-testable without a GPU.
+* **`Multiplexer` × `MuxTarget`** (remote): *what* to run (tmux or screen argv) is kept separate
+  from *where* to run it (locally, over SSH or through WSL). `MuxClient` combines them.
+* **`Plugin` + `PluginHost`** (plugin): built-in and external plugins share one API, and
+  actions flow back through a channel.
+* **Command table** (`commands.rs`): a single macro declares the GPUI actions, default keys,
+  palette entries and the config ids. Every entry point (keys, palette, plugins) ends up in
+  `Workspace::run_command`.
+* **`ActiveTheme`** (ui): a GPUI global. Components read shadcn tokens from it and never use
+  hard-coded colours.
+
+## History storage
+
+```
+sessions(id, profile_json, title, cwd, started_at, ended_at, exit_code, bytes, cols, rows, open_tab, tab_order, pinned)
+chunks(session_id, seq, ts_ms, kind[out|in|resize], data BLOB)   -- byte-exact recording
+commands(session_id, ts_ms, command, cwd)
+search_index FTS5(session_id, kind, ts_ms, body)                  -- stripped output, commands, titles
+```
+
+A dedicated writer thread batches inserts into one transaction about every 250 ms. On startup,
+sessions marked `open_tab` are reopened, and their recorded output (the last 4 MiB) is replayed
+before the new process starts, followed by a dim *restored* separator. Multiplexer tabs skip
+the replay because tmux and screen redraw themselves on attach.
+
+## Rendering
+
+`TerminalView` paints with a single GPUI `canvas`:
+
+1. Measure the cell size from the font and resize the PTY to fit the pane.
+2. Take a `Snapshot`.
+3. Paint background spans, the block cursor, text segments and the bar, underline or hollow
+   cursor, then the scroll indicator and the dimming of inactive panes.
+
+Each non-ASCII glyph is shaped on its own and placed at its cell column, so font fallback
+cannot shift the grid.

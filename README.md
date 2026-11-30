@@ -1,0 +1,112 @@
+# RedShell
+
+A fast, modular terminal workspace written in Rust on [GPUI](https://www.gpui.rs/), the
+GPU-accelerated UI framework behind Zed.
+
+RedShell is a terminal emulator plus a session manager. It records every session so you can
+search and restore it later, opens SSH hosts and AI coding agents as tabs, manages tmux and
+screen sessions natively, and makes it hard to close something by accident.
+
+> **RU, коротко.** RedShell — лёгкий кроссплатформенный терминал на Rust + GPUI. Он побайтово
+> записывает каждую сессию в SQLite с полнотекстовым поиском и восстанавливает вкладки со
+> скроллбэком после перезапуска. Внутри — SSH-клиент (через системный OpenSSH и
+> `~/.ssh/config`), запуск AI-агентов (Claude Code, Codex, Gemini CLI, Aider и др.) и
+> нативное управление tmux/screen: локально, по SSH и через WSL на Windows. Есть плагины
+> (Rust, `plugin.toml` или хук-процесс на любом языке), темы shadcn/tweakcn (CSS вставляется
+> как есть) и защита от случайного закрытия: Enter и Esc в диалоге *отменяют*, подтверждение —
+> только кликом или Ctrl+Enter.
+
+---
+
+## Highlights
+
+| | |
+|---|---|
+| **Fast, light** | GPU rendering through GPUI and alacritty's VT parser. PTY output coalesces into one repaint per frame. The release build uses LTO and is stripped. |
+| **History** | Every byte of output is stored with a timestamp in SQLite. Output, commands and titles are indexed with FTS5. You can view any past session read-only, restore it as a live tab with its scrollback, or export it as an [asciicast](https://docs.asciinema.org/manual/asciicast/v2/) file. |
+| **Restore** | Open tabs survive restarts, crashes and `kill -9`: they come back in the same directory with their scrollback replayed. With `multiplexer.auto_attach_local`, tabs run inside tmux and re-attach live. |
+| **Hard to close** | Closing a tab, closing a window and quitting each ask first (configurable). **Enter and Esc cancel.** You confirm only by clicking or pressing Ctrl/⌘+Enter, and you can also require typing a word. Closing the last tab opens a fresh one, and a finished process keeps its tab open. |
+| **SSH** | Hosts come from `~/.ssh/config` and `[[ssh.hosts]]`. RedShell drives the system OpenSSH, so agent forwarding, FIDO keys, ProxyJump and ControlMaster all work. A host can auto-attach to a remote tmux or screen session. |
+| **tmux / screen** | A native manager lists, attaches, creates and kills sessions and shows tmux windows. It works locally, on any SSH host, and on Windows through a native tmux build or WSL. |
+| **AI agents** | Claude Code, Codex CLI, Gemini CLI, Copilot CLI, opencode, Aider, Cursor Agent, Qwen Code, Goose and Crush are detected on `PATH` and start in the current tab's folder. Add your own with `[[agents.custom]]`. |
+| **Plugins** | Rust `Plugin` trait, declarative `plugin.toml` (commands, profiles, themes, snippets), and hook processes in any language that speak JSON lines. |
+| **Themes** | The UI uses shadcn/ui tokens, so any [tweakcn](https://tweakcn.com) CSS export works as-is: drop the file into `themes/` or use *Import tweakcn Theme from Clipboard*. The theme picker previews live. Built in: RedShell (light and dark), Neutral, Nebula, Catppuccin Mocha, Tokyo Night, Nord, Gruvbox, Rosé Pine, Solarized Light. |
+| **Customisable** | Fonts, line height, padding, cursor, opacity, transparent or blurred window, background image, tab bar position, sidebar, status bar and every keybinding. `config.toml` hot-reloads. |
+| **Cross-platform** | Linux (X11 and Wayland), macOS, Windows (ConPTY). |
+
+## Build
+
+```sh
+# Linux: GPUI needs these system libraries
+sudo apt install libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev \
+                 libx11-xcb-dev libxcb-xkb-dev libfontconfig-dev libfreetype-dev libzstd-dev
+
+cargo run --release            # binary: target/release/redshell
+cargo test --workspace         # unit and integration tests (PTY, SQLite, tmux, plugins)
+```
+
+macOS needs Xcode command-line tools. Windows needs the MSVC toolchain.
+
+`REDSHELL_HOME=/some/dir` keeps config and data in one folder, which is useful for portable
+installs and testing.
+
+## Default keys
+
+Linux and Windows use Ctrl+Shift so that plain Ctrl stays with the shell. On macOS, read
+`ctrl-shift` as `⌘`.
+
+| Action | Key |
+|---|---|
+| Command palette | `Ctrl+Shift+P` |
+| Open profile (shell, agent, SSH, plugin) | `Ctrl+Shift+O` |
+| Launch AI agent / connect SSH | `Ctrl+Shift+I` / `Ctrl+Shift+S` |
+| Search all sessions | `Ctrl+Shift+F` |
+| Session history | `Ctrl+Shift+H` |
+| tmux / screen manager | `Ctrl+Shift+M` |
+| New / close tab | `Ctrl+Shift+T` / `Ctrl+Shift+W` |
+| Split right / down | `Ctrl+Shift+D` / `Ctrl+Shift+Alt+D` |
+| Next / previous pane | `Ctrl+Shift+]` / `Ctrl+Shift+[` |
+| Go to tab N | `Alt+1…9` |
+| Copy / paste | `Ctrl+Shift+C` / `Ctrl+Shift+V` |
+| Zoom | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` |
+| Settings | `Ctrl+,` |
+| Theme picker | `Ctrl+K Ctrl+T` |
+| Quit | `Ctrl+Shift+Q` |
+
+You can rebind any key in `[keybindings]`. The palette lists every command id.
+
+## Shell integration (optional)
+
+Source the script for your shell from [`shell-integration/`](shell-integration). It reports the
+working directory (OSC 7) and exact command boundaries (OSC 133). Without it, RedShell falls
+back to reading the prompt line when you press Enter.
+
+```sh
+# ~/.bashrc
+[ -n "$REDSHELL_SESSION" ] && source ~/RedShell/shell-integration/redshell.bash
+```
+
+## Documentation
+
+* [Configuration reference](docs/CONFIG.md)
+* [Writing plugins](docs/PLUGINS.md), with a full example in [`examples/plugins/hello`](examples/plugins/hello)
+* [Architecture](docs/ARCHITECTURE.md)
+
+## Workspace layout
+
+```
+crates/
+  redshell-core      settings, Launchable/LaunchProfile, commands, events, fuzzy matcher
+  redshell-theme     shadcn token model, tweakcn CSS importer (oklch/hsl/hex), registry
+  redshell-terminal  PTY + VT engine, input/mouse encoding, render snapshots, OSC 7/133
+  redshell-history   SQLite + FTS5 recorder, search, restore, asciicast export
+  redshell-remote    SSH profiles, ~/.ssh/config, tmux/screen over local/SSH/WSL
+  redshell-agents    AI agent detection and launch profiles
+  redshell-plugin    Plugin trait, plugin.toml manifests, JSON-lines hook processes
+  redshell-ui        shadcn-style GPUI components (Button, Input, Modal, Toast, …)
+  redshell-app       the application (workspace, terminal view, palette, settings)
+```
+
+## License
+
+MIT

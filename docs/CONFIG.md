@@ -1,0 +1,163 @@
+# Configuration
+
+RedShell reads `config.toml` from:
+
+| OS | Path |
+|---|---|
+| Linux | `~/.config/redshell/config.toml` |
+| macOS | `~/Library/Application Support/redshell/config.toml` |
+| Windows | `%APPDATA%\redshell\config.toml` |
+
+If `REDSHELL_HOME` is set, RedShell uses `$REDSHELL_HOME/config/` and `$REDSHELL_HOME/data/`
+instead.
+
+Every key is optional, and RedShell writes a commented template on first start. When you save
+the file, changes apply immediately. If the file is broken, RedShell starts with the defaults
+and shows the error in Settings.
+
+## `[appearance]`
+
+| Key | Default | Notes |
+|---|---|---|
+| `theme` | `"redshell-dark"` | Any theme id. See *Themes* below. |
+| `theme_light` / `theme_dark` | unset | When set, the theme follows the OS light/dark mode. |
+| `font_family` | platform mono | Terminal font. |
+| `font_fallbacks` | JetBrains Mono, Cascadia Code, … | Fonts tried for missing glyphs. |
+| `font_size` | `14.0` | `Ctrl+=` / `Ctrl+-` change it live. |
+| `line_height` | `1.35` | Multiplier of the font size. |
+| `font_weight` | `400` | |
+| `bold_is_bright` | `false` | Bold text uses the bright ANSI colours. |
+| `ui_font_family`, `ui_font_size` | platform UI font, `13` | Fonts for the app chrome. |
+| `radius` | theme's `--radius` | Corner radius override, in px. |
+| `padding` | `12` | Padding inside each pane, in px. |
+| `cursor_style` | `"block"` | `block`, `bar`, `underline` or `hollow`. |
+| `cursor_blink` | `true` | |
+| `background_opacity` | `1.0` | Terminal background alpha. |
+| `window_background` | `"opaque"` | `opaque`, `transparent` or `blurred`. |
+| `background_image` | unset | Path to an image painted behind the grid. `~/` is expanded. |
+| `background_image_opacity` | `0.12` | |
+| `background_image_fit` | `"cover"` | `cover`, `contain`, `fill` or `none`. |
+| `tab_bar` | `"top"` | `top`, `bottom` or `hidden`. |
+| `show_sidebar`, `sidebar_width` | `true`, `264` | |
+| `show_status_bar` | `true` | |
+| `inactive_pane_dim` | `0.35` | How much unfocused split panes are dimmed. |
+
+## `[terminal]`
+
+| Key | Default | Notes |
+|---|---|---|
+| `shell` | `$SHELL` / `pwsh` | Program for new tabs. |
+| `shell_args` | `["-l"]` for `*sh` shells | |
+| `working_directory` | home | |
+| `env` | `{}` | Extra environment variables. |
+| `scrollback_lines` | `20000` | In-memory scrollback per pane. History on disk is separate. |
+| `copy_on_select` | `false` | |
+| `visual_bell` | `true` | |
+| `term` | `"xterm-256color"` | |
+
+## `[safety]`
+
+Each policy is `always`, `running` (only when a program other than the shell is in the
+foreground) or `never`.
+
+| Key | Default |
+|---|---|
+| `confirm_close_tab` | `"always"` |
+| `confirm_close_window` | `"always"` |
+| `confirm_quit` | `"always"` |
+| `typed_confirmation` | unset. Set to a word, such as `"close"`, to make people type it before quitting or closing a window. |
+| `confirm_multiline_paste` | `true`. Applies only when the shell has no bracketed paste. |
+
+In every confirmation dialog, **Enter and Esc cancel**. You confirm by clicking the button or
+pressing Ctrl+Enter (⌘+Enter on macOS).
+
+## `[history]`
+
+| Key | Default | Notes |
+|---|---|---|
+| `enabled` | `true` | Records every session to `data/history.sqlite3`. |
+| `retain_days` | `0` | `0` keeps sessions forever. Pinned and open sessions are never pruned. |
+| `max_session_mib` | `64` | Raw bytes kept per session. When a session goes over, its oldest output is trimmed. |
+| `restore_tabs` | `true` | Reopens the tabs from the last run. |
+| `restore_scrollback` | `true` | Replays the recorded output into restored tabs. |
+
+## `[multiplexer]`
+
+| Key | Default | Notes |
+|---|---|---|
+| `preferred` | `"tmux"` | `tmux` or `screen`. |
+| `windows_backend` | `"auto"` | `auto` uses a native `tmux.exe` (MSYS2/Cygwin) and falls back to WSL. `native` or `wsl` force one. |
+| `wsl_distribution` | default distro | |
+| `auto_attach_local` | `false` | Runs every new local tab inside a multiplexer session, so tabs stay alive through restarts. |
+
+## `[ssh]`
+
+```toml
+[ssh]
+program = "ssh"            # any OpenSSH-compatible client
+import_ssh_config = true   # list Host entries from ~/.ssh/config
+keep_alive_secs = 30
+
+[[ssh.hosts]]
+name = "prod"
+host = "prod.example.com"
+user = "deploy"
+port = 22
+identity_file = "~/.ssh/id_ed25519"
+jump_host = "bastion"
+extra_args = ["-A"]
+multiplexer = "tmux"       # used by the tmux/screen manager for this host
+attach_session = "main"    # connect straight into `tmux new -A -s main`
+tags = ["work"]
+```
+
+## `[agents]`
+
+```toml
+[agents]
+hide_missing = false
+args = { claude = ["--model", "opus"], codex = ["--full-auto"] }
+
+[[agents.custom]]
+id = "my-agent"
+name = "My Agent"
+command = "my-agent"
+args = ["--tui"]
+env = { MY_AGENT_MODE = "fast" }
+```
+
+## `[plugins]`
+
+```toml
+[plugins]
+disabled = ["hello"]
+search_paths = ["~/src/my-redshell-plugins"]
+```
+
+## `[keybindings]`
+
+Keys use GPUI's syntax: `ctrl-shift-t`, `cmd-k cmd-t` for chords, `alt-1`, `f11`. The value is
+a command id, which the palette shows. An empty value removes a default binding.
+
+```toml
+[keybindings]
+"ctrl-t" = "tab.new"
+"ctrl-shift-t" = ""          # unbind
+"ctrl-alt-a" = "agent.launch"
+"ctrl-alt-c" = "hello.greet" # plugin commands work too
+```
+
+## Themes
+
+* **Built in:** `redshell-dark`, `redshell-light`, `neutral-dark`, `neutral-light`, `nebula`,
+  `catppuccin-mocha`, `tokyo-night`, `nord`, `gruvbox-dark`, `rose-pine`, `solarized-light`.
+* **tweakcn / shadcn CSS:** put `mytheme.css` in `config/themes/`. Its `:root` and `.dark`
+  blocks become `mytheme-light` and `mytheme-dark`. oklch, hsl, bare `H S% L%`, hex and rgb
+  colours are all accepted. RedShell also reads these optional variables: `--terminal-background`,
+  `--terminal-foreground`, `--terminal-cursor`, `--terminal-selection` and
+  `--terminal-ansi-0` … `--terminal-ansi-15`.
+* **TOML:** set `id`, `name`, `appearance` and `radius`, plus `[ui]` (shadcn token names) and
+  `[terminal]` (`foreground`, `background`, `cursor`, `cursor-text`, `selection`,
+  `ansi-0`…`ansi-15`). Any missing token falls back to the shadcn neutral palette.
+* **From the clipboard:** copy the CSS on tweakcn.com and run *Import tweakcn Theme from
+  Clipboard*.
