@@ -87,6 +87,11 @@ impl GridSize {
     }
 }
 
+/// Characters that end a word for double-click selection. Unlike
+/// alacritty's default, `:` is not one, so URLs, `host:port` and
+/// `file.rs:12` select whole; `;` is.
+const WORD_SEPARATORS: &str = ",│`|\"' ()[]{}<>\t;";
+
 type SharedWriter = Arc<Mutex<Option<Box<dyn Write + Send>>>>;
 
 /// The other end of a terminal that is not backed by a local PTY, such as a
@@ -298,7 +303,11 @@ impl Terminal {
             bytes_out: AtomicU64::new(0),
             answers_queries: AtomicBool::new(true),
         });
-        let config = TermConfig { scrolling_history: opts.scrollback, ..TermConfig::default() };
+        let config = TermConfig {
+            scrolling_history: opts.scrollback,
+            semantic_escape_chars: WORD_SEPARATORS.to_owned(),
+            ..TermConfig::default()
+        };
         let term = Term::new(config, &opts.size, Listener(shared.clone()));
         (Arc::new(FairMutex::new(term)), shared, rx)
     }
@@ -645,8 +654,10 @@ impl Terminal {
         self.shared.wake();
     }
 
+    /// Selected text with trailing blanks removed from every line (apps
+    /// that paint backgrounds fill rows with spaces).
     pub fn selection_text(&self) -> Option<String> {
-        self.term.lock().selection_to_string().filter(|s| !s.is_empty())
+        self.term.lock().selection_to_string().map(|s| trim_line_ends(&s)).filter(|s| !s.is_empty())
     }
 
     /// The OSC 8 hyperlink or detected URL at a viewport cell.
@@ -802,6 +813,14 @@ fn io_loop(mut reader: Box<dyn Read + Send>, term: &FairMutex<Term<Listener>>, s
     }
 }
 
+fn trim_line_ends(text: &str) -> String {
+    let mut out: String = text.split('\n').map(str::trim_end).collect::<Vec<_>>().join("\n");
+    if text.ends_with('\n') && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out
+}
+
 /// Removes a typical shell prompt from the start of a line.
 pub fn strip_prompt(line: &str) -> Option<String> {
     const MARKERS: [&str; 7] = ["$ ", "# ", "% ", "> ", "❯ ", "➜ ", "λ "];
@@ -842,6 +861,18 @@ mod tests {
         assert!(text.ends_with("\n日本語"));
         assert!(text.starts_with("line0"));
         assert!(text.contains("line9"));
+    }
+
+    #[test]
+    fn copy_trims_line_ends_and_words_span_urls() {
+        let t = Terminal::detached(opts());
+        t.feed(b"\x1b[44mab   \x1b[0m\r\ncd  \r\nx (a.rs:12) y");
+        t.start_selection(0, 0, false, 1);
+        t.update_selection(1, 19, true);
+        assert_eq!(t.selection_text().as_deref(), Some("ab\ncd"));
+        t.start_selection(2, 5, false, 2);
+        assert_eq!(t.selection_text().as_deref(), Some("a.rs:12"));
+        assert_eq!(trim_line_ends("a \nb\t\n"), "a\nb\n");
     }
 
     #[test]

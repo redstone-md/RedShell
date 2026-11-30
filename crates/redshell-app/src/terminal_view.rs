@@ -9,11 +9,11 @@ use std::time::{Duration, Instant};
 use futures::StreamExt as _;
 use gpui::prelude::*;
 use gpui::{
-    App, Bounds, ClipboardItem, Context, ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle,
-    Focusable, Font, FontFallbacks, FontStyle, FontWeight, Hsla, KeyDownEvent, Modifiers, ModifiersChangedEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta, ScrollWheelEvent,
-    SharedString, StrikethroughStyle, Subscription, Task, TextRun, UTF16Selection, UnderlineStyle, Window, canvas, div,
-    fill, font, point, px, size,
+    App, Bounds, ClipboardItem, Context, DispatchPhase, ElementInputHandler, Entity, EntityInputHandler, EventEmitter,
+    FocusHandle, Focusable, Font, FontFallbacks, FontStyle, FontWeight, Hsla, KeyDownEvent, Modifiers,
+    ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta,
+    ScrollWheelEvent, SharedString, StrikethroughStyle, Subscription, Task, TextRun, UTF16Selection, UnderlineStyle,
+    Window, canvas, div, fill, font, point, px, size,
 };
 use redshell_core::settings::CursorStyle;
 use redshell_core::{LaunchKind, LaunchProfile, SessionId};
@@ -124,6 +124,9 @@ pub struct TerminalView {
     last_input: Instant,
     bell_until: Option<Instant>,
     selecting: bool,
+    /// Last mouse position of a selection drag.
+    drag_pos: Point<Pixels>,
+    autoscrolling: bool,
     scroll_accum: f32,
     pub active_in_tab: bool,
     palette_theme: String,
@@ -235,6 +238,8 @@ impl TerminalView {
             last_input: Instant::now(),
             bell_until: None,
             selecting: false,
+            drag_pos: Point::default(),
+            autoscrolling: false,
             scroll_accum: 0.0,
             active_in_tab: true,
             palette_theme: cx.theme().theme.id.clone(),
@@ -593,6 +598,7 @@ impl TerminalView {
             MouseButton::Left => {
                 t.start_selection(line, col, right, ev.click_count.min(3) as u8);
                 self.selecting = true;
+                self.drag_pos = ev.position;
             }
             MouseButton::Middle => {
                 if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
@@ -637,29 +643,86 @@ impl TerminalView {
 
     fn on_mouse_move(&mut self, ev: &MouseMoveEvent, _window: &mut Window, cx: &mut Context<Self>) {
         self.update_hover(ev.position, &ev.modifiers, cx);
+    }
+
+    /// Window-wide mouse move: extends a selection even when the drag
+    /// leaves the pane, scrolling while the mouse is above or below it.
+    fn on_drag(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
         if !self.selecting || ev.pressed_button != Some(MouseButton::Left) {
             return;
         }
+        self.drag_pos = ev.position;
+        self.extend_selection(cx);
+        if !self.autoscrolling && self.autoscroll_speed() != 0 {
+            self.autoscrolling = true;
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_millis(50)).await;
+                    let go_on = this.update(cx, |this, cx| {
+                        let speed = this.autoscroll_speed();
+                        if !this.selecting || speed == 0 {
+                            this.autoscrolling = false;
+                            return false;
+                        }
+                        if let Some(t) = &this.terminal {
+                            t.scroll_lines(speed);
+                        }
+                        this.extend_selection(cx);
+                        true
+                    });
+                    if !go_on.unwrap_or(false) {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+    }
+
+    /// Lines per tick to scroll while dragging outside the grid: positive
+    /// scrolls into the history, faster the further away the mouse is.
+    fn autoscroll_speed(&self) -> i32 {
+        let layout = self.layout.get();
+        if layout.line_height <= px(0.) {
+            return 0;
+        }
+        let top = layout.origin.y;
+        let bottom = top + layout.line_height * layout.rows as f32;
+        let y = self.drag_pos.y;
+        let speed = if y < top {
+            1 + ((top - y) / layout.line_height) as i32
+        } else if y >= bottom {
+            -1 - ((y - bottom) / layout.line_height) as i32
+        } else {
+            0
+        };
+        speed.clamp(-10, 10)
+    }
+
+    fn extend_selection(&self, cx: &mut Context<Self>) {
         if let Some(t) = &self.terminal {
-            let (line, col, right) = self.layout.get().cell_at(ev.position);
+            let (line, col, right) = self.layout.get().cell_at(self.drag_pos);
             t.update_selection(line, col, right);
             cx.notify();
         }
     }
 
-    fn on_mouse_up(&mut self, ev: &MouseUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
+    /// Window-wide mouse up: finishes a selection wherever the drag ended.
+    fn end_drag(&mut self, ev: &MouseUpEvent, cx: &mut Context<Self>) {
+        if self.selecting && ev.button == MouseButton::Left {
+            self.selecting = false;
+            if cx.global::<AppState>().settings.terminal.copy_on_select {
+                self.copy_selection(cx);
+            }
+        }
+    }
+
+    fn on_mouse_up(&mut self, ev: &MouseUpEvent, _window: &mut Window, _cx: &mut Context<Self>) {
         let Some(t) = self.terminal.clone() else { return };
         if self.mouse_mode(ev.modifiers.shift) && ev.button == MouseButton::Left {
             let (line, col, _) = self.layout.get().cell_at(ev.position);
             let mods = KeyMods { ctrl: ev.modifiers.control, alt: ev.modifiers.alt, shift: false };
             t.write(&encode_mouse(redshell_terminal::MouseButton::Left, col, line, false, false, mods));
-            return;
-        }
-        if self.selecting {
-            self.selecting = false;
-            if cx.global::<AppState>().settings.terminal.copy_on_select {
-                self.copy_selection(cx);
-            }
         }
     }
 
@@ -750,6 +813,44 @@ fn short_path(path: &str) -> String {
     if !home.is_empty() && path.starts_with(&home) { format!("~{}", &path[home.len()..]) } else { path.to_owned() }
 }
 
+/// Where a run of text sits on the grid.
+#[derive(Clone, Copy)]
+struct GridCell {
+    x: Pixels,
+    y: Pixels,
+    cells: usize,
+    cw: Pixels,
+    lh: Pixels,
+}
+
+/// Paints `text` so that it stays on the cell grid. A run whose shaped width
+/// does not match its cells (a bold or italic face with different advances,
+/// or a fallback font) is painted glyph by glyph at each cell; a lone wide
+/// glyph narrower than its two cells is centred in them.
+fn paint_cells(
+    text: &str,
+    at: GridCell,
+    font_size: Pixels,
+    run: &dyn Fn(usize) -> TextRun,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let text_system = window.text_system().clone();
+    let span = at.cw * at.cells as f32;
+    let shaped = text_system.shape_line(text.to_owned().into(), font_size, &[run(text.len())], None);
+    let chars = text.chars().count();
+    if chars > 1 && chars == at.cells && (shaped.width - span).abs() > px(0.5) {
+        for (i, (offset, ch)) in text.char_indices().enumerate() {
+            let glyph = &text[offset..offset + ch.len_utf8()];
+            let shaped = text_system.shape_line(glyph.to_owned().into(), font_size, &[run(glyph.len())], None);
+            let _ = shaped.paint(point(at.x + at.cw * i as f32, at.y), at.lh, window, cx);
+        }
+        return;
+    }
+    let dx = if at.cells == 2 && shaped.width < span { (span - shaped.width) / 2. } else { px(0.) };
+    let _ = shaped.paint(point(at.x + dx, at.y), at.lh, window, cx);
+}
+
 /// View state painted on top of the grid.
 struct FrameExtras {
     /// Hovered link to underline.
@@ -800,8 +901,8 @@ fn paint_grid(
         window.paint_quad(fill(cell_rect(c.line, c.col, if c.wide { 2 } else { 1 }), Hsla::from(c.color)));
     }
 
-    let text_system = window.text_system().clone();
     for (line_idx, segments) in snap.lines.iter().enumerate() {
+        let y = origin.y + lh * line_idx as f32;
         for seg in segments {
             let mut f = style.font.clone();
             if seg.bold {
@@ -825,7 +926,10 @@ fn paint_grid(
                     .strikethrough
                     .then_some(StrikethroughStyle { thickness: px(1.), color: Some(color) }),
             };
-            let pos = point(origin.x + cw * seg.col as f32, origin.y + lh * line_idx as f32);
+            let mut text = |part: &str, col: usize, cells: usize, color: Hsla| {
+                let cell = GridCell { x: origin.x + cw * col as f32, y, cells, cw, lh };
+                paint_cells(part, cell, style.font_size, &|len| run(len, color), window, cx);
+            };
             // Glyph under a block cursor is drawn in the cursor-text colour.
             let under_cursor = cursor.filter(|c| {
                 c.shape == CursorShape::Block && c.line == line_idx && c.col >= seg.col && c.col < seg.col + seg.cells
@@ -835,38 +939,16 @@ fn paint_grid(
                     let split = c.col - seg.col;
                     let (a, rest) = seg.text.split_at(split);
                     let (b, d) = rest.split_at(1.min(rest.len()));
-                    let mut x = pos.x;
+                    let mut col = seg.col;
                     for (part, color) in [(a, fg), (b, Hsla::from(c.text_color)), (d, fg)] {
                         if !part.is_empty() {
-                            let shaped = text_system.shape_line(
-                                part.to_owned().into(),
-                                style.font_size,
-                                &[run(part.len(), color)],
-                                None,
-                            );
-                            let _ = shaped.paint(point(x, pos.y), lh, window, cx);
+                            text(part, col, part.len(), color);
                         }
-                        x += cw * part.len() as f32;
+                        col += part.len();
                     }
                 }
-                Some(c) => {
-                    let shaped = text_system.shape_line(
-                        seg.text.clone().into(),
-                        style.font_size,
-                        &[run(seg.text.len(), c.text_color.into())],
-                        None,
-                    );
-                    let _ = shaped.paint(pos, lh, window, cx);
-                }
-                None => {
-                    let shaped = text_system.shape_line(
-                        seg.text.clone().into(),
-                        style.font_size,
-                        &[run(seg.text.len(), fg)],
-                        None,
-                    );
-                    let _ = shaped.paint(pos, lh, window, cx);
-                }
+                Some(c) => text(&seg.text, seg.col, seg.cells, c.text_color.into()),
+                None => text(&seg.text, seg.col, seg.cells, fg),
             }
         }
     }
@@ -1071,6 +1153,18 @@ impl Render for TerminalView {
                 }
             },
             move |bounds, (layout, snapshot), window, cx| {
+                let view = entity.clone();
+                window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _window, cx| {
+                    if phase == DispatchPhase::Bubble {
+                        view.update(cx, |v, cx| v.on_drag(ev, cx));
+                    }
+                });
+                let view = entity.clone();
+                window.on_mouse_event(move |ev: &MouseUpEvent, phase, _window, cx| {
+                    if phase == DispatchPhase::Bubble {
+                        view.update(cx, |v, cx| v.end_drag(ev, cx));
+                    }
+                });
                 window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx);
                 layout_cell.set(layout);
                 if let Some(snap) = snapshot {

@@ -85,4 +85,7 @@ match is the grid selection, so alacritty keeps it in place while output scrolls
 snapshot carries the visible matches.
 
 Each non-ASCII glyph is shaped on its own and placed at its cell column, so font fallback
-cannot shift the grid.
+cannot shift the grid. A run whose shaped width does not match its cells (a bold or italic face
+with different advances) is painted glyph by glyph, and wide glyphs narrower than their two
+cells are centred. Shaped lines are reused across frames by GPUI's line layout cache, so
+unchanged rows are not re-shaped.
