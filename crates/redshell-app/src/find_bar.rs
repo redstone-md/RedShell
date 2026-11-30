@@ -9,7 +9,7 @@ use gpui::{
     Window, div, px,
 };
 use redshell_terminal::{SearchDirection, SearchQuery, SearchStatus};
-use redshell_ui::{Button, ButtonSize, ButtonVariant, InputEvent, TextInput, ThemeExt};
+use redshell_ui::{Button, ButtonSize, ButtonVariant, IconName, InputEvent, TextInput, ThemeExt};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum FindEvent {
@@ -122,18 +122,18 @@ impl Render for FindBar {
             FindStatus::Invalid => ("Invalid regex".to_owned(), true),
             _ => (String::new(), false),
         };
-        let toggle = |id: &'static str, glyph: &'static str, tip: &'static str, on: bool, regex: bool| {
+        let toggle = |id: &'static str, icon: IconName, tip: &'static str, on: bool, regex: bool| {
             Button::new(id)
-                .icon(glyph)
+                .icon(icon)
                 .size(ButtonSize::Icon)
                 .variant(ButtonVariant::Ghost)
                 .selected(on)
                 .tooltip(tip)
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle(regex, cx)))
         };
-        let step = |id: &'static str, glyph: &'static str, tip: &'static str, dir: SearchDirection| {
+        let step = |id: &'static str, icon: IconName, tip: &'static str, dir: SearchDirection| {
             Button::new(id)
-                .icon(glyph)
+                .icon(icon)
                 .size(ButtonSize::Icon)
                 .variant(ButtonVariant::Ghost)
                 .tooltip(tip)
@@ -171,13 +171,13 @@ impl Render for FindBar {
                     .text_color(if error { ui.destructive } else { ui.muted_foreground })
                     .child(SharedString::from(label)),
             )
-            .child(toggle("find-case", "Aa", "Match case (Alt+C)", self.case_sensitive, false))
-            .child(toggle("find-regex", ".*", "Regular expression (Alt+R)", self.regex, true))
-            .child(step("find-older", "↑", "Older match (Enter)", SearchDirection::Older))
-            .child(step("find-newer", "↓", "Newer match (Shift+Enter)", SearchDirection::Newer))
+            .child(toggle("find-case", IconName::CaseSensitive, "Match case (Alt+C)", self.case_sensitive, false))
+            .child(toggle("find-regex", IconName::Regex, "Regular expression (Alt+R)", self.regex, true))
+            .child(step("find-older", IconName::ArrowUp, "Older match (Enter)", SearchDirection::Older))
+            .child(step("find-newer", IconName::ArrowDown, "Newer match (Shift+Enter)", SearchDirection::Newer))
             .child(
                 Button::new("find-close")
-                    .icon("✕")
+                    .icon(IconName::Close)
                     .size(ButtonSize::Icon)
                     .variant(ButtonVariant::Ghost)
                     .tooltip("Close (Esc)")

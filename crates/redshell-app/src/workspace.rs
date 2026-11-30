@@ -15,8 +15,8 @@ use redshell_history::SessionRecord;
 use redshell_plugin::PluginAction;
 use redshell_remote::MuxSession;
 use redshell_ui::{
-    ActiveTheme, Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, InputEvent, Kbd, ListItem, Modal, TextInput,
-    ThemeExt, ToastAction, ToastKind, Toasts, Tooltip, alpha, modal_header,
+    ActiveTheme, Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Icon, IconName, IconSize, InputEvent, Kbd,
+    ListItem, Modal, TextInput, ThemeExt, ToastAction, ToastKind, Toasts, Tooltip, alpha, modal_header,
 };
 
 use crate::commands::{COMMANDS, CommandTarget, key_for, keymap, register_actions};
@@ -50,7 +50,7 @@ struct DividerDrag {
 #[derive(Debug, Clone)]
 struct DraggedTab {
     id: usize,
-    glyph: &'static str,
+    icon: IconName,
     title: SharedString,
 }
 
@@ -74,7 +74,7 @@ impl Render for DraggedTab {
             .font_family(t.ui_font.clone())
             .text_size(t.text_sm())
             .text_color(ui.foreground)
-            .child(div().text_color(ui.primary).child(self.glyph))
+            .child(Icon::new(self.icon).color(ui.primary))
             .child(div().whitespace_nowrap().text_ellipsis().child(self.title.clone()))
     }
 }
@@ -152,10 +152,6 @@ fn needs_confirm(policy: ConfirmPolicy, running: bool) -> bool {
         ConfirmPolicy::Running => running,
         ConfirmPolicy::Never => false,
     }
-}
-
-fn glyph(kind: LaunchKind) -> &'static str {
-    kind.glyph()
 }
 
 impl Workspace {
@@ -977,7 +973,7 @@ impl Workspace {
             .iter()
             .map(|c| PickerItem {
                 id: c.id.into(),
-                glyph: "⌘".into(),
+                icon: Some(IconName::Command),
                 title: format!("{}: {}", c.category, c.title),
                 subtitle: String::new(),
                 kbd: key_for(c.id, &keys),
@@ -988,7 +984,7 @@ impl Workspace {
         for c in &cx.global::<AppState>().plugins.contributions().commands {
             items.push(PickerItem {
                 id: c.id.clone(),
-                glyph: "◆".into(),
+                icon: Some(IconName::Puzzle),
                 title: c.label(),
                 subtitle: c.plugin.clone().unwrap_or_default(),
                 ..Default::default()
@@ -1001,7 +997,7 @@ impl Workspace {
         profiles
             .into_iter()
             .map(|p| PickerItem {
-                glyph: glyph(p.kind).into(),
+                icon: Some(p.kind.into()),
                 title: p.name.clone(),
                 subtitle: format!(
                     "{} · {}",
@@ -1030,7 +1026,7 @@ impl Workspace {
                 }),
                 pinned: r.pinned,
                 id: r.id.to_string(),
-                glyph: glyph(r.profile.kind).into(),
+                icon: Some(r.profile.kind.into()),
                 title: r.title.clone(),
                 subtitle: format!(
                     "{} · {} · {}",
@@ -1340,7 +1336,7 @@ impl Workspace {
                 .collect::<Vec<_>>()
                 .join(" · ");
             let tooltip = Tooltip::with_meta(title.clone(), Some(tip_meta));
-            let dragged = DraggedTab { id: tab_id, glyph: glyph(kind), title: title.clone().into() };
+            let dragged = DraggedTab { id: tab_id, icon: kind.into(), title: title.clone().into() };
             div()
                 .id(("tab", tab.id))
                 .group("tab")
@@ -1386,7 +1382,7 @@ impl Workspace {
                         }
                     }),
                 )
-                .child(div().text_color(if active { ui.primary } else { ui.muted_foreground }).child(glyph(kind)))
+                .child(Icon::new(kind.into()).color(if active { ui.primary } else { ui.muted_foreground }))
                 .child(div().flex_1().min_w_0().whitespace_nowrap().text_ellipsis().child(SharedString::from(title)))
                 .when(panes > 1, |d| d.child(Badge::new(format!("{panes}")).variant(BadgeVariant::Outline)))
                 .when(activity && !active, |d| d.child(div().size(px(6.)).rounded_full().bg(ui.primary)))
@@ -1410,7 +1406,7 @@ impl Workspace {
                                 this.request_close_tab(i, window, cx)
                             }
                         }))
-                        .child("×"),
+                        .child(Icon::new(IconName::Close).size(IconSize::XSmall)),
                 )
         });
         div()
@@ -1428,14 +1424,14 @@ impl Workspace {
             .children(tabs)
             .child(
                 Button::new("new-tab")
-                    .icon("+")
+                    .icon(IconName::Plus)
                     .size(ButtonSize::Icon)
                     .variant(ButtonVariant::Ghost)
                     .on_click(cx.listener(|this, _, w, cx| this.run_command("tab.new", w, cx))),
             )
             .child(
                 Button::new("launch")
-                    .icon("⌄")
+                    .icon(IconName::ChevronDown)
                     .size(ButtonSize::Icon)
                     .variant(ButtonVariant::Ghost)
                     .on_click(cx.listener(|this, _, w, cx| this.run_command("palette.launch", w, cx))),
@@ -1458,7 +1454,7 @@ impl Workspace {
                 let v = tab.active.read(cx);
                 let sub = v.cwd.clone().unwrap_or_else(|| v.profile.description.clone());
                 ListItem::new(("side-tab", tab.id), v.title())
-                    .glyph(glyph(v.kind()))
+                    .icon(v.kind().into())
                     .subtitle(sub)
                     .dense(true)
                     .selected(i == self.active)
@@ -1473,7 +1469,7 @@ impl Workspace {
             let id = SharedString::from(format!("side-{}", p.id));
             let available = p.available;
             ListItem::new(id, p.name.clone())
-                .glyph(glyph(p.kind))
+                .icon(p.kind.into())
                 .subtitle(p.description.clone())
                 .dense(true)
                 .dimmed(!available)
@@ -1503,7 +1499,7 @@ impl Workspace {
             .map(|s| {
                 let name = s.name.clone();
                 ListItem::new(SharedString::from(format!("mux-{}", s.name)), s.name.clone())
-                    .glyph("▦")
+                    .icon(IconName::LayoutGrid)
                     .subtitle(format!(
                         "{} window{}{}",
                         s.windows,
@@ -1523,14 +1519,14 @@ impl Workspace {
             .map(|r| {
                 let id = r.id;
                 ListItem::new(SharedString::from(format!("recent-{}", r.id)), r.title.clone())
-                    .glyph("⟲")
+                    .icon(IconName::History)
                     .subtitle(format!("{} · {}", r.profile.name, r.started().format("%b %d %H:%M")))
                     .dense(true)
                     .on_click(cx.listener(move |this, _, w, cx| this.open_recording(id, false, w, cx)))
             })
             .collect();
 
-        let header_button = |id: &'static str, icon: &'static str, cmd: &'static str, cx: &mut Context<Self>| {
+        let header_button = |id: &'static str, icon: IconName, cmd: &'static str, cx: &mut Context<Self>| {
             Button::new(id)
                 .icon(icon)
                 .size(ButtonSize::Xs)
@@ -1577,8 +1573,8 @@ impl Workspace {
                     .child(div().size(px(10.)).rounded_full().bg(ui.primary).shadow_sm())
                     .child(div().flex_1().font_weight(FontWeight::BOLD).text_size(t.ui_size + px(1.)).child("RedShell"))
                     .when(recording, |d| d.child(Badge::new("● rec").variant(BadgeVariant::Primary)))
-                    .child(header_button("side-search", "⌕", "session.search", cx))
-                    .child(header_button("side-settings", "⚙", "settings.open", cx)),
+                    .child(header_button("side-search", IconName::Search, "session.search", cx))
+                    .child(header_button("side-settings", IconName::Settings, "settings.open", cx)),
             )
             .child(
                 div()
@@ -1593,7 +1589,7 @@ impl Workspace {
                     .children(shell_rows)
                     .child(section(
                         "AI agents",
-                        Some(header_button("side-agent", "+", "agent.launch", cx).into_any_element()),
+                        Some(header_button("side-agent", IconName::Plus, "agent.launch", cx).into_any_element()),
                         cx,
                     ))
                     .when(agent_rows.is_empty(), |d| {
@@ -1618,7 +1614,7 @@ impl Workspace {
                     })
                     .child(section(
                         "SSH hosts",
-                        Some(header_button("side-ssh", "+", "ssh.connect", cx).into_any_element()),
+                        Some(header_button("side-ssh", IconName::Plus, "ssh.connect", cx).into_any_element()),
                         cx,
                     ))
                     .children(host_rows)
@@ -1631,13 +1627,13 @@ impl Workspace {
                     })
                     .child(section(
                         mux_program,
-                        Some(header_button("side-mux", "⋯", "mux.manage", cx).into_any_element()),
+                        Some(header_button("side-mux", IconName::Ellipsis, "mux.manage", cx).into_any_element()),
                         cx,
                     ))
                     .children(mux_rows)
                     .child(section(
                         "Recent",
-                        Some(header_button("side-hist", "⋯", "session.history", cx).into_any_element()),
+                        Some(header_button("side-hist", IconName::Ellipsis, "session.history", cx).into_any_element()),
                         cx,
                     ))
                     .when(!history_on, |d| {
@@ -1674,17 +1670,17 @@ impl Workspace {
         let keys = keymap(&cx.global::<AppState>().settings.keybindings);
         let palette_key = key_for("palette.commands", &keys).unwrap_or_default();
         let search_key = key_for("session.search", &keys).unwrap_or_default();
-        let (left, size) = match self.active_view() {
+        let (kind, left, size) = match self.active_view() {
             Some(v) => {
                 let v = v.read(cx);
-                let mut left = format!("{} {}", glyph(v.kind()), v.profile.name);
+                let mut left = v.profile.name.clone();
                 if let Some(cwd) = &v.cwd {
                     left.push_str(&format!("  ·  {cwd}"));
                 }
                 let size = v.grid_size().map(|s| format!("{}×{}", s.cols, s.rows)).unwrap_or_default();
-                (left, size)
+                (Some(v.kind()), left, size)
             }
-            None => (String::new(), String::new()),
+            None => (None, String::new(), String::new()),
         };
         let theme_name = t.theme.name.clone();
         let _ = window;
@@ -1700,7 +1696,16 @@ impl Workspace {
             .border_color(ui.border)
             .text_size(t.text_xs())
             .text_color(ui.muted_foreground)
-            .child(div().flex_1().whitespace_nowrap().text_ellipsis().child(SharedString::from(left)))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .gap(px(6.))
+                    .children(kind.map(|k| Icon::new(k.into()).size(IconSize::XSmall)))
+                    .child(div().min_w_0().whitespace_nowrap().text_ellipsis().child(SharedString::from(left))),
+            )
             .child(SharedString::from(size))
             .child(SharedString::from(theme_name))
             .child(div().flex().gap(px(4.)).items_center().child(Kbd::new(search_key)).child("search"))
@@ -1722,7 +1727,7 @@ impl Workspace {
             .child(modal_header("Plugins", Some(format!("Drop plugin folders into {dir}").into()), cx))
             .child(div().p(px(12.)).flex().flex_col().gap(px(4.)).children(plugins.into_iter().map(|p| {
                 ListItem::new(SharedString::from(format!("plugin-{}", p.id)), format!("{} {}", p.name, p.version))
-                    .glyph("◆")
+                    .icon(IconName::Puzzle)
                     .subtitle(if p.description.is_empty() { p.id.clone() } else { p.description.clone() })
             })))
             .child(div().px(px(24.)).pb(px(16.)).text_size(t.text_xs()).text_color(ui.muted_foreground).child("Plugins contribute commands, launch profiles, themes and snippets via plugin.toml, and may run a hook process (any language) that receives events as JSON lines."))
@@ -1919,7 +1924,7 @@ impl CommandTarget for Workspace {
                     .iter()
                     .map(|th| PickerItem {
                         id: th.id.clone(),
-                        glyph: if th.is_dark() { "◐".into() } else { "○".into() },
+                        icon: Some(if th.is_dark() { IconName::Moon } else { IconName::Sun }),
                         title: th.name.clone(),
                         subtitle: format!("{} · {}", if th.is_dark() { "dark" } else { "light" }, th.source),
                         ..Default::default()
@@ -1946,7 +1951,7 @@ impl CommandTarget for Workspace {
                     .iter()
                     .map(|s| PickerItem {
                         id: s.name.clone(),
-                        glyph: "✂".into(),
+                        icon: Some(IconName::Scissors),
                         title: s.name.clone(),
                         subtitle: s.text.clone(),
                         ..Default::default()

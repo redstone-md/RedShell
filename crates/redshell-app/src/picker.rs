@@ -8,7 +8,8 @@ use gpui::{
 };
 use redshell_core::fuzzy;
 use redshell_ui::{
-    Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, InputEvent, Kbd, ListItem, Modal, TextInput, ThemeExt,
+    Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, IconName, InputEvent, Kbd, ListItem, Modal, TextInput,
+    ThemeExt,
 };
 
 /// What a picker is choosing (tells the owner how to interpret ids).
@@ -28,7 +29,7 @@ pub enum PickerKind {
 #[derive(Debug, Clone, Default)]
 pub struct PickerItem {
     pub id: String,
-    pub glyph: String,
+    pub icon: Option<IconName>,
     pub title: String,
     pub subtitle: String,
     pub kbd: Option<String>,
@@ -77,7 +78,7 @@ impl ItemAction {
         on: impl Fn(ItemAction, &mut Window, &mut App) + 'static,
     ) -> gpui::AnyElement {
         let on = std::rc::Rc::new(on);
-        let button = |action: ItemAction, icon: &'static str, tip: &'static str| {
+        let button = |action: ItemAction, icon: IconName, tip: &'static str| {
             let on = on.clone();
             Button::new(SharedString::from(format!("{id_prefix}-{action:?}")))
                 .icon(icon)
@@ -89,9 +90,13 @@ impl ItemAction {
         div()
             .flex()
             .gap(px(2.))
-            .child(button(ItemAction::TogglePin, if pinned { "★" } else { "☆" }, if pinned { "Unpin" } else { "Pin" }))
-            .child(button(ItemAction::OpenInNewWindow, "↗", "Open in new window"))
-            .child(button(ItemAction::Delete, "✕", "Delete recording"))
+            .child(button(
+                ItemAction::TogglePin,
+                if pinned { IconName::StarFilled } else { IconName::Star },
+                if pinned { "Unpin" } else { "Pin" },
+            ))
+            .child(button(ItemAction::OpenInNewWindow, IconName::ExternalLink, "Open in new window"))
+            .child(button(ItemAction::Delete, IconName::Trash, "Delete recording"))
             .into_any_element()
     }
 }
@@ -270,7 +275,7 @@ impl Render for Picker {
             let action_id = item.id.clone();
             let this = this.clone();
             let mut row = ListItem::new(("pick", pos), item.title.clone())
-                .glyph(item.glyph.clone())
+                .when_some(item.icon, |row, icon| row.icon(icon))
                 .subtitle(item.subtitle.clone())
                 .selected(pos == self.selected)
                 .dimmed(item.dimmed)

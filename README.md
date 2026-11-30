@@ -129,7 +129,7 @@ crates/
   redshell-remote    SSH profiles, ~/.ssh/config, tmux/screen over local/SSH/WSL
   redshell-agents    AI agent detection and launch profiles
   redshell-plugin    Plugin trait, plugin.toml manifests, JSON-lines hook processes
-  redshell-ui        shadcn-style GPUI components (Button, Input, Modal, Toast, …)
+  redshell-ui        shadcn-style GPUI components (Button, Input, Modal, Toast, …) and Lucide icons
   redshell-app       the application (workspace, terminal view, palette, settings)
 ```
 

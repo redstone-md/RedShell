@@ -8,8 +8,8 @@ use gpui::{
 use redshell_core::LaunchProfile;
 use redshell_remote::{MuxSession, MuxWindow};
 use redshell_ui::{
-    Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, InputEvent, ListItem, Modal, TextInput, ThemeExt, alpha,
-    section_label,
+    Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, IconName, InputEvent, ListItem, Modal, TextInput, ThemeExt,
+    alpha, section_label,
 };
 
 use crate::state::AppState;
@@ -135,9 +135,9 @@ impl Render for MuxManager {
         let ui = *t.ui();
         let targets = self.targets.clone().into_iter().map(|(key, label)| {
             let active = key == self.target;
-            let glyph = if key == "local" { "⌂" } else { "⇄" };
+            let icon = if key == "local" { IconName::Monitor } else { IconName::Server };
             ListItem::new(SharedString::from(format!("target-{key}")), label)
-                .glyph(glyph)
+                .icon(icon)
                 .dense(true)
                 .selected(active)
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -292,7 +292,7 @@ impl Render for MuxManager {
                                     .child(
                                         Button::new("refresh")
                                             .label("Refresh")
-                                            .icon("↻")
+                                            .icon(IconName::Refresh)
                                             .size(ButtonSize::Sm)
                                             .variant(ButtonVariant::Outline)
                                             .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
@@ -311,7 +311,7 @@ impl Render for MuxManager {
                                     .child(
                                         Button::new("create")
                                             .label("New session")
-                                            .icon("+")
+                                            .icon(IconName::Plus)
                                             .on_click(cx.listener(|this, _, _, cx| this.create(cx))),
                                     ),
                             ),

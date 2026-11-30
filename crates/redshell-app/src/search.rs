@@ -10,7 +10,7 @@ use gpui::{
 };
 use redshell_core::SessionId;
 use redshell_history::{HistoryStore, HitKind, SearchHit, SessionRecord};
-use redshell_ui::{Badge, BadgeVariant, InputEvent, Kbd, ListItem, Modal, TextInput, ThemeExt};
+use redshell_ui::{Badge, BadgeVariant, IconName, InputEvent, Kbd, ListItem, Modal, TextInput, ThemeExt};
 
 use crate::picker::ItemAction;
 
@@ -203,14 +203,14 @@ impl Render for SessionSearch {
             let (glyph, title, subtitle, badge) = match row {
                 Row::Hit(h) => {
                     let (g, b) = match h.kind {
-                        HitKind::Output => ("≡", "output"),
-                        HitKind::Command => ("›", "command"),
-                        HitKind::Title => ("#", "title"),
+                        HitKind::Output => (IconName::FileText, "output"),
+                        HitKind::Command => (IconName::Terminal, "command"),
+                        HitKind::Title => (IconName::Hash, "title"),
                     };
                     (g, h.snippet.clone(), format!("{} · {} · {}", h.session_title, h.profile_name, when(h.ts_ms)), b)
                 }
                 Row::Recent(r) => (
-                    r.profile.kind.glyph(),
+                    r.profile.kind.into(),
                     r.title.clone(),
                     format!("{} · {} · {}", r.profile.name, when(r.started_at), human_bytes(r.bytes)),
                     "",
@@ -223,7 +223,7 @@ impl Render for SessionSearch {
             };
             ListItem::new(("hit", i), title)
                 .title_highlights(marks)
-                .glyph(glyph)
+                .icon(glyph)
                 .subtitle(subtitle)
                 .selected(i == self.selected)
                 .when(!badge.is_empty(), |l| {

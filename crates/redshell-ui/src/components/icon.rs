@@ -85,6 +85,19 @@ icons! {
     Type => "type",
 }
 
+impl From<redshell_core::LaunchKind> for IconName {
+    fn from(kind: redshell_core::LaunchKind) -> Self {
+        use redshell_core::LaunchKind;
+        match kind {
+            LaunchKind::Shell => Self::Terminal,
+            LaunchKind::Ssh => Self::Server,
+            LaunchKind::Agent => Self::Sparkles,
+            LaunchKind::Multiplexer => Self::LayoutGrid,
+            LaunchKind::Plugin => Self::Puzzle,
+        }
+    }
+}
+
 /// Serves the embedded icons to gpui's SVG renderer.
 pub struct Assets;
 

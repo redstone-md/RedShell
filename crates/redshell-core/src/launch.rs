@@ -87,17 +87,6 @@ impl LaunchKind {
             Self::Plugin => "Plugin",
         }
     }
-
-    /// A single glyph that renders in every UI font.
-    pub fn glyph(self) -> &'static str {
-        match self {
-            Self::Shell => "›",
-            Self::Ssh => "⇄",
-            Self::Agent => "✦",
-            Self::Multiplexer => "▦",
-            Self::Plugin => "◆",
-        }
-    }
 }
 
 /// Anything that can be opened in a new tab.

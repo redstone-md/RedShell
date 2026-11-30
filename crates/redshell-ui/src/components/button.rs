@@ -3,6 +3,7 @@
 use gpui::prelude::*;
 use gpui::{AnyElement, App, ClickEvent, ElementId, FontWeight, Hsla, SharedString, Window, div, px};
 
+use crate::components::icon::{Icon, IconName, IconSize};
 use crate::components::kbd::Kbd;
 use crate::components::tooltip::Tooltip;
 use crate::theme::{ThemeExt, alpha, space};
@@ -33,7 +34,7 @@ type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 pub struct Button {
     id: ElementId,
     label: Option<SharedString>,
-    icon: Option<SharedString>,
+    icon: Option<IconName>,
     variant: ButtonVariant,
     size: ButtonSize,
     disabled: bool,
@@ -67,9 +68,9 @@ impl Button {
         self.label = Some(label.into());
         self
     }
-    /// A short glyph shown before the label (or alone for icon buttons).
-    pub fn icon(mut self, icon: impl Into<SharedString>) -> Self {
-        self.icon = Some(icon.into());
+    /// An icon shown before the label (or alone for icon buttons).
+    pub fn icon(mut self, icon: IconName) -> Self {
+        self.icon = Some(icon);
         self
     }
     pub fn variant(mut self, v: ButtonVariant) -> Self {
@@ -156,6 +157,13 @@ impl RenderOnce for Button {
             ButtonSize::Md => (px(34.), space::S3, t.ui_size),
             ButtonSize::Icon => (px(28.), px(0.), t.ui_size),
         };
+        let icon_size = if self.size == ButtonSize::Icon { IconSize::Medium } else { IconSize::Small };
+        // Bare ghost icons stay quiet until selected, like shadcn toolbar buttons.
+        let icon_color = if self.variant == ButtonVariant::Ghost && self.label.is_none() && !self.selected {
+            Hsla::from(ui.muted_foreground)
+        } else {
+            fg
+        };
         let radius = t.radius_md();
         let muted = Hsla::from(ui.muted_foreground);
 
@@ -201,7 +209,7 @@ impl RenderOnce for Button {
             }
         }
         let children: Vec<AnyElement> = [
-            self.icon.map(|i| div().child(i).into_any_element()),
+            self.icon.map(|i| Icon::new(i).size(icon_size).color(icon_color).into_any_element()),
             self.label.map(|l| div().child(l).into_any_element()),
             self.kbd.map(|k| Kbd::new(k).color(muted).into_any_element()),
         ]

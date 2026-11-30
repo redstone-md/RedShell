@@ -11,8 +11,8 @@ use redshell_core::settings::{
 };
 use redshell_theme::Theme;
 use redshell_ui::{
-    Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Kbd, Modal, Segmented, Stepper, Switch, ThemeExt, alpha,
-    section_label, setting_row,
+    Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, IconName, Kbd, Modal, Segmented, Stepper, Switch, ThemeExt,
+    alpha, section_label, setting_row,
 };
 
 use crate::commands::{COMMANDS, key_for, keymap};
@@ -209,7 +209,7 @@ impl SettingsView {
         let items: Vec<PickerItem> = font_choices(names, target == FontTarget::Terminal)
             .into_iter()
             .map(|(name, mono)| PickerItem {
-                glyph: if mono { "▤".into() } else { "Aa".into() },
+                icon: Some(if mono { IconName::Terminal } else { IconName::Type }),
                 subtitle: if mono { "monospace".into() } else { String::new() },
                 keywords: if mono { "mono".into() } else { String::new() },
                 title: name.clone(),
@@ -280,7 +280,7 @@ impl SettingsView {
                     } else {
                         format!("Reset {} to defaults", tab.label())
                     })
-                    .icon("↺")
+                    .icon(IconName::Reset)
                     .size(ButtonSize::Sm)
                     .variant(if armed { ButtonVariant::Destructive } else { ButtonVariant::Ghost })
                     .tooltip(match tab {
@@ -304,7 +304,7 @@ impl SettingsView {
     fn font_button(id: &'static str, name: &str, target: FontTarget, cx: &mut Context<Self>) -> Button {
         Button::new(id)
             .label(name.to_owned())
-            .icon("Aa")
+            .icon(IconName::Type)
             .variant(ButtonVariant::Outline)
             .size(ButtonSize::Sm)
             .tooltip("Choose from installed fonts")
@@ -421,7 +421,7 @@ impl SettingsView {
                 .child(
                     Button::new("import-theme")
                         .label("Import tweakcn theme from clipboard")
-                        .icon("⎘")
+                        .icon(IconName::ClipboardPaste)
                         .variant(ButtonVariant::Outline)
                         .size(ButtonSize::Sm)
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::ImportTheme))),
@@ -515,7 +515,7 @@ impl SettingsView {
                 .child(
                     Button::new("bg-choose")
                         .label(if has_image { "Change…" } else { "Choose…" })
-                        .icon("▣")
+                        .icon(IconName::FolderOpen)
                         .variant(ButtonVariant::Outline)
                         .size(ButtonSize::Sm)
                         .on_click(cx.listener(|this, _, _, cx| this.choose_background_image(cx))),
@@ -819,7 +819,7 @@ impl SettingsView {
                 .child(
                     Button::new("keys-edit")
                         .label("Edit in config.toml")
-                        .icon("✎")
+                        .icon(IconName::Pencil)
                         .variant(ButtonVariant::Outline)
                         .size(ButtonSize::Sm)
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::EditFile))),
@@ -876,11 +876,11 @@ impl Render for SettingsView {
         };
         let reset = self.reset_button(cx);
         let nav = [
-            (Tab::Appearance, "Appearance", "◐"),
-            (Tab::Terminal, "Terminal", "›"),
-            (Tab::Safety, "Safety", "⛨"),
-            (Tab::Sessions, "Sessions", "≡"),
-            (Tab::Keys, "Keybindings", "⌨"),
+            (Tab::Appearance, "Appearance", IconName::Palette),
+            (Tab::Terminal, "Terminal", IconName::Terminal),
+            (Tab::Safety, "Safety", IconName::Shield),
+            (Tab::Sessions, "Sessions", IconName::History),
+            (Tab::Keys, "Keybindings", IconName::Keyboard),
         ];
         let problems = cx.global::<AppState>().problems.clone();
         let this = cx.entity().downgrade();
@@ -915,11 +915,11 @@ impl Render for SettingsView {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child("Settings"),
                             )
-                            .children(nav.into_iter().map(|(tab, label, glyph)| {
+                            .children(nav.into_iter().map(|(tab, label, icon)| {
                                 let active = tab == self.tab;
                                 Button::new(label)
                                     .label(label)
-                                    .icon(glyph)
+                                    .icon(icon)
                                     .variant(ButtonVariant::Ghost)
                                     .selected(active)
                                     .full_width()
@@ -934,7 +934,7 @@ impl Render for SettingsView {
                             .child(
                                 Button::new("edit-file")
                                     .label("Edit config.toml")
-                                    .icon("✎")
+                                    .icon(IconName::Pencil)
                                     .variant(ButtonVariant::Outline)
                                     .size(ButtonSize::Sm)
                                     .full_width()

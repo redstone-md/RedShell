@@ -637,7 +637,7 @@ impl Workspace {
 fn native_item(key: &str, label: &str, s: &MuxSession) -> PickerItem {
     PickerItem {
         id: format!("{key}{ID_SEP}{}", s.name),
-        glyph: "▦".into(),
+        icon: Some(IconName::LayoutGrid),
         title: s.name.clone(),
         subtitle: format!(
             "{label} · {} window{}{}",
@@ -653,7 +653,7 @@ fn native_item(key: &str, label: &str, s: &MuxSession) -> PickerItem {
 fn new_session_item(key: &str, label: &str) -> PickerItem {
     PickerItem {
         id: format!("{key}{ID_SEP}"),
-        glyph: "+".into(),
+        icon: Some(IconName::Plus),
         title: format!("New tmux session on {label}"),
         subtitle: "Creates a session and attaches it natively".into(),
         keywords: "tmux native create".into(),

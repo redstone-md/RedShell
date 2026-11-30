@@ -47,6 +47,9 @@ redshell-app ──► redshell-ui ──► redshell-theme (feature "gpui")
   ratio per child (kept in memory only).
 * **`ActiveTheme`** (ui): a GPUI global. Components read shadcn tokens from it and never use
   hard-coded colours.
+* **`Icon` / `IconName`** (ui): a small Lucide SVG set compiled into the binary and served to
+  GPUI through `redshell_ui::Assets`. Icons are painted as masks in a theme colour at a fixed
+  size scale, so they line up with text regardless of the UI font's symbol coverage.
 
 ## History storage
 

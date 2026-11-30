@@ -7,6 +7,7 @@ use gpui::{
     AnyElement, App, ClickEvent, ElementId, FontWeight, HighlightStyle, SharedString, StyledText, Window, div, px,
 };
 
+use crate::components::icon::{Icon, IconName};
 use crate::theme::{ThemeExt, alpha, space};
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
@@ -14,12 +15,12 @@ type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 #[derive(IntoElement)]
 pub struct ListItem {
     id: ElementId,
-    glyph: Option<SharedString>,
+    icon: Option<IconName>,
     title: SharedString,
     subtitle: Option<SharedString>,
     selected: bool,
     dimmed: bool,
-    accent_glyph: bool,
+    accent_icon: bool,
     end: Vec<AnyElement>,
     on_click: Option<ClickHandler>,
     dense: bool,
@@ -30,24 +31,25 @@ impl ListItem {
     pub fn new(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Self {
         Self {
             id: id.into(),
-            glyph: None,
+            icon: None,
             title: title.into(),
             subtitle: None,
             selected: false,
             dimmed: false,
-            accent_glyph: false,
+            accent_icon: false,
             end: Vec::new(),
             on_click: None,
             dense: false,
             highlights: Vec::new(),
         }
     }
-    pub fn glyph(mut self, g: impl Into<SharedString>) -> Self {
-        self.glyph = Some(g.into());
+    pub fn icon(mut self, icon: IconName) -> Self {
+        self.icon = Some(icon);
         self
     }
-    pub fn accent_glyph(mut self, a: bool) -> Self {
-        self.accent_glyph = a;
+    /// Paints the icon in the primary colour even when not selected.
+    pub fn accent_icon(mut self, a: bool) -> Self {
+        self.accent_icon = a;
         self
     }
     pub fn subtitle(mut self, s: impl Into<SharedString>) -> Self {
@@ -120,7 +122,7 @@ impl RenderOnce for ListItem {
         if let Some(handler) = self.on_click {
             row = row.on_click(handler);
         }
-        let glyph_color = if self.accent_glyph || self.selected { ui.primary } else { ui.muted_foreground };
+        let icon_color = if self.accent_icon || self.selected { ui.primary } else { ui.muted_foreground };
         let mark = HighlightStyle {
             color: Some(ui.primary.into()),
             background_color: Some(alpha(ui.primary, 0.14)),
@@ -134,18 +136,16 @@ impl RenderOnce for ListItem {
                 .with_highlights(self.highlights.into_iter().map(|r| (r, mark)))
                 .into_any_element()
         };
-        row.children(self.glyph.map(|g| {
+        row.children(self.icon.map(|icon| {
             div()
                 .flex()
                 .flex_none()
                 .items_center()
                 .justify_center()
-                .size(px(22.))
+                .size(px(24.))
                 .rounded(t.radius_sm())
                 .bg(alpha(ui.muted, 0.8))
-                .text_color(glyph_color)
-                .text_size(t.text_sm())
-                .child(g)
+                .child(Icon::new(icon).color(icon_color))
         }))
         .child(
             div()
