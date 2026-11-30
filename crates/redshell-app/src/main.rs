@@ -48,7 +48,7 @@ pub fn open_window(restore: bool, cx: &mut App) {
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
 
-    Application::new().run(|cx: &mut App| {
+    Application::new().with_assets(redshell_ui::Assets).run(|cx: &mut App| {
         let state = AppState::load();
         cx.set_global(state);
         after_settings_change(cx);
