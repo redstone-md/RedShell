@@ -87,6 +87,7 @@ Linux and Windows use Ctrl+Shift so that plain Ctrl stays with the shell. On mac
 | Go to tab N | `Alt+1…9` |
 | Copy / paste | `Ctrl+Shift+C` / `Ctrl+Shift+V` |
 | Find in terminal | `Ctrl+Shift+G` (macOS `⌘F`); `Enter` / `Shift+Enter` older / newer match, `Alt+C` case, `Alt+R` regex, `Esc` close |
+| Open link (URL or OSC 8 hyperlink) | `Ctrl`+click, underlined while `Ctrl` is held (macOS `⌘`) |
 | Previous / next prompt | `Ctrl+Shift+Z` / `Ctrl+Shift+X` (macOS `⌘↑` / `⌘↓`) |
 | Zoom | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` |
 | Settings | `Ctrl+,` |

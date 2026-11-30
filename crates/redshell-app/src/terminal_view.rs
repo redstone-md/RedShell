@@ -9,15 +9,15 @@ use futures::StreamExt as _;
 use gpui::prelude::*;
 use gpui::{
     App, Bounds, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Font, FontFallbacks, FontStyle,
-    FontWeight, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
-    ScrollDelta, ScrollWheelEvent, SharedString, StrikethroughStyle, Subscription, Task, TextRun, UnderlineStyle,
-    Window, canvas, div, fill, font, point, px, size,
+    FontWeight, Hsla, KeyDownEvent, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, ScrollDelta, ScrollWheelEvent, SharedString, StrikethroughStyle, Subscription, Task,
+    TextRun, UnderlineStyle, Window, canvas, div, fill, font, point, px, size,
 };
 use redshell_core::settings::CursorStyle;
 use redshell_core::{LaunchKind, LaunchProfile, SessionId};
 use redshell_terminal::{
-    CursorShape, ExternalFeed, ExternalIo, GridSize, KeyMods, SearchDirection, SearchQuery, Snapshot, SnapshotOptions,
-    TermMode, Terminal, TerminalEvent, TerminalOptions, encode_key, encode_mouse,
+    CursorShape, ExternalFeed, ExternalIo, GridSize, KeyMods, Link, SearchDirection, SearchQuery, Snapshot,
+    SnapshotOptions, TermMode, Terminal, TerminalEvent, TerminalOptions, encode_key, encode_mouse,
 };
 use redshell_ui::{ThemeExt, alpha};
 
@@ -100,6 +100,7 @@ struct PaintStyle {
     selection_hint: Hsla,
     match_bg: Hsla,
     match_outline: Hsla,
+    link: Hsla,
 }
 
 pub struct TerminalView {
@@ -123,6 +124,8 @@ pub struct TerminalView {
     pub active_in_tab: bool,
     palette_theme: String,
     find: Option<(Entity<FindBar>, Subscription)>,
+    /// Link under the mouse while the open-link modifier is held.
+    hover_link: Option<Link>,
     /// Debounced search for the query being typed.
     find_task: Option<Task<()>>,
     _tasks: Vec<Task<()>>,
@@ -230,6 +233,7 @@ impl TerminalView {
             active_in_tab: true,
             palette_theme: cx.theme().theme.id.clone(),
             find: None,
+            hover_link: None,
             find_task: None,
             _tasks: tasks,
         }
@@ -558,6 +562,13 @@ impl TerminalView {
         let Some(t) = self.terminal.clone() else { return };
         let layout = self.layout.get();
         let (line, col, right) = layout.cell_at(ev.position);
+        if ev.button == MouseButton::Left
+            && link_modifier(&ev.modifiers)
+            && let Some(link) = t.link_at(line, col)
+        {
+            cx.open_url(&link.uri);
+            return;
+        }
         if self.mouse_mode(ev.modifiers.shift) && ev.button == MouseButton::Left {
             let mods = KeyMods { ctrl: ev.modifiers.control, alt: ev.modifiers.alt, shift: false };
             t.write(&encode_mouse(redshell_terminal::MouseButton::Left, col, line, true, false, mods));
@@ -585,7 +596,32 @@ impl TerminalView {
         cx.notify();
     }
 
+    /// Underlines the link under the mouse while Ctrl (⌘ on macOS) is held.
+    fn update_hover(&mut self, pos: Point<Pixels>, modifiers: &Modifiers, cx: &mut Context<Self>) {
+        let layout = self.layout.get();
+        let inside = pos.x >= layout.origin.x
+            && pos.y >= layout.origin.y
+            && pos.x < layout.origin.x + layout.cell_width * layout.cols as f32
+            && pos.y < layout.origin.y + layout.line_height * layout.rows as f32;
+        let link = match &self.terminal {
+            Some(t) if inside && link_modifier(modifiers) => {
+                let (line, col, _) = layout.cell_at(pos);
+                t.link_at(line, col)
+            }
+            _ => None,
+        };
+        if link != self.hover_link {
+            self.hover_link = link;
+            cx.notify();
+        }
+    }
+
+    fn on_modifiers_changed(&mut self, ev: &ModifiersChangedEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.update_hover(window.mouse_position(), &ev.modifiers, cx);
+    }
+
     fn on_mouse_move(&mut self, ev: &MouseMoveEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        self.update_hover(ev.position, &ev.modifiers, cx);
         if !self.selecting || ev.pressed_button != Some(MouseButton::Left) {
             return;
         }
@@ -679,8 +715,14 @@ impl TerminalView {
             selection_hint: alpha(cx.theme().ui().primary, 0.8),
             match_bg: alpha(cx.theme().ui().primary, 0.3),
             match_outline: cx.theme().ui().primary.into(),
+            link: cx.theme().ui().primary.into(),
         }
     }
+}
+
+/// Ctrl+click opens links (⌘+click on macOS), like most terminals.
+fn link_modifier(m: &Modifiers) -> bool {
+    if cfg!(target_os = "macos") { m.platform } else { m.control && !m.alt }
 }
 
 fn short_path(path: &str) -> String {
@@ -694,6 +736,7 @@ fn paint_grid(
     snap: &Snapshot,
     style: &PaintStyle,
     layout: Layout,
+    link: Option<&Link>,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -814,6 +857,16 @@ fn paint_grid(
         }
     }
 
+    if let Some(link) = link {
+        for &(line, from, to) in &link.spans {
+            let r = cell_rect(line, from, to - from);
+            window.paint_quad(fill(
+                Bounds::new(point(r.origin.x, r.origin.y + lh - px(2.)), size(r.size.width, px(1.))),
+                style.link,
+            ));
+        }
+    }
+
     // Scroll position indicator.
     if snap.display_offset > 0 && snap.history_size > 0 {
         let total = (snap.history_size + snap.rows) as f32;
@@ -845,6 +898,7 @@ impl Render for TerminalView {
         let layout_cell = self.layout.clone();
         let terminal = self.terminal.clone();
         let bell = self.bell_until.is_some();
+        let hover_link = self.hover_link.clone();
 
         let grid = canvas(
             {
@@ -883,7 +937,7 @@ impl Render for TerminalView {
             move |bounds, (layout, snapshot), window, cx| {
                 layout_cell.set(layout);
                 if let Some(snap) = snapshot {
-                    paint_grid(bounds, &snap, &style, layout, window, cx);
+                    paint_grid(bounds, &snap, &style, layout, hover_link.as_ref(), window, cx);
                 }
             },
         )
@@ -985,12 +1039,13 @@ impl Render for TerminalView {
             .relative()
             .size_full()
             .overflow_hidden()
-            .cursor(gpui::CursorStyle::IBeam)
+            .cursor(if self.hover_link.is_some() { gpui::CursorStyle::PointingHand } else { gpui::CursorStyle::IBeam })
             .on_key_down(cx.listener(Self::on_key_down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::on_mouse_down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_modifiers_changed(cx.listener(Self::on_modifiers_changed))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_scroll_wheel(cx.listener(Self::on_scroll))
             .child(grid)

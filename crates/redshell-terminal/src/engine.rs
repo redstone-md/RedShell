@@ -20,6 +20,7 @@ use redshell_core::{CommandSpec, SessionObserver};
 use redshell_theme::TerminalPalette;
 
 use crate::input::{InputModes, encode_paste};
+use crate::links::{self, Link};
 use crate::output::{OutputParser, Parsed, prompt_lines};
 use crate::search::{self, SearchDirection, SearchQuery, SearchStatus};
 use crate::snapshot::{Snapshot, SnapshotOptions, build_snapshot};
@@ -279,6 +280,8 @@ pub struct Terminal {
     feed_parser: Mutex<OutputParser>,
     /// Active find-in-scrollback pattern.
     search: Mutex<Option<RegexSearch>>,
+    /// URL detector, built on first hover.
+    urls: Mutex<Option<RegexSearch>>,
 }
 
 impl Terminal {
@@ -313,6 +316,7 @@ impl Terminal {
             exited: Arc::new(AtomicBool::new(true)),
             feed_parser: Mutex::new(OutputParser::default()),
             search: Mutex::new(None),
+            urls: Mutex::new(None),
         };
         if let Some(prelude) = opts.prelude.take() {
             this.feed(&prelude);
@@ -355,6 +359,7 @@ impl Terminal {
             exited,
             feed_parser: Mutex::new(OutputParser::default()),
             search: Mutex::new(None),
+            urls: Mutex::new(None),
         };
         Ok((this, ExternalFeed(tx)))
     }
@@ -420,6 +425,7 @@ impl Terminal {
             exited,
             feed_parser: Mutex::new(OutputParser::default()),
             search: Mutex::new(None),
+            urls: Mutex::new(None),
         })
     }
 
@@ -641,6 +647,14 @@ impl Terminal {
 
     pub fn selection_text(&self) -> Option<String> {
         self.term.lock().selection_to_string().filter(|s| !s.is_empty())
+    }
+
+    /// The OSC 8 hyperlink or detected URL at a viewport cell.
+    pub fn link_at(&self, line: usize, col: usize) -> Option<Link> {
+        let term = self.term.lock();
+        let point = Self::grid_point(&term, line, col);
+        let mut urls = self.urls.lock();
+        links::link_at(&term, point, urls.get_or_insert_with(links::url_regex))
     }
 
     // ----- text extraction --------------------------------------------------

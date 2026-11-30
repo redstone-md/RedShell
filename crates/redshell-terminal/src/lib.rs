@@ -8,12 +8,14 @@
 //!   source (tmux control mode) instead of a PTY.
 //! * [`snapshot`] turns the grid into colour-resolved segments for painting.
 //! * [`search`] finds text in the scrollback (literal or regex).
+//! * [`links`] finds OSC 8 hyperlinks and URLs under the mouse.
 //! * [`input`] encodes keys and pastes into xterm byte sequences.
 //! * [`osc`] picks up shell integration marks (OSC 7 / OSC 133); prompt
 //!   positions are kept in the grid for prompt-to-prompt navigation.
 
 pub mod engine;
 pub mod input;
+pub mod links;
 pub mod osc;
 mod output;
 pub mod search;
@@ -21,6 +23,7 @@ pub mod snapshot;
 
 pub use engine::{ExternalFeed, ExternalIo, GridSize, Terminal, TerminalEvent, TerminalOptions, strip_prompt};
 pub use input::{InputModes, KeyMods, MouseButton, encode_key, encode_mouse, encode_paste};
+pub use links::Link;
 pub use search::{SearchDirection, SearchQuery, SearchStatus};
 pub use snapshot::{BgSpan, CursorShape, CursorState, MatchSpan, Segment, Snapshot, SnapshotOptions};
 
