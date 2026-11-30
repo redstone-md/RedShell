@@ -100,8 +100,9 @@ pub fn modal_header(title: impl Into<SharedString>, description: Option<SharedSt
         .children(description.map(|d| div().text_size(t.text_sm()).text_color(ui.muted_foreground).child(d)))
 }
 
-/// Footer with right-aligned actions.
-pub fn modal_footer(children: Vec<AnyElement>, hint: Option<SharedString>, cx: &App) -> impl IntoElement {
+/// Footer with right-aligned actions and an optional hint (e.g.
+/// [`key_hints`](crate::key_hints)) on the left.
+pub fn modal_footer(children: Vec<AnyElement>, hint: Option<AnyElement>, cx: &App) -> impl IntoElement {
     let t = cx.theme();
     let ui = *t.ui();
     div()
@@ -109,11 +110,11 @@ pub fn modal_footer(children: Vec<AnyElement>, hint: Option<SharedString>, cx: &
         .items_center()
         .gap(px(8.))
         .px(px(24.))
-        .py(px(16.))
-        .mt(px(8.))
+        .py(px(14.))
+        .mt(px(16.))
         .border_t_1()
         .border_color(ui.border)
         .bg(alpha(ui.muted, 0.35))
-        .child(div().flex_1().text_size(t.text_xs()).text_color(ui.muted_foreground).children(hint))
+        .child(div().flex_1().min_w_0().text_size(t.text_xs()).text_color(ui.muted_foreground).children(hint))
         .children(children)
 }

@@ -9,6 +9,7 @@ use gpui::{
     App, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, KeyDownEvent, SharedString, Window, div, px,
 };
 
+use crate::components::icon::{Icon, IconName};
 use crate::theme::ThemeExt;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,7 +31,7 @@ pub struct TextInput {
     caret: usize,
     placeholder: SharedString,
     masked: bool,
-    prefix: Option<SharedString>,
+    prefix: Option<IconName>,
 }
 
 impl EventEmitter<InputEvent> for TextInput {}
@@ -58,8 +59,8 @@ impl TextInput {
         self
     }
 
-    pub fn prefix(mut self, p: impl Into<SharedString>) -> Self {
-        self.prefix = Some(p.into());
+    pub fn prefix(mut self, icon: IconName) -> Self {
+        self.prefix = Some(icon);
         self
     }
 
@@ -220,7 +221,7 @@ impl Render for TextInput {
             .text_size(t.ui_size)
             .text_color(ui.foreground)
             .cursor_text()
-            .children(self.prefix.clone().map(|p| div().text_color(ui.muted_foreground).child(p)))
+            .children(self.prefix.map(|icon| Icon::new(icon).color(ui.muted_foreground)))
             .child(body)
     }
 }

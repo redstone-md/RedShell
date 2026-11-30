@@ -896,9 +896,7 @@ impl Workspace {
         let picker = cx.new(|cx| {
             let mut p = Picker::new(kind, title, placeholder, items, window, cx);
             if kind == PickerKind::History {
-                p = p.with_item_actions(
-                    "↵ view · ctrl+↵ restore live · alt+p pin · alt+↵ new window · shift+del delete · esc close",
-                );
+                p = p.with_item_actions();
             }
             if let Some(id) = &select {
                 p.select_id(id);
@@ -1971,15 +1969,7 @@ impl CommandTarget for Workspace {
             "session.history" if cx.global::<AppState>().history.is_none() => self.history_disabled_toast(cx),
             "session.history" => {
                 let items = self.history_items(cx);
-                self.open_picker(
-                    PickerKind::History,
-                    "Session history",
-                    "Filter sessions… (↵ view, ctrl+↵ restore)",
-                    items,
-                    None,
-                    window,
-                    cx,
-                );
+                self.open_picker(PickerKind::History, "Session history", "Filter sessions…", items, None, window, cx);
             }
             "session.export" => {
                 let state = cx.global::<AppState>();

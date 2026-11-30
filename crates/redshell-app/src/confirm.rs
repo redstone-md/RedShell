@@ -7,7 +7,9 @@ use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent, SharedString, Subscription, Window, div,
     px,
 };
-use redshell_ui::{Button, ButtonVariant, InputEvent, Modal, TextInput, ThemeExt, modal_footer, modal_header};
+use redshell_ui::{
+    Button, ButtonVariant, InputEvent, Modal, TextInput, ThemeExt, key_hints, modal_footer, modal_header,
+};
 
 /// What happens when the user confirms.
 #[derive(Debug, Clone, PartialEq)]
@@ -145,11 +147,8 @@ impl Render for ConfirmDialog {
         let ok = self.word_ok(cx);
         let t = cx.theme().clone();
         let ui = *t.ui();
-        let shortcut = if cfg!(target_os = "macos") {
-            "⌘↵ to confirm · ↵/esc cancel"
-        } else {
-            "Ctrl+↵ to confirm · ↵/esc cancel"
-        };
+        let confirm_key = if cfg!(target_os = "macos") { "cmd-enter" } else { "ctrl-enter" };
+        let shortcut = key_hints([(confirm_key, "confirm"), ("escape", "cancel")], cx).into_any_element();
         let this = cx.entity().downgrade();
         let this2 = this.clone();
         let alternative = self.alternative.clone().map(|(label, action)| {
@@ -189,7 +188,7 @@ impl Render for ConfirmDialog {
                         })
                         .into_any_element()])
                     .collect(),
-                    Some(shortcut.into()),
+                    Some(shortcut),
                     cx,
                 ))
                 .text_color(ui.popover_foreground),

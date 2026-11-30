@@ -9,7 +9,7 @@ use gpui::{
 use redshell_core::fuzzy;
 use redshell_ui::{
     Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, IconName, InputEvent, Kbd, ListItem, Modal, TextInput,
-    ThemeExt,
+    ThemeExt, key_hints,
 };
 
 /// What a picker is choosing (tells the owner how to interpret ids).
@@ -130,7 +130,8 @@ pub struct Picker {
     items: Vec<PickerItem>,
     filtered: Vec<usize>,
     selected: usize,
-    hint: SharedString,
+    /// Footer key hints: (keystroke, label).
+    hints: Vec<(&'static str, &'static str)>,
     scroll: ScrollHandle,
     item_actions: bool,
     _sub: Subscription,
@@ -154,7 +155,7 @@ impl Picker {
         cx: &mut Context<Self>,
     ) -> Self {
         let placeholder = placeholder.to_owned();
-        let input = cx.new(|cx| TextInput::new(cx).placeholder(placeholder).prefix("›"));
+        let input = cx.new(|cx| TextInput::new(cx).placeholder(placeholder).prefix(IconName::Search));
         let sub = cx.subscribe_in(&input, window, Self::on_input);
         input.read(cx).focus(window);
         let filtered = (0..items.len()).collect();
@@ -165,7 +166,7 @@ impl Picker {
             items,
             filtered,
             selected: 0,
-            hint: "↑↓ navigate · ↵ select · esc close".into(),
+            hints: vec![("up down", "navigate"), ("enter", "select"), ("escape", "close")],
             scroll: ScrollHandle::new(),
             item_actions: false,
             _sub: sub,
@@ -173,9 +174,15 @@ impl Picker {
     }
 
     /// Enables pin / delete / open-in-new-window on items (keys and buttons).
-    pub fn with_item_actions(mut self, hint: impl Into<SharedString>) -> Self {
+    pub fn with_item_actions(mut self) -> Self {
         self.item_actions = true;
-        self.hint = hint.into();
+        self.hints = vec![
+            ("enter", "view"),
+            (if cfg!(target_os = "macos") { "cmd-enter" } else { "ctrl-enter" }, "restore live"),
+            (ItemAction::TogglePin.key(), "pin"),
+            (ItemAction::OpenInNewWindow.key(), "new window"),
+            (ItemAction::Delete.key(), "delete"),
+        ];
         self
     }
 
@@ -348,9 +355,7 @@ impl Render for Picker {
                     .py(px(8.))
                     .border_t_1()
                     .border_color(ui.border)
-                    .text_size(t.text_xs())
-                    .text_color(ui.muted_foreground)
-                    .child(self.hint.clone()),
+                    .child(key_hints(self.hints.iter().copied(), cx)),
             )
     }
 }

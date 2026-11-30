@@ -10,7 +10,7 @@ use gpui::{
 };
 use redshell_core::SessionId;
 use redshell_history::{HistoryStore, HitKind, SearchHit, SessionRecord};
-use redshell_ui::{Badge, BadgeVariant, IconName, InputEvent, Kbd, ListItem, Modal, TextInput, ThemeExt};
+use redshell_ui::{Badge, BadgeVariant, IconName, InputEvent, ListItem, Modal, TextInput, ThemeExt, key_hints};
 
 use crate::picker::ItemAction;
 
@@ -86,7 +86,9 @@ impl SessionSearch {
     ) -> Self {
         store.flush();
         let input = cx.new(|cx| {
-            TextInput::new(cx).placeholder("Search output, commands and titles of every session…").prefix("⌕")
+            TextInput::new(cx)
+                .placeholder("Search output, commands and titles of every session…")
+                .prefix(IconName::Search)
         });
         input.update(cx, |i, cx| i.set_value(query, cx));
         let sub = cx.subscribe_in(&input, window, Self::on_input);
@@ -292,40 +294,20 @@ impl Render for SessionSearch {
                     .border_color(ui.border)
                     .text_size(t.text_xs())
                     .text_color(ui.muted_foreground)
-                    .child(div().flex().gap(px(6.)).items_center().child(Kbd::new("enter")).child("view recording"))
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(6.))
-                            .items_center()
-                            .child(Kbd::new(if cfg!(target_os = "macos") { "cmd-enter" } else { "ctrl-enter" }))
-                            .child("restore as live session"),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(6.))
-                            .items_center()
-                            .child(Kbd::new(ItemAction::TogglePin.key()))
-                            .child("pin"),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(6.))
-                            .items_center()
-                            .child(Kbd::new(ItemAction::OpenInNewWindow.key()))
-                            .child("new window"),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(6.))
-                            .items_center()
-                            .child(Kbd::new(ItemAction::Delete.key()))
-                            .child("delete"),
-                    )
-                    .child(div().flex().gap(px(6.)).items_center().child(Kbd::new("escape")).child("close")),
+                    .child(key_hints(
+                        [
+                            ("enter", "view recording"),
+                            (
+                                if cfg!(target_os = "macos") { "cmd-enter" } else { "ctrl-enter" },
+                                "restore as live session",
+                            ),
+                            (ItemAction::TogglePin.key(), "pin"),
+                            (ItemAction::OpenInNewWindow.key(), "new window"),
+                            (ItemAction::Delete.key(), "delete"),
+                            ("escape", "close"),
+                        ],
+                        cx,
+                    )),
             )
     }
 }

@@ -11,7 +11,7 @@ pub use components::badge::{Badge, BadgeVariant};
 pub use components::button::{Button, ButtonSize, ButtonVariant};
 pub use components::controls::{Segmented, Stepper, Switch, section_label, separator, setting_row};
 pub use components::icon::{Assets, Icon, IconName, IconSize};
-pub use components::kbd::{Kbd, pretty_keys};
+pub use components::kbd::{Kbd, key_hints, pretty_keys};
 pub use components::list_item::ListItem;
 pub use components::modal::{Modal, modal_footer, modal_header};
 pub use components::text_input::{InputEvent, TextInput};
