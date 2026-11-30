@@ -14,7 +14,7 @@ use alacritty_terminal::event::EventListener;
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::term::Term;
-use alacritty_terminal::term::cell::{Cell, Hyperlink};
+use alacritty_terminal::term::cell::{Cell, Flags, Hyperlink};
 use alacritty_terminal::vte::ansi::Processor;
 
 use crate::osc::{OscEvent, OscScanner};
@@ -132,17 +132,33 @@ pub(crate) fn prompt_lines<T>(term: &Term<T>) -> Vec<Line> {
     out
 }
 
+/// Characters of cells `from..to` on `line`: spacer cells after wide glyphs
+/// are skipped and combining characters kept.
+pub(crate) fn row_text<T>(term: &Term<T>, line: Line, from: usize, to: usize) -> String {
+    let row = &term.grid()[line];
+    let mut out = String::new();
+    for c in from..to.min(term.columns()) {
+        let cell = &row[Column(c)];
+        if cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
+            continue;
+        }
+        out.push(cell.c);
+        if let Some(zw) = cell.zerowidth() {
+            out.extend(zw);
+        }
+    }
+    out
+}
+
 /// Text in the grid from `start` up to `end` (exclusive column on the last
 /// line), with trailing blanks of each row removed.
 pub(crate) fn text_between<T>(term: &Term<T>, start: Point, end: Point) -> String {
     let mut out = String::new();
     let mut line = start.line;
     while line <= end.line && line <= term.bottommost_line() {
-        let row = &term.grid()[line];
         let from = if line == start.line { start.column.0 } else { 0 };
         let to = if line == end.line && end.column.0 > 0 { end.column.0 } else { term.columns() };
-        let text: String = (from..to.min(term.columns())).map(|c| row[Column(c)].c).collect();
-        out.push_str(text.trim_end());
+        out.push_str(row_text(term, line, from, to).trim_end());
         line += 1;
     }
     out.trim().to_owned()
@@ -175,6 +191,14 @@ mod tests {
             events,
             vec![Parsed::PromptStart, Parsed::Command("echo hi".into()), Parsed::CommandFinished(Some(0))]
         );
+    }
+
+    #[test]
+    fn wide_glyphs_have_no_spacers_in_commands() {
+        let mut t = term(40, 5);
+        let mut p = OutputParser::default();
+        let events = run(&mut p, &mut t, "$ \x1b]133;B\x07echo 日本 e\u{301}\r\n\x1b]133;C\x07".as_bytes());
+        assert_eq!(events, vec![Parsed::Command("echo 日本 e\u{301}".into())]);
     }
 
     #[test]

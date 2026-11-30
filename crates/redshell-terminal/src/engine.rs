@@ -21,7 +21,7 @@ use redshell_theme::TerminalPalette;
 
 use crate::input::{InputModes, encode_paste};
 use crate::links::{self, Link};
-use crate::output::{OutputParser, Parsed, prompt_lines};
+use crate::output::{OutputParser, Parsed, prompt_lines, row_text};
 use crate::search::{self, SearchDirection, SearchQuery, SearchStatus};
 use crate::snapshot::{Snapshot, SnapshotOptions, build_snapshot};
 
@@ -661,8 +661,7 @@ impl Terminal {
 
     /// Text of one grid line (negative = scrollback).
     fn line_text(term: &Term<Listener>, line: Line) -> String {
-        let row = &term.grid()[line];
-        let mut s: String = (0..term.columns()).map(|c| row[Column(c)].c).collect();
+        let mut s = row_text(term, line, 0, term.columns());
         let trimmed = s.trim_end().len();
         s.truncate(trimmed);
         s
@@ -838,7 +837,9 @@ mod tests {
         for i in 0..10 {
             t.feed(format!("line{i}\r\n").as_bytes());
         }
+        t.feed("日本語\r\n".as_bytes());
         let text = t.plain_text();
+        assert!(text.ends_with("\n日本語"));
         assert!(text.starts_with("line0"));
         assert!(text.contains("line9"));
     }
