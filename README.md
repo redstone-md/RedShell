@@ -45,8 +45,10 @@ screen sessions natively, and makes it hard to close something by accident.
 | **Split panes** | **Command palette** |
 | ![Theme grid in Settings](docs/screenshots/themes.png) | ![Full-text search across all recorded sessions](docs/screenshots/search.png) |
 | **Themes** | **Search across sessions** |
-| ![tmux session manager](docs/screenshots/mux.png) | |
-| **tmux / screen manager** | |
+| ![tmux session manager](docs/screenshots/mux.png) | ![In-pane find with highlighted matches](docs/screenshots/find.png) |
+| **tmux / screen manager** | **Find in terminal** |
+| ![RedShell Light theme with split panes](docs/screenshots/light.png) | |
+| **Light theme** | |
 
 Screenshots are taken headlessly with [`scripts/screenshot.sh`](scripts/screenshot.sh).
 
