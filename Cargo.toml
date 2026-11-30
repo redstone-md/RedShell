@@ -6,6 +6,7 @@ members = [
     "crates/redshell-terminal",
     "crates/redshell-history",
     "crates/redshell-remote",
+    "crates/redshell-agents",
 ]
 
 [workspace.package]

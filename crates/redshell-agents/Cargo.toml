@@ -1,0 +1,10 @@
+[package]
+name = "redshell-agents"
+description = "AI coding agent integration (Claude Code, Codex, Gemini CLI, Aider, ...)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+redshell-core.workspace = true
+which.workspace = true
