@@ -78,6 +78,9 @@ pub struct Snapshot {
     /// Find-in-scrollback matches on screen.
     pub matches: Vec<MatchSpan>,
     pub cursor: Option<CursorState>,
+    /// Viewport cell of the cursor even while it is hidden or blinking off
+    /// (`None` when scrolled out of view); anchors IME pre-edit text.
+    pub cursor_pos: Option<(usize, usize)>,
     pub default_bg: Rgba,
     pub default_fg: Rgba,
     pub display_offset: usize,
@@ -269,6 +272,11 @@ pub fn build_snapshot<T: alacritty_terminal::event::EventListener>(
         segs.push(Segment { col, cells: width, text, fg, bold, italic, underline, strikethrough });
     }
 
+    let cursor_pos = {
+        let p = content.cursor.point;
+        let viewport_line = p.line.0 + display_offset as i32;
+        (0..rows as i32).contains(&viewport_line).then_some((viewport_line as usize, p.column.0))
+    };
     let cursor = {
         let c = content.cursor;
         let viewport_line = c.point.line.0 + display_offset as i32;
@@ -303,6 +311,7 @@ pub fn build_snapshot<T: alacritty_terminal::event::EventListener>(
         backgrounds,
         matches,
         cursor,
+        cursor_pos,
         default_bg,
         default_fg,
         display_offset,

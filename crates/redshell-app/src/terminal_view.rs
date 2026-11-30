@@ -2,16 +2,18 @@
 //! events into PTY bytes.
 
 use std::cell::Cell;
+use std::ops::Range;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use futures::StreamExt as _;
 use gpui::prelude::*;
 use gpui::{
-    App, Bounds, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Font, FontFallbacks, FontStyle,
-    FontWeight, Hsla, KeyDownEvent, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, ScrollDelta, ScrollWheelEvent, SharedString, StrikethroughStyle, Subscription, Task,
-    TextRun, UnderlineStyle, Window, canvas, div, fill, font, point, px, size,
+    App, Bounds, ClipboardItem, Context, ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle,
+    Focusable, Font, FontFallbacks, FontStyle, FontWeight, Hsla, KeyDownEvent, Modifiers, ModifiersChangedEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta, ScrollWheelEvent,
+    SharedString, StrikethroughStyle, Subscription, Task, TextRun, UTF16Selection, UnderlineStyle, Window, canvas, div,
+    fill, font, point, px, size,
 };
 use redshell_core::settings::CursorStyle;
 use redshell_core::{LaunchKind, LaunchProfile, SessionId};
@@ -71,6 +73,8 @@ struct Layout {
     line_height: Pixels,
     cols: usize,
     rows: usize,
+    /// Viewport cell of the cursor (IME candidate window anchor).
+    cursor: Option<(usize, usize)>,
 }
 
 impl Layout {
@@ -126,6 +130,8 @@ pub struct TerminalView {
     find: Option<(Entity<FindBar>, Subscription)>,
     /// Link under the mouse while the open-link modifier is held.
     hover_link: Option<Link>,
+    /// IME composition in progress (pre-edit text), drawn at the cursor.
+    marked: Option<String>,
     /// Debounced search for the query being typed.
     find_task: Option<Task<()>>,
     _tasks: Vec<Task<()>>,
@@ -234,6 +240,7 @@ impl TerminalView {
             palette_theme: cx.theme().theme.id.clone(),
             find: None,
             hover_link: None,
+            marked: None,
             find_task: None,
             _tasks: tasks,
         }
@@ -532,6 +539,14 @@ impl TerminalView {
         if !self.is_alive() {
             return;
         }
+        // Text-producing keys are left to the platform, which delivers them
+        // (and IME/dead-key compositions) exactly once through
+        // `EntityInputHandler::replace_text_in_range`. While a composition is
+        // in progress, every unmodified key belongs to the input method.
+        let plain = !m.control && !m.alt && !m.function;
+        if plain && (self.marked.is_some() || k.key_char.as_deref().is_some_and(is_text)) {
+            return;
+        }
         let mods = KeyMods { ctrl: m.control, alt: m.alt, shift: m.shift };
         let key = k.key.as_str();
         let Some(bytes) = encode_key(key, k.key_char.as_deref(), mods, terminal.input_modes()) else { return };
@@ -720,6 +735,11 @@ impl TerminalView {
     }
 }
 
+/// Printable text (no control characters), as produced by a plain key.
+fn is_text(s: &str) -> bool {
+    !s.is_empty() && !s.chars().any(char::is_control)
+}
+
 /// Ctrl+click opens links (⌘+click on macOS), like most terminals.
 fn link_modifier(m: &Modifiers) -> bool {
     if cfg!(target_os = "macos") { m.platform } else { m.control && !m.alt }
@@ -730,13 +750,21 @@ fn short_path(path: &str) -> String {
     if !home.is_empty() && path.starts_with(&home) { format!("~{}", &path[home.len()..]) } else { path.to_owned() }
 }
 
+/// View state painted on top of the grid.
+struct FrameExtras {
+    /// Hovered link to underline.
+    link: Option<Link>,
+    /// IME pre-edit text.
+    marked: Option<String>,
+}
+
 /// Paints one frame of the grid.
 fn paint_grid(
     bounds: Bounds<Pixels>,
     snap: &Snapshot,
     style: &PaintStyle,
     layout: Layout,
-    link: Option<&Link>,
+    extras: &FrameExtras,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -857,7 +885,24 @@ fn paint_grid(
         }
     }
 
-    if let Some(link) = link {
+    // IME pre-edit text, underlined, over the cursor cell.
+    if let (Some(text), Some((line, col))) = (extras.marked.as_deref(), layout.cursor) {
+        let color: Hsla = snap.default_fg.into();
+        let run = TextRun {
+            len: text.len(),
+            font: style.font.clone(),
+            color,
+            background_color: None,
+            underline: Some(UnderlineStyle { thickness: px(1.), color: Some(color), wavy: false }),
+            strikethrough: None,
+        };
+        let shaped = window.text_system().shape_line(text.to_owned().into(), style.font_size, &[run], None);
+        let at = point(origin.x + cw * col as f32, origin.y + lh * line as f32);
+        window.paint_quad(fill(Bounds::new(at, size(shaped.width.max(cw), lh)), Hsla::from(snap.default_bg)));
+        let _ = shaped.paint(at, lh, window, cx);
+    }
+
+    if let Some(link) = &extras.link {
         for &(line, from, to) in &link.spans {
             let r = cell_rect(line, from, to - from);
             window.paint_quad(fill(
@@ -884,6 +929,94 @@ fn paint_grid(
     }
 }
 
+/// Text input from the platform: typed characters, IME commits and
+/// pre-edit (marked) text. The terminal has no editable document, so ranges
+/// only ever refer to the marked text.
+impl EntityInputHandler for TerminalView {
+    fn text_for_range(
+        &mut self,
+        range: Range<usize>,
+        adjusted_range: &mut Option<Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let marked = self.marked.as_deref()?;
+        let units: Vec<u16> = marked.encode_utf16().collect();
+        let range = range.start.min(units.len())..range.end.min(units.len());
+        *adjusted_range = Some(range.clone());
+        Some(String::from_utf16_lossy(&units[range]))
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        let end = self.marked.as_deref().map_or(0, |m| m.encode_utf16().count());
+        Some(UTF16Selection { range: end..end, reversed: false })
+    }
+
+    fn marked_text_range(&self, _window: &mut Window, _cx: &mut Context<Self>) -> Option<Range<usize>> {
+        self.marked.as_deref().map(|m| 0..m.encode_utf16().count())
+    }
+
+    fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.marked.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        _range: Option<Range<usize>>,
+        text: &str,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.marked = None;
+        if !text.is_empty() {
+            self.send_text(text);
+        }
+        cx.notify();
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _range: Option<Range<usize>>,
+        new_text: &str,
+        _new_selected_range: Option<Range<usize>>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.marked = (!new_text.is_empty()).then(|| new_text.to_owned());
+        cx.notify();
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        _element_bounds: Bounds<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        let layout = self.layout.get();
+        let (line, col) = layout.cursor?;
+        let x = layout.origin.x + layout.cell_width * (col + range_utf16.start) as f32;
+        let y = layout.origin.y + layout.line_height * line as f32;
+        Some(Bounds::new(point(x, y), size(layout.cell_width, layout.line_height)))
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _point: Point<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        None
+    }
+}
+
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.theme().clone();
@@ -898,7 +1031,9 @@ impl Render for TerminalView {
         let layout_cell = self.layout.clone();
         let terminal = self.terminal.clone();
         let bell = self.bell_until.is_some();
-        let hover_link = self.hover_link.clone();
+        let extras = FrameExtras { link: self.hover_link.clone(), marked: self.marked.clone() };
+        let entity = cx.entity();
+        let focus = self.focus.clone();
 
         let grid = canvas(
             {
@@ -921,6 +1056,7 @@ impl Render for TerminalView {
                         line_height,
                         cols,
                         rows,
+                        cursor: None,
                     };
                     let snapshot = terminal.as_ref().map(|t| {
                         t.resize(GridSize {
@@ -935,9 +1071,12 @@ impl Render for TerminalView {
                 }
             },
             move |bounds, (layout, snapshot), window, cx| {
+                window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx);
                 layout_cell.set(layout);
                 if let Some(snap) = snapshot {
-                    paint_grid(bounds, &snap, &style, layout, hover_link.as_ref(), window, cx);
+                    let layout = Layout { cursor: snap.cursor_pos, ..layout };
+                    layout_cell.set(layout);
+                    paint_grid(bounds, &snap, &style, layout, &extras, window, cx);
                 }
             },
         )

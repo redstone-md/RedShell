@@ -74,6 +74,12 @@ the replay because tmux and screen redraw themselves on attach.
 3. Paint background spans, find matches, the block cursor, text segments and the bar, underline or hollow
    cursor, then the scroll indicator and the dimming of inactive panes.
 
+Keyboard input has two paths. Keys that encode to escape sequences or control bytes (arrows,
+Enter, Ctrl/Alt chords) are handled on key-down. Keys that produce text are left to the
+platform, which delivers them, IME commits and dead-key compositions exactly once through
+`TerminalView`'s `EntityInputHandler`; pre-edit text is drawn underlined at the cursor and the
+IME candidate window is anchored there.
+
 Find-in-terminal (`search.rs`) runs alacritty's lazy-DFA regex over the scrollback. The focused
 match is the grid selection, so alacritty keeps it in place while output scrolls, and the
 snapshot carries the visible matches.
