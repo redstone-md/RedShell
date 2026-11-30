@@ -56,10 +56,11 @@ impl ActiveTheme {
         self.ui_size - px(2.)
     }
 
-    /// Overlay used behind modals.
+    /// Scrim behind modals: strong enough that terminal text behind an
+    /// overlay recedes instead of competing with it.
     pub fn backdrop(&self) -> Hsla {
         let base =
-            if self.theme.is_dark() { Rgba::new(0.0, 0.0, 0.0, 0.55) } else { Rgba::new(0.05, 0.05, 0.08, 0.35) };
+            if self.theme.is_dark() { Rgba::new(0.0, 0.0, 0.0, 0.72) } else { Rgba::new(0.04, 0.04, 0.07, 0.45) };
         base.into()
     }
 
