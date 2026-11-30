@@ -876,6 +876,22 @@ mod tests {
     }
 
     #[test]
+    fn osc52_copy_and_bracketed_paste_mode() {
+        let t = Terminal::detached(opts());
+        t.feed(b"\x1b]52;c;aGVsbG8gd29ybGQ=\x07");
+        let events: Vec<_> = t.events().try_iter().collect();
+        assert!(events.contains(&TerminalEvent::ClipboardStore("hello world".into())), "{events:?}");
+        // Reading the clipboard back (OSC 52 query) is not allowed.
+        t.feed(b"\x1b]52;c;?\x07");
+        assert!(!t.events().try_iter().any(|e| matches!(e, TerminalEvent::ClipboardStore(_))));
+
+        assert!(!t.input_modes().bracketed_paste);
+        t.feed(b"\x1b[?2004h");
+        assert!(t.input_modes().bracketed_paste);
+        assert_eq!(encode_paste("a\nb\x1b[201~", t.input_modes()), b"\x1b[200~a\rb\x1b[201~");
+    }
+
+    #[test]
     fn prompt_stripping() {
         assert_eq!(strip_prompt("user@box:~$ ls -la").as_deref(), Some("ls -la"));
         assert_eq!(strip_prompt("❯ cargo build").as_deref(), Some("cargo build"));
