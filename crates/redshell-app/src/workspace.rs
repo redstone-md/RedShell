@@ -1342,10 +1342,14 @@ impl Workspace {
     fn render_tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = cx.theme().clone();
         let ui = *t.ui();
+        let titles: Vec<String> = self.tabs.iter().map(|tab| tab.active.read(cx).title()).collect();
         let tabs = self.tabs.iter().enumerate().map(|(i, tab)| {
             let active = i == self.active;
             let view = tab.active.read(cx);
             let title = view.title();
+            // Tabs with the same title get their position (the Alt+N
+            // shortcut) as a quiet suffix so they can be told apart.
+            let duplicate = titles.iter().filter(|t| **t == title).count() > 1;
             let kind = view.kind();
             let activity = tab.views().iter().any(|v| v.read(cx).has_activity);
             let exited = view.exited.is_some() && !view.read_only;
@@ -1362,6 +1366,7 @@ impl Workspace {
             div()
                 .id(("tab", tab.id))
                 .group("tab")
+                .relative()
                 .flex()
                 .flex_none()
                 .items_center()
@@ -1406,6 +1411,27 @@ impl Workspace {
                 )
                 .child(Icon::new(kind.into()).color(if active { ui.primary } else { ui.muted_foreground }))
                 .child(div().flex_1().min_w_0().whitespace_nowrap().text_ellipsis().child(SharedString::from(title)))
+                .when(duplicate, |d| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .text_size(t.text_xs())
+                            .text_color(ui.muted_foreground)
+                            .child(SharedString::from(format!("{}", i + 1))),
+                    )
+                })
+                .when(active, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .bottom(px(-1.))
+                            .left(px(10.))
+                            .right(px(10.))
+                            .h(px(2.))
+                            .rounded_full()
+                            .bg(ui.primary),
+                    )
+                })
                 .when(panes > 1, |d| d.child(Badge::new(format!("{panes}")).variant(BadgeVariant::Outline)))
                 .when(activity && !active, |d| d.child(div().size(px(6.)).rounded_full().bg(ui.primary)))
                 .when(exited, |d| d.child(div().size(px(6.)).rounded_full().bg(ui.muted_foreground)))
