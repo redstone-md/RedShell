@@ -93,7 +93,8 @@ Linux and Windows use Ctrl+Shift so that plain Ctrl stays with the shell. On mac
 You can rebind any key in `[keybindings]`. The palette lists every command id.
 
 With the mouse, drag the line between split panes to resize them; double-click it to make the
-panes equal again.
+panes equal again. Drag tabs to reorder them, hover a tab for its full title and folder, and
+middle-click a tab to close it (with the usual confirmation).
 
 ## Shell integration (optional)
 

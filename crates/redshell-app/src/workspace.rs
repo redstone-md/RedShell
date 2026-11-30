@@ -16,7 +16,7 @@ use redshell_plugin::PluginAction;
 use redshell_remote::MuxSession;
 use redshell_ui::{
     ActiveTheme, Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, InputEvent, Kbd, ListItem, Modal, TextInput,
-    ThemeExt, ToastKind, Toasts, alpha, modal_header, section_label,
+    ThemeExt, ToastKind, Toasts, Tooltip, alpha, modal_header, section_label,
 };
 
 use crate::commands::{COMMANDS, CommandTarget, key_for, keymap, register_actions};
@@ -44,6 +44,48 @@ struct DividerDrag {
     tab: usize,
     path: Vec<usize>,
     divider: usize,
+}
+
+/// Drag payload of a tab in the tab bar; also renders the drag preview.
+#[derive(Debug, Clone)]
+struct DraggedTab {
+    id: usize,
+    glyph: &'static str,
+    title: SharedString,
+}
+
+impl Render for DraggedTab {
+    fn render(&mut self, _w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = cx.theme().clone();
+        let ui = *t.ui();
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .h(px(30.))
+            .max_w(px(240.))
+            .px(px(10.))
+            .rounded(t.radius_md())
+            .border_1()
+            .border_color(ui.ring)
+            .bg(ui.background)
+            .shadow_lg()
+            .opacity(0.9)
+            .font_family(t.ui_font.clone())
+            .text_size(t.text_sm())
+            .text_color(ui.foreground)
+            .child(div().text_color(ui.primary).child(self.glyph))
+            .child(div().whitespace_nowrap().text_ellipsis().child(self.title.clone()))
+    }
+}
+
+/// Moves `items[from]` to index `to` (the item ends up where `to` was).
+fn move_item<T>(items: &mut Vec<T>, from: usize, to: usize) {
+    if from == to || from >= items.len() || to >= items.len() {
+        return;
+    }
+    let item = items.remove(from);
+    items.insert(to, item);
 }
 
 /// Invisible view shown while dragging a divider.
@@ -255,9 +297,49 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Clicking bare chrome (tab bar, sidebar, status bar) focuses the root,
+    /// which has no keyboard handling of its own; hand focus back to whatever
+    /// should have the keyboard.
+    fn on_root_mouse_up(&mut self, _: &gpui::MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.focus.is_focused(window) {
+            self.restore_focus(window, cx);
+        }
+    }
+
+    /// Focuses the open overlay, or else the active pane.
+    fn restore_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = match &self.overlay {
+            Some(Overlay::Picker(p)) => p.focus_handle(cx),
+            Some(Overlay::Search(s)) => s.focus_handle(cx),
+            Some(Overlay::Confirm(c)) => c.focus_handle(cx),
+            Some(Overlay::Settings(s)) => s.focus_handle(cx),
+            Some(Overlay::Mux(m)) => m.focus_handle(cx),
+            Some(Overlay::Rename(input, _)) => input.focus_handle(cx),
+            Some(Overlay::Plugins) => return,
+            None => match self.active_view() {
+                Some(v) => v.focus_handle(cx),
+                None => return,
+            },
+        };
+        window.focus(&handle);
+    }
+
     /// Index of the tab with the stable id `id` (indices shift on reorder/close).
     fn tab_index(&self, id: usize) -> Option<usize> {
         self.tabs.iter().position(|t| t.id == id)
+    }
+
+    /// Drops the tab `from` onto the tab `to` (drag-to-reorder).
+    fn move_tab(&mut self, from: usize, to: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(f), Some(t)) = (self.tab_index(from), self.tab_index(to)) else { return };
+        if f == t {
+            return;
+        }
+        let active = self.tabs[self.active].id;
+        move_item(&mut self.tabs, f, t);
+        self.active = self.tab_index(active).unwrap_or(0);
+        self.persist(window, cx);
+        cx.notify();
     }
 
     fn activate_tab_id(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -1071,6 +1153,14 @@ impl Workspace {
             let exited = view.exited.is_some() && !view.read_only;
             let panes = tab.views().len();
             let tab_id = tab.id;
+            let tip_meta = [view.cwd.clone(), Some(view.profile.name.clone())]
+                .into_iter()
+                .flatten()
+                .filter(|s| !s.is_empty() && *s != title)
+                .collect::<Vec<_>>()
+                .join(" · ");
+            let tooltip = Tooltip::with_meta(title.clone(), Some(tip_meta));
+            let dragged = DraggedTab { id: tab_id, glyph: glyph(kind), title: title.clone().into() };
             div()
                 .id(("tab", tab.id))
                 .group("tab")
@@ -1086,7 +1176,18 @@ impl Workspace {
                 .cursor_pointer()
                 .text_size(t.text_sm())
                 .when(active, |d| d.bg(ui.background).shadow_sm().border_1().border_color(ui.border))
-                .when(!active, |d| d.text_color(ui.muted_foreground).hover(|s| s.bg(alpha(ui.accent, 0.6))))
+                .when(!active, |d| {
+                    d.border_1()
+                        .border_color(alpha(ui.border, 0.0))
+                        .text_color(ui.muted_foreground)
+                        .hover(|s| s.bg(alpha(ui.accent, 0.6)))
+                })
+                .tooltip(tooltip)
+                .on_drag(dragged, |tab, _, _, cx| cx.new(|_| tab.clone()))
+                .drag_over::<DraggedTab>(move |s, _, _, _| s.bg(alpha(ui.primary, 0.12)).border_color(ui.ring))
+                .on_drop(cx.listener(move |this, dragged: &DraggedTab, window, cx| {
+                    this.move_tab(dragged.id, tab_id, window, cx)
+                }))
                 .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, window, cx| {
                     this.activate_tab_id(tab_id, window, cx);
                     if ev.click_count() >= 2 {
@@ -1096,6 +1197,9 @@ impl Workspace {
                 .on_mouse_down(
                     MouseButton::Middle,
                     cx.listener(move |this, _, window, cx| {
+                        // Keep the root from taking focus away from the
+                        // confirmation that is about to open.
+                        window.prevent_default();
                         if let Some(i) = this.tab_index(tab_id) {
                             this.request_close_tab(i, window, cx)
                         }
@@ -1821,6 +1925,9 @@ impl Render for Workspace {
             .id("workspace")
             .key_context("Workspace")
             .track_focus(&self.focus)
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_root_mouse_up))
+            .on_mouse_up(MouseButton::Middle, cx.listener(Self::on_root_mouse_up))
+            .on_mouse_up(MouseButton::Right, cx.listener(Self::on_root_mouse_up))
             .relative()
             .size_full()
             .flex()
@@ -1840,5 +1947,23 @@ impl Render for Workspace {
             .children(overlay)
             .when(!self.toasts.is_empty(), |d| d.child(self.toasts.render(cx)));
         register_actions(root, cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::move_item;
+
+    #[test]
+    fn move_item_drops_onto_target_position() {
+        let mut v = vec![1, 2, 3, 4];
+        move_item(&mut v, 0, 2);
+        assert_eq!(v, [2, 3, 1, 4]);
+        move_item(&mut v, 3, 0);
+        assert_eq!(v, [4, 2, 3, 1]);
+        move_item(&mut v, 1, 1);
+        assert_eq!(v, [4, 2, 3, 1]);
+        move_item(&mut v, 9, 0);
+        assert_eq!(v, [4, 2, 3, 1], "out of range is ignored");
     }
 }
