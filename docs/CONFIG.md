@@ -90,6 +90,23 @@ pressing Ctrl+Enter (⌘+Enter on macOS).
 | `wsl_distribution` | default distro | |
 | `auto_attach_local` | `false` | Runs every new local tab inside a multiplexer session, so tabs stay alive through restarts. |
 
+### Native tmux (control mode)
+
+The `mux.attach_native` command (*Attach tmux Session Natively…*) lists the tmux sessions on this
+computer and on every SSH host, plus a *New tmux session* entry per target. It attaches with
+`tmux -C new-session -A -s NAME`, run locally, through WSL or as `ssh HOST tmux -C …`, and shows
+each tmux window as a tab and each pane as a native pane. Bind it like any other command:
+
+```toml
+[keybindings]
+"ctrl-shift-alt-m" = "mux.attach_native"
+```
+
+Closing a native tab asks *Detach* (default, also used when `safety.confirm_close_tab = "never"`)
+or *Kill window*. Native tabs are not reopened on restart; attach again to get them back with their
+current content. Requirements: tmux 3.2 or newer on the target, and for SSH hosts authentication that
+works without a prompt (keys, agent, `ControlMaster`), because the control client has no terminal.
+
 ## `[ssh]`
 
 ```toml

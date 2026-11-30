@@ -17,7 +17,14 @@ pub enum ConfirmAction {
     CloseWindow,
     Quit,
     Paste(String),
-    KillMux { target: String, session: String },
+    KillMux {
+        target: String,
+        session: String,
+    },
+    /// Close a native tmux tab and leave its window running.
+    DetachNative(usize),
+    /// Close a native tmux tab and kill its tmux window.
+    KillNative(usize),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -31,6 +38,8 @@ pub struct ConfirmDialog {
     body: SharedString,
     confirm_label: SharedString,
     action: ConfirmAction,
+    /// A second, destructive choice shown next to the default one.
+    alternative: Option<(SharedString, ConfirmAction)>,
     typed: Option<(String, Entity<TextInput>)>,
     focus: FocusHandle,
     destructive: bool,
@@ -77,17 +86,24 @@ impl ConfirmDialog {
                 (None, None)
             }
         };
-        let destructive = !matches!(action, ConfirmAction::Paste(_));
+        let destructive = !matches!(action, ConfirmAction::Paste(_) | ConfirmAction::DetachNative(_));
         Self {
             title: title.into(),
             body: body.into(),
             confirm_label: confirm_label.into(),
             action,
+            alternative: None,
             typed,
             focus,
             destructive,
             _sub: sub,
         }
+    }
+
+    /// Adds a second (destructive) button; the main action stays the default.
+    pub fn with_alternative(mut self, label: impl Into<SharedString>, action: ConfirmAction) -> Self {
+        self.alternative = Some((label.into(), action));
+        self
     }
 
     fn word_ok(&self, cx: &App) -> bool {
@@ -123,6 +139,18 @@ impl Render for ConfirmDialog {
         };
         let this = cx.entity().downgrade();
         let this2 = this.clone();
+        let alternative = self.alternative.clone().map(|(label, action)| {
+            let this = this.clone();
+            Button::new("alternative")
+                .label(label)
+                .variant(ButtonVariant::Destructive)
+                .disabled(!ok)
+                .on_click(move |_, _, cx| {
+                    let action = action.clone();
+                    this.update(cx, |_, cx| cx.emit(ConfirmEvent::Confirmed(action))).ok();
+                })
+                .into_any_element()
+        });
         Modal::new("confirm").width(px(460.)).child(
             div()
                 .track_focus(&self.focus)
@@ -130,23 +158,24 @@ impl Render for ConfirmDialog {
                 .child(modal_header(self.title.clone(), Some(self.body.clone()), cx))
                 .children(self.typed.as_ref().map(|(_, input)| div().px(px(24.)).pt(px(8.)).child(input.clone())))
                 .child(modal_footer(
-                    vec![
-                        Button::new("cancel")
-                            .label("Cancel")
-                            .variant(ButtonVariant::Outline)
-                            .on_click(move |_, _, cx| {
-                                this.update(cx, |_, cx| cx.emit(ConfirmEvent::Cancelled)).ok();
-                            })
-                            .into_any_element(),
-                        Button::new("confirm")
-                            .label(self.confirm_label.clone())
-                            .variant(if self.destructive { ButtonVariant::Destructive } else { ButtonVariant::Primary })
-                            .disabled(!ok)
-                            .on_click(move |_, _, cx| {
-                                this2.update(cx, |this, cx| this.try_confirm(cx)).ok();
-                            })
-                            .into_any_element(),
-                    ],
+                    [Button::new("cancel")
+                        .label("Cancel")
+                        .variant(ButtonVariant::Outline)
+                        .on_click(move |_, _, cx| {
+                            this.update(cx, |_, cx| cx.emit(ConfirmEvent::Cancelled)).ok();
+                        })
+                        .into_any_element()]
+                    .into_iter()
+                    .chain(alternative)
+                    .chain([Button::new("confirm")
+                        .label(self.confirm_label.clone())
+                        .variant(if self.destructive { ButtonVariant::Destructive } else { ButtonVariant::Primary })
+                        .disabled(!ok)
+                        .on_click(move |_, _, cx| {
+                            this2.update(cx, |this, cx| this.try_confirm(cx)).ok();
+                        })
+                        .into_any_element()])
+                    .collect(),
                     Some(shortcut.into()),
                     cx,
                 ))

@@ -115,6 +115,7 @@ commands! {
     ReloadConfig => "settings.reload", "Settings", "Reload Configuration", None, None;
     OpenConfigDir => "settings.reveal", "Settings", "Reveal Config Folder", None, None;
     ManageMux => "mux.manage", "Multiplexer", "Manage tmux / screen Sessions…", Some("cmd-shift-m"), Some("ctrl-shift-m");
+    AttachNative => "mux.attach_native", "Multiplexer", "Attach tmux Session Natively…", None, None;
     ShowPlugins => "plugins.list", "Plugins", "Show Loaded Plugins", None, None;
     NewWindow => "app.new_window", "App", "New Window", Some("cmd-n"), Some("ctrl-shift-n");
     Quit => "app.quit", "App", "Quit RedShell", Some("cmd-q"), Some("ctrl-shift-q");

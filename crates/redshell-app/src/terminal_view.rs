@@ -16,8 +16,8 @@ use gpui::{
 use redshell_core::settings::CursorStyle;
 use redshell_core::{LaunchKind, LaunchProfile, SessionId};
 use redshell_terminal::{
-    CursorShape, GridSize, KeyMods, Snapshot, SnapshotOptions, TermMode, Terminal, TerminalEvent, TerminalOptions,
-    encode_key, encode_mouse,
+    CursorShape, ExternalFeed, ExternalIo, GridSize, KeyMods, Snapshot, SnapshotOptions, TermMode, Terminal,
+    TerminalEvent, TerminalOptions, encode_key, encode_mouse,
 };
 use redshell_ui::{ThemeExt, alpha};
 
@@ -39,6 +39,16 @@ impl LaunchRequest {
     pub fn new(profile: LaunchProfile) -> Self {
         Self { profile, session: None, prelude: None, read_only: false }
     }
+}
+
+/// A pane whose program runs elsewhere (a tmux pane in control mode)
+/// instead of in a local PTY.
+pub struct ExternalBackend {
+    pub io: std::sync::Arc<dyn ExternalIo>,
+    /// Initial grid size (the far end's current size).
+    pub size: Option<(u16, u16)>,
+    /// Receives the output feed once the terminal exists.
+    pub connect: Box<dyn FnOnce(ExternalFeed)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -122,11 +132,24 @@ impl Focusable for TerminalView {
 
 impl TerminalView {
     pub fn new(request: LaunchRequest, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::with_backend(request, None, window, cx)
+    }
+
+    /// Like [`Self::new`], but `external` replaces the PTY when given.
+    pub fn with_backend(
+        request: LaunchRequest,
+        external: Option<ExternalBackend>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let state = cx.global::<AppState>();
         let settings = state.settings.clone();
         let palette = cx.theme().theme.terminal;
         let session = request.session.unwrap_or_else(redshell_core::new_session_id);
-        let size = GridSize::default();
+        let mut size = GridSize::default();
+        if let Some((cols, rows)) = external.as_ref().and_then(|e| e.size).filter(|(c, r)| *c > 0 && *r > 0) {
+            (size.cols, size.rows) = (cols, rows);
+        }
 
         let observer: Option<Box<dyn redshell_core::SessionObserver>> = match (&state.history, request.read_only) {
             (Some(history), false) => {
@@ -146,6 +169,14 @@ impl TerminalView {
 
         let (terminal, error) = if request.read_only {
             (Some(Rc::new(Terminal::detached(opts))), None)
+        } else if let Some(external) = external {
+            match Terminal::external(opts, external.io) {
+                Ok((t, feed)) => {
+                    (external.connect)(feed);
+                    (Some(Rc::new(t)), None)
+                }
+                Err(err) => (None, Some(format!("{err:#}"))),
+            }
         } else {
             let mut spec = request.profile.command.clone();
             for (k, v) in &settings.terminal.env {

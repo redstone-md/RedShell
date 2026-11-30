@@ -31,6 +31,11 @@ redshell-app ──► redshell-ui ──► redshell-theme (feature "gpui")
   unit-testable without a GPU.
 * **`Multiplexer` × `MuxTarget`** (remote): *what* to run (tmux or screen argv) is kept separate
   from *where* to run it (locally, over SSH or through WSL). `MuxClient` combines them.
+* **`ControlClient`** (remote, `tmux_control`): a `tmux -C` client on any `MuxTarget`. It parses
+  the control-mode stream, matches `%begin`/`%end` replies to commands, and routes `%output`
+  straight from its reader thread into per-pane sinks, after replaying a `capture-pane` of the
+  pane. In the app, `tmux_native` maps tmux windows to tabs and panes to `TerminalView`s built on
+  `Terminal::external` (no PTY: input becomes `send-keys -H`, resizes `refresh-client -C`).
 * **`Plugin` + `PluginHost`** (plugin): built-in and external plugins share one API, and
   actions flow back through a channel.
 * **Command table** (`commands.rs`): a single macro declares the GPUI actions, default keys,

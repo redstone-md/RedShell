@@ -17,7 +17,15 @@ use crate::state::AppState;
 #[derive(Debug, Clone, PartialEq)]
 pub enum MuxEvent {
     Attach(LaunchProfile),
-    RequestKill { target: String, session: String },
+    /// Attach through tmux control mode (`target` is a target key).
+    AttachNative {
+        target: String,
+        session: String,
+    },
+    RequestKill {
+        target: String,
+        session: String,
+    },
     Close,
 }
 
@@ -167,6 +175,8 @@ impl Render for MuxManager {
                 .p(px(10.))
                 .children(list.iter().enumerate().map(|(i, (s, windows))| {
                     let name = s.name.clone();
+                    let native_name = s.name.clone();
+                    let native_target = self.target.clone();
                     let kill_name = s.name.clone();
                     let target = self.target.clone();
                     div()
@@ -198,6 +208,20 @@ impl Render for MuxManager {
                                         .size(ButtonSize::Sm)
                                         .on_click(cx.listener(move |this, _, _, cx| this.attach(&name, cx))),
                                 )
+                                .when(self.program == "tmux", |d| {
+                                    d.child(
+                                        Button::new(("attach-native", i))
+                                            .label("Attach natively")
+                                            .size(ButtonSize::Sm)
+                                            .variant(ButtonVariant::Outline)
+                                            .on_click(cx.listener(move |_, _, _, cx| {
+                                                cx.emit(MuxEvent::AttachNative {
+                                                    target: native_target.clone(),
+                                                    session: native_name.clone(),
+                                                })
+                                            })),
+                                    )
+                                })
                                 .child(
                                     Button::new(("kill", i))
                                         .label("Kill")

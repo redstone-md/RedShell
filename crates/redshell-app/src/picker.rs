@@ -17,6 +17,8 @@ pub enum PickerKind {
     Themes,
     Snippets,
     History,
+    /// tmux sessions to attach natively (control mode).
+    NativeMux,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -91,6 +93,19 @@ impl Picker {
             self.selected = pos;
             self.scroll.scroll_to_item(pos);
         }
+    }
+
+    /// Replaces the items (for lists that load in the background), keeping
+    /// the query.
+    pub fn set_items(&mut self, items: Vec<PickerItem>, cx: &mut Context<Self>) {
+        let selected = self.current().map(|i| i.id.clone());
+        self.items = items;
+        let query = self.input.read(cx).value().to_owned();
+        self.refilter(&query);
+        if let Some(id) = selected {
+            self.select_id(&id);
+        }
+        cx.notify();
     }
 
     fn refilter(&mut self, query: &str) {

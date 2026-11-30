@@ -28,6 +28,9 @@ use crate::settings_view::{SettingsEvent, SettingsView};
 use crate::state::{AppState, after_settings_change, apply_theme, update_settings};
 use crate::terminal_view::{LaunchRequest, TerminalView, TerminalViewEvent};
 
+#[path = "tmux_native.rs"]
+mod tmux_native;
+
 /// Maximum scrollback replayed into a restored tab.
 const MAX_PRELUDE: usize = 4 * 1024 * 1024;
 
@@ -176,6 +179,7 @@ pub struct Workspace {
     recent: Vec<SessionRecord>,
     appearance: WindowAppearance,
     view_subs: HashMap<EntityId, Subscription>,
+    native: tmux_native::NativeState,
     ticks: u64,
     _tick: Task<()>,
 }
@@ -223,6 +227,7 @@ impl Workspace {
             recent: Vec::new(),
             appearance: window.appearance(),
             view_subs: HashMap::new(),
+            native: Default::default(),
             ticks: 0,
             _tick: tick,
         };
@@ -251,6 +256,16 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Entity<TerminalView> {
         let view = cx.new(|cx| TerminalView::new(request, window, cx));
+        self.adopt_view(view, window, cx)
+    }
+
+    /// Subscribes to a new view and announces its session.
+    fn adopt_view(
+        &mut self,
+        view: Entity<TerminalView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<TerminalView> {
         let sub = cx.subscribe_in(&view, window, Self::on_view_event);
         self.view_subs.insert(view.entity_id(), sub);
         let (session, profile, title) = {
@@ -319,6 +334,9 @@ impl Workspace {
     }
 
     fn split(&mut self, axis: Axis, window: &mut Window, cx: &mut Context<Self>) {
+        if self.native_split(axis == Axis::Horizontal) {
+            return;
+        }
         let Some(current) = self.active_view().cloned() else { return };
         let (profile, cwd) = {
             let v = current.read(cx);
@@ -403,7 +421,8 @@ impl Workspace {
             let v = old.read(cx);
             (v.profile.clone(), v.session, v.read_only)
         };
-        if read_only {
+        // Recordings and native tmux panes have no local process to restart.
+        if read_only || profile.command.program.is_empty() {
             return;
         }
         old.read(cx).kill();
@@ -422,6 +441,9 @@ impl Workspace {
     // ----- closing (deliberately hard) -------------------------------------------
 
     fn request_close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.native_request_close(index, window, cx) {
+            return;
+        }
         let Some(tab) = self.tabs.get(index) else { return };
         let running = tab.views().iter().any(|v| v.read(cx).has_running_job());
         let alive = tab.views().iter().any(|v| v.read(cx).is_alive());
@@ -555,6 +577,8 @@ impl Workspace {
                 }
             }
             ConfirmAction::Quit => self.quit(window, cx),
+            ConfirmAction::DetachNative(tab) => self.native_close(tab, false, window, cx),
+            ConfirmAction::KillNative(tab) => self.native_close(tab, true, window, cx),
             ConfirmAction::Paste(text) => {
                 if let Some(v) = self.active_view().cloned() {
                     v.update(cx, |v, cx| {
@@ -844,6 +868,7 @@ impl Workspace {
                             });
                         }
                     }
+                    PickerKind::NativeMux => self.native_pick(&id, window, cx),
                     PickerKind::History => {
                         if let Ok(uuid) = id.parse() {
                             self.open_recording(uuid, strong, window, cx);
@@ -1645,10 +1670,15 @@ impl CommandTarget for Workspace {
                             cx,
                         );
                     }
+                    MuxEvent::AttachNative { target, session } => {
+                        this.close_overlay(window, cx);
+                        this.attach_native(target, session, window, cx);
+                    }
                     MuxEvent::Close => this.close_overlay(window, cx),
                 });
                 self.set_overlay(Overlay::Mux(view), Some(sub), cx);
             }
+            "mux.attach_native" => self.open_native_picker(window, cx),
             "plugins.list" => self.set_overlay(Overlay::Plugins, None, cx),
             "app.new_window" => crate::open_window(false, cx),
             "app.quit" => self.request_quit(window, cx),
