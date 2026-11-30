@@ -9,10 +9,7 @@ macro_rules! platforms {
             pub use self::$module::*;
 
             #[cfg(any($(target_os = $platform),*))]
-            #[cfg(any(target_os = "linux", target_os = "android"))]
-            pub const ENOATTR: ::libc::c_int = ::libc::ENODATA;
-            #[cfg(not(any(target_os = "linux", target_os = "android")))]
-            pub const ENOATTR: ::libc::c_int = ::libc::ENOATTR;
+            pub const ENOATTR: ::libc::c_int = ENOATTR_VALUE;
         )*
 
         #[cfg(all(feature = "unsupported", not(any($($(target_os = $platform),*),*))))]
@@ -36,6 +33,13 @@ macro_rules! platforms {
         pub const SUPPORTED_PLATFORM: bool = cfg!(any($($(target_os = $platform),*),*));
     }
 }
+
+// Linux has no ENOATTR (it is ENODATA there) and recent libc releases dropped the
+// alias; every other supported platform still defines it.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const ENOATTR_VALUE: ::libc::c_int = ::libc::ENODATA;
+#[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "netbsd"))]
+const ENOATTR_VALUE: ::libc::c_int = ::libc::ENOATTR;
 
 platforms! {
     "android"; "linux"; "macos" => linux_macos,
