@@ -553,8 +553,9 @@ impl SessionObserver for Recorder {
 
     fn on_resize(&mut self, cols: u16, rows: u16) {
         let _ = self.tx.send(WriteOp::Resize { session: self.id, cols, rows });
-        let data = format!("{cols}x{rows}").into_bytes();
-        let _ = self.tx.send(WriteOp::Chunk { session: self.id, kind: ChunkKind::Resize, ts_ms: now_ms(), data });
+        // Through send_chunk, so the writer's release of these bytes is
+        // matched by a reservation (otherwise the queue counter underflows).
+        self.send_chunk(ChunkKind::Resize, format!("{cols}x{rows}").as_bytes());
     }
 
     fn on_title(&mut self, title: &str) {
@@ -897,5 +898,31 @@ pub mod tempfile_path {
                 let _ = std::fs::remove_file(format!("{}{suffix}", self.0.display()));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod queue_tests {
+    use redshell_core::{CommandSpec, LaunchKind, LaunchProfile, SessionObserver, new_session_id};
+
+    use super::*;
+
+    #[test]
+    fn resize_chunks_keep_the_queue_budget_balanced() {
+        let (store, _tmp) = HistoryStore::open_temp().unwrap();
+        let profile = LaunchProfile {
+            id: "shell:test".into(),
+            name: "test".into(),
+            kind: LaunchKind::Shell,
+            description: String::new(),
+            available: true,
+            command: CommandSpec::new("sh"),
+        };
+        let mut rec = store.begin_session(new_session_id(), &profile, 80, 24);
+        rec.on_output(b"hello\r\n");
+        rec.on_resize(100, 30);
+        rec.on_resize(120, 40);
+        store.flush();
+        assert_eq!(store.queue.queued.load(Ordering::Acquire), 0);
     }
 }
