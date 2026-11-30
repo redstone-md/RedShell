@@ -16,7 +16,7 @@ use redshell_plugin::PluginAction;
 use redshell_remote::MuxSession;
 use redshell_ui::{
     ActiveTheme, Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, InputEvent, Kbd, ListItem, Modal, TextInput,
-    ThemeExt, ToastKind, Toasts, Tooltip, alpha, modal_header, section_label,
+    ThemeExt, ToastAction, ToastKind, Toasts, Tooltip, alpha, modal_header, section_label,
 };
 
 use crate::commands::{COMMANDS, CommandTarget, key_for, keymap, register_actions};
@@ -252,11 +252,19 @@ impl Workspace {
 
     pub fn open_profile(&mut self, mut profile: LaunchProfile, window: &mut Window, cx: &mut Context<Self>) {
         if !profile.available {
-            self.toasts.push(
-                ToastKind::Error,
-                format!("{} is not available", profile.name),
-                Some(profile.description.clone()),
-            );
+            match install_command(&profile.description) {
+                Some(cmd) => self.toasts.push_with_action(
+                    ToastKind::Error,
+                    format!("{} is not installed", profile.name),
+                    Some(format!("Install it with: {cmd}")),
+                    Some(ToastAction::copy(cmd)),
+                ),
+                None => self.toasts.push(
+                    ToastKind::Error,
+                    format!("{} is not available", profile.name),
+                    Some(profile.description.clone()),
+                ),
+            }
             cx.notify();
             return;
         }
@@ -1108,10 +1116,20 @@ impl Workspace {
         }
     }
 
+    /// Toast shown when a history feature is used while recording is off.
+    fn history_disabled_toast(&mut self, cx: &mut Context<Self>) {
+        self.toasts.push_with_action(
+            ToastKind::Info,
+            "Session history is off",
+            Some("Turn recording on to search and restore sessions (applies after a restart).".into()),
+            Some(ToastAction::new("Turn on", |_, cx| update_settings(cx, |s| s.history.enabled = true))),
+        );
+        cx.notify();
+    }
+
     fn open_search(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(store) = cx.global::<AppState>().history.clone() else {
-            self.toasts.push(ToastKind::Error, "History is disabled", Some("Enable [history] in settings.".into()));
-            return cx.notify();
+            return self.history_disabled_toast(cx);
         };
         let live = self.open_sessions(cx);
         let search = cx.new(|cx| SessionSearch::new(store, live, query, window, cx));
@@ -1454,7 +1472,10 @@ impl Workspace {
             .into_iter()
             .filter(|p| matches!(p.kind, LaunchKind::Shell | LaunchKind::Plugin))
             .collect();
-        let agents = state.profiles_of(LaunchKind::Agent);
+        let (agents, missing_agents): (Vec<_>, Vec<_>) =
+            state.profiles_of(LaunchKind::Agent).into_iter().partition(|p| p.available);
+        let missing_agents = missing_agents.len();
+        let history_on = state.settings.history.enabled;
         let hosts = state.profiles_of(LaunchKind::Ssh);
         let mux_program = state.local_mux().mux.program();
         let mux_sessions = self.mux_cache.clone();
@@ -1462,6 +1483,7 @@ impl Workspace {
 
         let shell_rows: Vec<_> = shells.into_iter().map(|p| launch_row(p, cx)).collect();
         let agent_rows: Vec<_> = agents.into_iter().map(|p| launch_row(p, cx)).collect();
+        let has_agents = !agent_rows.is_empty();
         let host_rows: Vec<_> = hosts.into_iter().map(|p| launch_row(p, cx)).collect();
         let mux_rows: Vec<_> = mux_sessions
             .into_iter()
@@ -1547,7 +1569,26 @@ impl Workspace {
                         Some(header_button("side-agent", "+", "agent.launch", cx).into_any_element()),
                         cx,
                     ))
+                    .when(agent_rows.is_empty(), |d| {
+                        d.child(sidebar_hint(
+                            "No AI coding agents found on PATH.",
+                            Some(hint_button("hint-agents", "See install commands", "agent.launch", cx)),
+                            cx,
+                        ))
+                    })
                     .children(agent_rows)
+                    .when(has_agents && missing_agents > 0, |d| {
+                        d.child(sidebar_hint(
+                            "",
+                            Some(hint_button(
+                                "hint-more-agents",
+                                &format!("{missing_agents} more you can install…"),
+                                "agent.launch",
+                                cx,
+                            )),
+                            cx,
+                        ))
+                    })
                     .child(section(
                         "SSH hosts",
                         Some(header_button("side-ssh", "+", "ssh.connect", cx).into_any_element()),
@@ -1555,13 +1596,11 @@ impl Workspace {
                     ))
                     .children(host_rows)
                     .when(host_rows_empty(cx), |d| {
-                        d.child(
-                            div()
-                                .px(px(10.))
-                                .text_size(t.text_xs())
-                                .text_color(ui.muted_foreground)
-                                .child("Add hosts in ~/.ssh/config or [[ssh.hosts]]"),
-                        )
+                        d.child(sidebar_hint(
+                            "Hosts come from ~/.ssh/config and [[ssh.hosts]] in config.toml.",
+                            Some(hint_button("hint-ssh", "Add a host in config.toml", "settings.edit_file", cx)),
+                            cx,
+                        ))
                     })
                     .child(section(
                         mux_program,
@@ -1574,6 +1613,30 @@ impl Workspace {
                         Some(header_button("side-hist", "⋯", "session.history", cx).into_any_element()),
                         cx,
                     ))
+                    .when(!history_on, |d| {
+                        d.child(sidebar_hint(
+                            "Recording is off: sessions are not saved or searchable.",
+                            Some(
+                                Button::new("hint-history")
+                                    .label("Turn on recording")
+                                    .size(ButtonSize::Xs)
+                                    .variant(ButtonVariant::Outline)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        update_settings(cx, |s| s.history.enabled = true);
+                                        this.toasts.push(
+                                            ToastKind::Success,
+                                            "Recording turned on",
+                                            Some("New sessions are recorded after RedShell restarts.".into()),
+                                        );
+                                        cx.notify();
+                                    })),
+                            ),
+                            cx,
+                        ))
+                    })
+                    .when(history_on && recent_rows.is_empty(), |d| {
+                        d.child(sidebar_hint("Sessions you open are recorded and listed here.", None, cx))
+                    })
                     .children(recent_rows),
             )
     }
@@ -1638,6 +1701,39 @@ impl Workspace {
             .child(div().px(px(24.)).pb(px(16.)).text_size(t.text_xs()).text_color(ui.muted_foreground).child("Plugins contribute commands, launch profiles, themes and snippets via plugin.toml, and may run a hook process (any language) that receives events as JSON lines."))
             .into_any_element()
     }
+}
+
+/// Muted explanatory text with an optional action, for empty sidebar sections.
+fn sidebar_hint(text: &str, action: Option<Button>, cx: &App) -> AnyElement {
+    let t = cx.theme();
+    div()
+        .flex()
+        .flex_col()
+        .items_start()
+        .gap(px(6.))
+        .px(px(10.))
+        .py(px(4.))
+        .text_size(t.text_xs())
+        .text_color(t.ui().muted_foreground)
+        .when(!text.is_empty(), |d| d.child(SharedString::from(text.to_owned())))
+        .children(action)
+        .into_any_element()
+}
+
+/// Small outline button running a command, for sidebar hints.
+fn hint_button(id: &'static str, label: &str, command: &'static str, cx: &mut Context<Workspace>) -> Button {
+    Button::new(id)
+        .label(label.to_owned())
+        .size(ButtonSize::Xs)
+        .variant(ButtonVariant::Outline)
+        .on_click(cx.listener(move |this, _, w, cx| this.run_command(command, w, cx)))
+}
+
+/// The install command from an unavailable agent's description
+/// ("Not installed — npm install -g …"), when it is a runnable command.
+fn install_command(description: &str) -> Option<String> {
+    let hint = description.strip_prefix("Not installed — ")?.trim();
+    (!hint.is_empty() && !hint.starts_with("see ")).then(|| hint.to_owned())
 }
 
 fn host_rows_empty(cx: &App) -> bool {
@@ -1828,6 +1924,7 @@ impl CommandTarget for Workspace {
                 );
             }
             "session.search" => self.open_search("", window, cx),
+            "session.history" if cx.global::<AppState>().history.is_none() => self.history_disabled_toast(cx),
             "session.history" => {
                 let items = self.history_items(cx);
                 self.open_picker(
@@ -2084,6 +2181,17 @@ impl Render for Workspace {
 #[cfg(test)]
 mod tests {
     use super::move_item;
+
+    #[test]
+    fn install_command_is_extracted_from_descriptions() {
+        use super::install_command;
+        assert_eq!(
+            install_command("Not installed — npm install -g @openai/codex").as_deref(),
+            Some("npm install -g @openai/codex")
+        );
+        assert_eq!(install_command("Not installed — see block.github.io/goose"), None);
+        assert_eq!(install_command("Anthropic's agentic coding tool"), None);
+    }
 
     #[test]
     fn move_item_drops_onto_target_position() {
