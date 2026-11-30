@@ -67,6 +67,17 @@ pub(crate) const SEP: &str = "|:|";
 
 pub struct Tmux;
 
+/// Exact-match session target. A bare `-t name` makes tmux fall back to
+/// prefix and pattern matching, so killing `foo` would kill `foobar`.
+fn exact_session(session: &str) -> String {
+    format!("={session}")
+}
+
+/// Exact-match window/pane target for the session's current window.
+fn exact_window(session: &str) -> String {
+    format!("={session}:")
+}
+
 impl Multiplexer for Tmux {
     fn kind(&self) -> MultiplexerKind {
         MultiplexerKind::Tmux
@@ -107,17 +118,17 @@ impl Multiplexer for Tmux {
         argv(&["tmux", "new-session", "-d", "-s", session])
     }
     fn kill(&self, session: &str) -> Vec<String> {
-        argv(&["tmux", "kill-session", "-t", session])
+        argv(&["tmux", "kill-session", "-t", &exact_session(session)])
     }
     fn rename(&self, from: &str, to: &str) -> Vec<String> {
-        argv(&["tmux", "rename-session", "-t", from, to])
+        argv(&["tmux", "rename-session", "-t", &exact_session(from), to])
     }
     fn list_windows(&self, session: &str) -> Option<Vec<String>> {
         Some(argv(&[
             "tmux",
             "list-windows",
             "-t",
-            session,
+            &exact_session(session),
             "-F",
             "#{window_index}|:|#{window_name}|:|#{window_active}|:|#{window_panes}",
         ]))
@@ -126,21 +137,27 @@ impl Multiplexer for Tmux {
         stdout
             .lines()
             .filter_map(|line| {
-                let mut f = line.split(SEP);
+                // Window names may contain the separator; the fields around
+                // the name are numeric, so split those off both ends.
+                let (index, rest) = line.split_once(SEP)?;
+                let mut f = rest.rsplitn(3, SEP);
+                let panes = f.next()?;
+                let active = f.next()?;
                 Some(MuxWindow {
-                    index: f.next()?.trim().parse().ok()?,
+                    index: index.trim().parse().ok()?,
                     name: f.next()?.to_owned(),
-                    active: f.next().map(str::trim) == Some("1"),
-                    panes: f.next().and_then(|v| v.trim().parse().ok()).unwrap_or(1),
+                    active: active.trim() == "1",
+                    panes: panes.trim().parse().unwrap_or(1),
                 })
             })
             .collect()
     }
     fn new_window(&self, session: &str) -> Option<Vec<String>> {
-        Some(argv(&["tmux", "new-window", "-t", session]))
+        Some(argv(&["tmux", "new-window", "-t", &exact_window(session)]))
     }
     fn send_line(&self, session: &str, line: &str) -> Vec<String> {
-        argv(&["tmux", "send-keys", "-t", session, "-l", line, ";", "send-keys", "-t", session, "Enter"])
+        let target = exact_window(session);
+        argv(&["tmux", "send-keys", "-t", &target, "-l", line, ";", "send-keys", "-t", &target, "Enter"])
     }
 }
 
@@ -165,10 +182,12 @@ impl Multiplexer for Screen {
                 let first = line.split_whitespace().next()?;
                 let (pid, name) = first.split_once('.')?;
                 pid.parse::<u32>().ok()?;
+                // "(Attached)", "(Detached)", "(Multi, attached)", "(Multi, detached)".
+                let lower = line.to_ascii_lowercase();
                 Some(MuxSession {
                     name: name.to_owned(),
                     windows: 1,
-                    attached: line.contains("(Attached)"),
+                    attached: lower.contains("attached)") && !lower.contains("detached)"),
                     created: None,
                 })
             })
@@ -203,7 +222,8 @@ pub fn mux_for(kind: MultiplexerKind) -> Box<dyn Multiplexer> {
 pub fn shell_join(args: &[String]) -> String {
     args.iter()
         .map(|a| {
-            if !a.is_empty() && a.chars().all(|c| c.is_ascii_alphanumeric() || "-_./=:@%+,#{}".contains(c)) {
+            // `#` starts a comment and `{a,b}` brace-expands, so neither is safe bare.
+            if !a.is_empty() && a.chars().all(|c| c.is_ascii_alphanumeric() || "-_./=:@%+,".contains(c)) {
                 a.clone()
             } else {
                 format!("'{}'", a.replace('\'', r"'\''"))
@@ -409,6 +429,32 @@ mod tests {
     }
 
     #[test]
+    fn parsing_edge_cases() {
+        let w = Tmux.parse_windows("3|:|logs |:| prod|:|0|:|4\n");
+        assert_eq!(w, [MuxWindow { index: 3, name: "logs |:| prod".into(), active: false, panes: 4 }]);
+        let out = "There are screens on:\n\t1234.my.dotted.name\t(Multi, attached)\n\t77.solo\t(Multi, detached)\n\t88.x\t(Attached)\n3 Sockets in /run/screen/S-u.\n";
+        let s = Screen.parse_sessions(out);
+        assert_eq!(
+            s.iter().map(|x| (x.name.as_str(), x.attached)).collect::<Vec<_>>(),
+            [("my.dotted.name", true), ("solo", false), ("x", true)]
+        );
+        assert!(Screen.parse_sessions("No Sockets found in /run/screen/S-u.\n").is_empty());
+    }
+
+    #[test]
+    fn tmux_targets_are_exact() {
+        assert_eq!(Tmux.kill("foo"), ["tmux", "kill-session", "-t", "=foo"]);
+        assert_eq!(Tmux.rename("a", "b"), ["tmux", "rename-session", "-t", "=a", "b"]);
+        assert_eq!(Tmux.new_window("a").unwrap(), ["tmux", "new-window", "-t", "=a:"]);
+    }
+
+    #[test]
+    fn shell_join_quotes_comment_and_brace_chars() {
+        let args: Vec<String> = ["tmux", "new-session", "-s", "#1", "{a,b}", "it's", ""].map(String::from).into();
+        assert_eq!(shell_join(&args), r"tmux new-session -s '#1' '{a,b}' 'it'\''s' ''");
+    }
+
+    #[test]
     fn wsl_and_remote_specs() {
         let wsl = MuxTarget::Wsl { distribution: Some("Ubuntu".into()) };
         let spec = wsl.interactive(Tmux.attach_or_create("main"));
@@ -425,6 +471,14 @@ mod tests {
         }
         let client = MuxClient::new(MuxTarget::Local, MultiplexerKind::Tmux);
         let name = format!("redshell-test-{}", std::process::id());
+        let longer = format!("{name}-longer");
+        client.create_detached(&longer).unwrap();
+        client.create_detached(&name).unwrap();
+        // Killing a session that no longer exists must not hit one sharing its prefix.
+        client.kill(&name).unwrap();
+        assert!(client.kill(&name).is_err());
+        assert!(client.sessions().unwrap().iter().any(|s| s.name == longer));
+        client.kill(&longer).unwrap();
         client.create_detached(&name).unwrap();
         assert!(client.sessions().unwrap().iter().any(|s| s.name == name));
         assert!(!client.windows(&name).unwrap().is_empty());
