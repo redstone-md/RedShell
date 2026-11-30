@@ -1,0 +1,11 @@
+[package]
+name = "redshell-ui"
+description = "RedShell's GPUI component kit (shadcn-style), driven by redshell-theme tokens."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+redshell-theme = { workspace = true, features = ["gpui"] }
+redshell-core.workspace = true
+gpui.workspace = true

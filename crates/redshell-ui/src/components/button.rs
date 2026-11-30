@@ -1,0 +1,178 @@
+//! shadcn-style button.
+
+use gpui::prelude::*;
+use gpui::{AnyElement, App, ClickEvent, ElementId, FontWeight, Hsla, SharedString, Window, div, px};
+
+use crate::components::kbd::Kbd;
+use crate::theme::{ThemeExt, alpha};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ButtonVariant {
+    #[default]
+    Primary,
+    Secondary,
+    Outline,
+    Ghost,
+    Destructive,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ButtonSize {
+    Xs,
+    Sm,
+    #[default]
+    Md,
+    /// Square icon button.
+    Icon,
+}
+
+type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+
+#[derive(IntoElement)]
+pub struct Button {
+    id: ElementId,
+    label: Option<SharedString>,
+    icon: Option<SharedString>,
+    variant: ButtonVariant,
+    size: ButtonSize,
+    disabled: bool,
+    selected: bool,
+    kbd: Option<SharedString>,
+    full_width: bool,
+    on_click: Option<ClickHandler>,
+    tooltip: Option<SharedString>,
+}
+
+impl Button {
+    pub fn new(id: impl Into<ElementId>) -> Self {
+        Self {
+            id: id.into(),
+            label: None,
+            icon: None,
+            variant: ButtonVariant::default(),
+            size: ButtonSize::default(),
+            disabled: false,
+            selected: false,
+            kbd: None,
+            full_width: false,
+            on_click: None,
+            tooltip: None,
+        }
+    }
+
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+    /// A short glyph shown before the label (or alone for icon buttons).
+    pub fn icon(mut self, icon: impl Into<SharedString>) -> Self {
+        self.icon = Some(icon.into());
+        self
+    }
+    pub fn variant(mut self, v: ButtonVariant) -> Self {
+        self.variant = v;
+        self
+    }
+    pub fn size(mut self, s: ButtonSize) -> Self {
+        self.size = s;
+        self
+    }
+    pub fn disabled(mut self, d: bool) -> Self {
+        self.disabled = d;
+        self
+    }
+    pub fn selected(mut self, s: bool) -> Self {
+        self.selected = s;
+        self
+    }
+    pub fn kbd(mut self, k: impl Into<SharedString>) -> Self {
+        self.kbd = Some(k.into());
+        self
+    }
+    pub fn full_width(mut self) -> Self {
+        self.full_width = true;
+        self
+    }
+    pub fn tooltip(mut self, t: impl Into<SharedString>) -> Self {
+        self.tooltip = Some(t.into());
+        self
+    }
+    pub fn on_click(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(Box::new(f));
+        self
+    }
+}
+
+impl RenderOnce for Button {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = cx.theme();
+        let ui = *t.ui();
+        let (bg, fg, border, hover): (Hsla, Hsla, Option<Hsla>, Hsla) = match self.variant {
+            ButtonVariant::Primary => (ui.primary.into(), ui.primary_foreground.into(), None, alpha(ui.primary, 0.9)),
+            ButtonVariant::Secondary => {
+                (ui.secondary.into(), ui.secondary_foreground.into(), None, alpha(ui.secondary, 0.8))
+            }
+            ButtonVariant::Outline => {
+                (alpha(ui.background, 0.0), ui.foreground.into(), Some(ui.border.into()), ui.accent.into())
+            }
+            ButtonVariant::Ghost => (alpha(ui.background, 0.0), ui.foreground.into(), None, ui.accent.into()),
+            ButtonVariant::Destructive => {
+                (ui.destructive.into(), ui.destructive_foreground.into(), None, alpha(ui.destructive, 0.9))
+            }
+        };
+        let bg = if self.selected { Hsla::from(ui.accent) } else { bg };
+        let (h, px_x, text) = match self.size {
+            ButtonSize::Xs => (px(22.), px(6.), t.text_xs()),
+            ButtonSize::Sm => (px(28.), px(10.), t.text_sm()),
+            ButtonSize::Md => (px(34.), px(14.), t.ui_size),
+            ButtonSize::Icon => (px(28.), px(0.), t.ui_size),
+        };
+        let radius = t.radius_md();
+        let muted = Hsla::from(ui.muted_foreground);
+
+        let mut el = div()
+            .id(self.id)
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .gap(px(6.))
+            .h(h)
+            .px(px_x)
+            .rounded(radius)
+            .bg(bg)
+            .text_color(fg)
+            .text_size(text)
+            .font_weight(FontWeight::MEDIUM)
+            .whitespace_nowrap();
+        if self.size == ButtonSize::Icon {
+            el = el.w(h);
+        }
+        if self.full_width {
+            el = el.w_full();
+        }
+        if let Some(b) = border {
+            el = el.border_1().border_color(b);
+        }
+        if self.disabled {
+            el = el.opacity(0.5);
+        } else {
+            el = el.cursor_pointer().hover(move |s| s.bg(hover)).active(|s| s.opacity(0.85));
+            if let Some(handler) = self.on_click {
+                el = el.on_click(move |ev, window, cx| {
+                    cx.stop_propagation();
+                    handler(ev, window, cx)
+                });
+            }
+        }
+        let children: Vec<AnyElement> = [
+            self.icon.map(|i| div().child(i).into_any_element()),
+            self.label.map(|l| div().child(l).into_any_element()),
+            self.kbd.map(|k| Kbd::new(k).color(muted).into_any_element()),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        el.children(children)
+    }
+}

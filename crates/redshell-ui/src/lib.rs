@@ -1,0 +1,18 @@
+//! # redshell-ui
+//!
+//! A small, dependency-free component kit for GPUI modelled on shadcn/ui:
+//! every component reads its colours, radii and fonts from the
+//! [`ActiveTheme`] global, so a tweakcn theme restyles the whole app.
+
+pub mod components;
+pub mod theme;
+
+pub use components::badge::{Badge, BadgeVariant};
+pub use components::button::{Button, ButtonSize, ButtonVariant};
+pub use components::controls::{Segmented, Stepper, Switch, section_label, separator, setting_row};
+pub use components::kbd::{Kbd, pretty_keys};
+pub use components::list_item::ListItem;
+pub use components::modal::{Modal, modal_footer, modal_header};
+pub use components::text_input::{InputEvent, TextInput};
+pub use components::toast::{Toast, ToastKind, Toasts};
+pub use theme::{ActiveTheme, ThemeExt, alpha};
