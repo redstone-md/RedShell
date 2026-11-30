@@ -4696,6 +4696,7 @@ dependencies = [
  "log",
  "parking_lot",
  "redshell-core",
+ "tempfile",
  "which 8.0.6",
 ]
 

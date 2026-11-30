@@ -13,3 +13,6 @@ which.workspace = true
 dirs.workspace = true
 crossbeam-channel.workspace = true
 parking_lot.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
