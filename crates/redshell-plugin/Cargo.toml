@@ -1,0 +1,20 @@
+[package]
+name = "redshell-plugin"
+description = "Plugin API and host: in-process Rust plugins, declarative manifests and JSON-RPC hook processes."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+redshell-core.workspace = true
+redshell-theme.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+anyhow.workspace = true
+log.workspace = true
+parking_lot.workspace = true
+crossbeam-channel.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,0 +1,116 @@
+//! # redshell-plugin
+//!
+//! Three ways to extend RedShell, all through one [`PluginHost`]:
+//!
+//! 1. **Rust plugins** implement [`Plugin`] and are registered at startup
+//!    (RedShell's own optional features use this path).
+//! 2. **Manifest plugins** are a folder with a `plugin.toml` contributing
+//!    commands, launch profiles, themes and snippets — no code required.
+//! 3. **Hook processes**: a manifest may name a program that receives
+//!    lifecycle events as JSON lines and answers with actions, so plugins
+//!    can be written in any language.
+
+pub mod api;
+pub mod host;
+pub mod manifest;
+
+pub use api::{Contributions, Plugin, PluginAction, PluginContext, PluginInfo, Snippet};
+pub use host::PluginHost;
+pub use manifest::{Manifest, ManifestPlugin};
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn manifest_plugin_contributes_and_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("hello");
+        std::fs::create_dir_all(&p).unwrap();
+        std::fs::write(
+            p.join("plugin.toml"),
+            r#"
+id = "hello"
+name = "Hello"
+[[commands]]
+id = "greet"
+title = "Greet"
+send_text = "echo hi\n"
+notify = "sent"
+[[profiles]]
+id = "top"
+name = "top"
+command = "top"
+[[snippets]]
+name = "ll"
+text = "ls -la"
+[[themes]]
+file = "t.css"
+"#,
+        )
+        .unwrap();
+        std::fs::write(p.join("t.css"), ":root{--background:#fff;--foreground:#000}").unwrap();
+
+        let mut host = PluginHost::new(vec![]);
+        host.load_dir(dir.path());
+        assert!(host.errors().is_empty(), "{:?}", host.errors());
+        let c = host.contributions();
+        assert_eq!(c.commands[0].id, "hello.greet");
+        assert_eq!(c.profiles[0].id, "plugin:hello:top");
+        assert_eq!(c.snippets[0].text, "ls -la");
+        assert_eq!(c.themes[0].id, "t");
+
+        assert!(host.run_command("hello.greet"));
+        let actions = host.drain_actions();
+        assert_eq!(actions.len(), 2);
+        assert!(matches!(&actions[0].1, PluginAction::SendText { text } if text == "echo hi\n"));
+        assert!(!host.run_command("nope.cmd"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hook_process_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("echoer");
+        std::fs::create_dir_all(&p).unwrap();
+        // For every input line, answer with a notify action.
+        std::fs::write(
+            p.join("plugin.toml"),
+            "id = \"echoer\"\n[hook]\ncommand = \"sh\"\nargs = [\"-c\", \"while read l; do echo '{\\\"action\\\":\\\"notify\\\",\\\"text\\\":\\\"got\\\"}'; done\"]\n",
+        )
+        .unwrap();
+        let mut host = PluginHost::new(vec![]);
+        host.load_dir(dir.path());
+        assert!(host.errors().is_empty(), "{:?}", host.errors());
+        host.emit(&redshell_core::AppEvent::Started { version: "t".into() });
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let actions = host.drain_actions();
+            if let Some((id, PluginAction::Notify { text })) = actions.into_iter().next() {
+                assert_eq!((id.as_str(), text.as_str()), ("echoer", "got"));
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "hook never answered");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn disabled_plugins_are_skipped() {
+        struct P;
+        impl Plugin for P {
+            fn info(&self) -> PluginInfo {
+                PluginInfo { id: "p".into(), ..Default::default() }
+            }
+            fn activate(&mut self, ctx: &mut PluginContext<'_>) -> anyhow::Result<()> {
+                ctx.command("x", "X");
+                Ok(())
+            }
+        }
+        let mut host = PluginHost::new(vec!["p".into()]);
+        host.register(Box::new(P));
+        assert!(host.contributions().commands.is_empty());
+    }
+}
