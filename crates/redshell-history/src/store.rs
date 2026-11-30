@@ -11,6 +11,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
@@ -145,6 +146,33 @@ pub struct HistoryStore {
     reader: Mutex<Connection>,
     tx: Sender<WriteOp>,
     max_session_bytes: i64,
+    queue: Arc<QueueBudget>,
+}
+
+/// Default cap on output bytes waiting for the writer thread.
+pub const DEFAULT_QUEUE_LIMIT: usize = 64 * 1024 * 1024;
+
+/// Bytes queued for the writer thread, shared by all recorders.
+///
+/// The terminal reader can produce output faster than SQLite indexes it
+/// (`cat` of a multi-gigabyte log). Recorders must never block the I/O thread,
+/// so beyond `limit` queued bytes they drop chunks instead of letting the
+/// queue, and memory, grow without bound.
+#[derive(Debug)]
+struct QueueBudget {
+    queued: AtomicUsize,
+    limit: AtomicUsize,
+}
+
+impl QueueBudget {
+    fn try_reserve(&self, n: usize) -> bool {
+        let limit = self.limit.load(Ordering::Relaxed);
+        self.queued.fetch_update(Ordering::AcqRel, Ordering::Acquire, |q| (q + n <= limit).then_some(q + n)).is_ok()
+    }
+
+    fn release(&self, n: usize) {
+        self.queued.fetch_sub(n, Ordering::AcqRel);
+    }
 }
 
 pub fn now_ms() -> i64 {
@@ -165,10 +193,12 @@ impl HistoryStore {
         reader.execute_batch("PRAGMA foreign_keys = ON;")?;
         let (tx, rx) = unbounded();
         let max_session_bytes = max_session_mib as i64 * 1024 * 1024;
+        let queue = Arc::new(QueueBudget { queued: AtomicUsize::new(0), limit: AtomicUsize::new(DEFAULT_QUEUE_LIMIT) });
+        let writer_queue = queue.clone();
         std::thread::Builder::new()
             .name("redshell-history".into())
-            .spawn(move || Writer::new(writer, max_session_bytes).run(rx))?;
-        Ok(Arc::new(Self { path: path.to_owned(), reader: Mutex::new(reader), tx, max_session_bytes }))
+            .spawn(move || Writer::new(writer, max_session_bytes, writer_queue).run(rx))?;
+        Ok(Arc::new(Self { path: path.to_owned(), reader: Mutex::new(reader), tx, max_session_bytes, queue }))
     }
 
     /// In-memory store for tests (single connection shared via a temp file).
@@ -184,6 +214,16 @@ impl HistoryStore {
 
     pub fn max_session_bytes(&self) -> i64 {
         self.max_session_bytes
+    }
+
+    /// Output/input bytes recorded but not yet written.
+    pub fn queued_bytes(&self) -> usize {
+        self.queue.queued.load(Ordering::Acquire)
+    }
+
+    /// Changes the cap on queued bytes (see [`DEFAULT_QUEUE_LIMIT`]).
+    pub fn set_queue_limit(&self, bytes: usize) {
+        self.queue.limit.store(bytes, Ordering::Relaxed);
     }
 
     /// Registers a new session and returns the observer that records it.
@@ -203,7 +243,14 @@ impl HistoryStore {
             pinned: false,
         };
         let _ = self.tx.send(WriteOp::Begin(Box::new(record)));
-        Recorder { id, tx: self.tx.clone(), cwd: None, last_command: String::new() }
+        Recorder {
+            id,
+            tx: self.tx.clone(),
+            queue: self.queue.clone(),
+            dropped: 0,
+            cwd: None,
+            last_command: String::new(),
+        }
     }
 
     /// Blocks until all queued writes are committed.
@@ -464,6 +511,9 @@ fn fts_query(query: &str) -> Option<String> {
 pub struct Recorder {
     id: SessionId,
     tx: Sender<WriteOp>,
+    queue: Arc<QueueBudget>,
+    /// Bytes dropped since the queue last had room.
+    dropped: usize,
     cwd: Option<String>,
     last_command: String,
 }
@@ -472,25 +522,33 @@ impl Recorder {
     pub fn id(&self) -> SessionId {
         self.id
     }
+
+    fn send_chunk(&mut self, kind: ChunkKind, bytes: &[u8]) {
+        if !self.queue.try_reserve(bytes.len()) {
+            if self.dropped == 0 {
+                log::warn!("history writer is behind; not recording output of session {} for now", self.id);
+            }
+            self.dropped += bytes.len();
+            return;
+        }
+        if self.dropped > 0 {
+            log::warn!("history: {} bytes of session {} were not recorded", self.dropped, self.id);
+            self.dropped = 0;
+        }
+        let op = WriteOp::Chunk { session: self.id, kind, ts_ms: now_ms(), data: bytes.to_vec() };
+        if self.tx.send(op).is_err() {
+            self.queue.release(bytes.len());
+        }
+    }
 }
 
 impl SessionObserver for Recorder {
     fn on_output(&mut self, bytes: &[u8]) {
-        let _ = self.tx.send(WriteOp::Chunk {
-            session: self.id,
-            kind: ChunkKind::Output,
-            ts_ms: now_ms(),
-            data: bytes.to_vec(),
-        });
+        self.send_chunk(ChunkKind::Output, bytes);
     }
 
     fn on_input(&mut self, bytes: &[u8]) {
-        let _ = self.tx.send(WriteOp::Chunk {
-            session: self.id,
-            kind: ChunkKind::Input,
-            ts_ms: now_ms(),
-            data: bytes.to_vec(),
-        });
+        self.send_chunk(ChunkKind::Input, bytes);
     }
 
     fn on_resize(&mut self, cols: u16, rows: u16) {
@@ -539,6 +597,7 @@ struct Writer {
     conn: Connection,
     sessions: HashMap<SessionId, OpenSession>,
     max_bytes: i64,
+    queue: Arc<QueueBudget>,
 }
 
 const TEXT_FLUSH_BYTES: usize = 8 * 1024;
@@ -546,8 +605,8 @@ const BATCH_WINDOW: Duration = Duration::from_millis(250);
 const MAX_BATCH: usize = 4096;
 
 impl Writer {
-    fn new(conn: Connection, max_bytes: i64) -> Self {
-        Self { conn, sessions: Default::default(), max_bytes }
+    fn new(conn: Connection, max_bytes: i64, queue: Arc<QueueBudget>) -> Self {
+        Self { conn, sessions: Default::default(), max_bytes, queue }
     }
 
     fn run(mut self, rx: Receiver<WriteOp>) {
@@ -595,6 +654,9 @@ impl Writer {
             // One failing operation (e.g. output of a session whose row was
             // deleted meanwhile) must not roll back everything else in the
             // batch: a failed statement leaves the transaction usable.
+            if let WriteOp::Chunk { data, .. } = &op {
+                self.queue.release(data.len());
+            }
             let session = op.session();
             if let Err(err) = apply_op(&tx, &mut self.sessions, &mut dirty, self.max_bytes, op) {
                 log::warn!("history write for session {session:?} failed: {err:#}");
@@ -709,10 +771,8 @@ fn apply_op(
         }
         WriteOp::Chunk { session, kind, ts_ms, data } => {
             let Some(s) = sessions.get_mut(&session) else { return Ok(()) };
-            tx.execute(
-                "INSERT INTO chunks (session_id, seq, ts_ms, kind, data) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![session.to_string(), s.seq, ts_ms, kind as i64, data],
-            )?;
+            tx.prepare_cached("INSERT INTO chunks (session_id, seq, ts_ms, kind, data) VALUES (?1, ?2, ?3, ?4, ?5)")?
+                .execute(params![session.to_string(), s.seq, ts_ms, kind as i64, data])?;
             s.seq += 1;
             if kind == ChunkKind::Output {
                 s.bytes += data.len() as i64;
@@ -784,10 +844,8 @@ fn index(conn: &Connection, session: SessionId, kind: HitKind, ts_ms: i64, text:
         HitKind::Command => 1,
         HitKind::Title => 2,
     };
-    conn.execute(
-        "INSERT INTO search_index (session_id, kind, ts_ms, body) VALUES (?1, ?2, ?3, ?4)",
-        params![session.to_string(), kind, ts_ms, text],
-    )?;
+    conn.prepare_cached("INSERT INTO search_index (session_id, kind, ts_ms, body) VALUES (?1, ?2, ?3, ?4)")?
+        .execute(params![session.to_string(), kind, ts_ms, text])?;
     Ok(())
 }
 

@@ -53,7 +53,10 @@ commands(session_id, ts_ms, command, cwd)
 search_index FTS5(session_id, kind, ts_ms, body)                  -- stripped output, commands, titles
 ```
 
-A dedicated writer thread batches inserts into one transaction about every 250 ms. On startup,
+A dedicated writer thread batches inserts into one transaction about every 250 ms (a flush
+request commits at once). Recorders never block the terminal's I/O thread: if more than 64 MiB
+of output is waiting for the writer (it indexes roughly 50 MiB/s), further chunks are left out
+of the history until it catches up, so memory stays bounded. On startup,
 sessions marked `open_tab` are reopened, and their recorded output (the last 4 MiB) is replayed
 before the new process starts, followed by a dim *restored* separator. Multiplexer tabs skip
 the replay because tmux and screen redraw themselves on attach.
