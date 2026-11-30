@@ -6,3 +6,4 @@ pub mod list_item;
 pub mod modal;
 pub mod text_input;
 pub mod toast;
+pub mod tooltip;

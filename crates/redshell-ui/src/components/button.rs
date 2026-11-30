@@ -4,6 +4,7 @@ use gpui::prelude::*;
 use gpui::{AnyElement, App, ClickEvent, ElementId, FontWeight, Hsla, SharedString, Window, div, px};
 
 use crate::components::kbd::Kbd;
+use crate::components::tooltip::Tooltip;
 use crate::theme::{ThemeExt, alpha};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -153,6 +154,9 @@ impl RenderOnce for Button {
         }
         if let Some(b) = border {
             el = el.border_1().border_color(b);
+        }
+        if let Some(tip) = self.tooltip {
+            el = el.tooltip(Tooltip::text(tip));
         }
         if self.disabled {
             el = el.opacity(0.5);
