@@ -380,25 +380,45 @@ impl Settings {
         }
     }
 
+    /// Writes the file atomically (temp file + rename): the config file is
+    /// watched, and a reload must never see a half-written file.
     pub fn save(&self, path: &Path) -> anyhow::Result<()> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        std::fs::write(path, self.to_toml()?)?;
+        let mut tmp = path.as_os_str().to_owned();
+        tmp.push(".tmp");
+        let tmp = PathBuf::from(tmp);
+        std::fs::write(&tmp, self.to_toml()?)?;
+        if let Err(err) = std::fs::rename(&tmp, path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(err.into());
+        }
         Ok(())
     }
 
     /// Clamps values into sane ranges so the renderer never sees nonsense.
     pub fn sanitized(mut self) -> Self {
+        // TOML accepts `nan` and `inf`, and `f32::clamp` passes NaN through,
+        // so non-finite values are replaced by the default first.
+        fn clamp(value: &mut f32, min: f32, max: f32, default: f32) {
+            *value = if value.is_finite() { value.clamp(min, max) } else { default };
+        }
+        let d = AppearanceSettings::default();
         let a = &mut self.appearance;
-        a.font_size = a.font_size.clamp(6.0, 72.0);
-        a.ui_font_size = a.ui_font_size.clamp(9.0, 24.0);
-        a.line_height = a.line_height.clamp(0.8, 3.0);
-        a.background_opacity = a.background_opacity.clamp(0.0, 1.0);
-        a.background_image_opacity = a.background_image_opacity.clamp(0.0, 1.0);
-        a.inactive_pane_dim = a.inactive_pane_dim.clamp(0.0, 0.9);
-        a.padding = a.padding.clamp(0.0, 64.0);
-        a.sidebar_width = a.sidebar_width.clamp(160.0, 640.0);
+        clamp(&mut a.font_size, 6.0, 72.0, d.font_size);
+        clamp(&mut a.ui_font_size, 9.0, 24.0, d.ui_font_size);
+        clamp(&mut a.line_height, 0.8, 3.0, d.line_height);
+        clamp(&mut a.letter_spacing, -4.0, 32.0, d.letter_spacing);
+        clamp(&mut a.background_opacity, 0.0, 1.0, d.background_opacity);
+        clamp(&mut a.background_image_opacity, 0.0, 1.0, d.background_image_opacity);
+        clamp(&mut a.inactive_pane_dim, 0.0, 0.9, d.inactive_pane_dim);
+        clamp(&mut a.padding, 0.0, 64.0, d.padding);
+        clamp(&mut a.sidebar_width, 160.0, 640.0, d.sidebar_width);
+        if let Some(radius) = a.radius.as_mut() {
+            clamp(radius, 0.0, 64.0, 0.0);
+        }
+        a.font_weight = a.font_weight.clamp(100, 900);
         self.terminal.scrollback_lines = self.terminal.scrollback_lines.min(1_000_000);
         self
     }
@@ -487,6 +507,38 @@ mod tests {
         s.ssh.hosts.push(SshHost { name: "a".into(), host: "a.example".into(), ..Default::default() });
         let text = s.to_toml().unwrap();
         assert_eq!(Settings::from_toml(&text).unwrap(), s);
+    }
+
+    #[test]
+    fn sanitize_replaces_non_finite_values() {
+        let s = Settings::from_toml(
+            "[appearance]\nfont_size = nan\nline_height = inf\nbackground_opacity = -inf\nradius = nan\nfont_weight = 5\n",
+        )
+        .unwrap()
+        .sanitized();
+        let d = AppearanceSettings::default();
+        assert_eq!(s.appearance.font_size, d.font_size);
+        assert_eq!(s.appearance.line_height, d.line_height);
+        assert_eq!(s.appearance.background_opacity, d.background_opacity);
+        assert_eq!(s.appearance.radius, Some(0.0));
+        assert_eq!(s.appearance.font_weight, 100);
+    }
+
+    #[test]
+    fn save_is_atomic_and_roundtrips() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nested").join("config.toml");
+        let mut s = Settings::default();
+        s.appearance.font_size = 17.0;
+        s.save(&path).unwrap();
+        s.appearance.font_size = 18.0;
+        s.save(&path).unwrap();
+        let (loaded, err) = Settings::load_or_default(&path);
+        assert!(err.is_none());
+        assert_eq!(loaded.appearance.font_size, 18.0);
+        let names: Vec<_> =
+            std::fs::read_dir(path.parent().unwrap()).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(names, ["config.toml"], "no temp file left behind");
     }
 
     #[test]
