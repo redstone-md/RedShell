@@ -3,6 +3,7 @@
 mod commands;
 mod confirm;
 mod mux_view;
+mod panes;
 mod picker;
 mod search;
 mod settings_view;

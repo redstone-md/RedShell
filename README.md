@@ -92,6 +92,9 @@ Linux and Windows use Ctrl+Shift so that plain Ctrl stays with the shell. On mac
 
 You can rebind any key in `[keybindings]`. The palette lists every command id.
 
+With the mouse, drag the line between split panes to resize them; double-click it to make the
+panes equal again.
+
 ## Shell integration (optional)
 
 Source the script for your shell from [`shell-integration/`](shell-integration). It reports the

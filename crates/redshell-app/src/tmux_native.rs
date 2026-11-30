@@ -414,7 +414,7 @@ impl Workspace {
         out: &mut HashMap<u32, Entity<TerminalView>>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<PaneNode> {
+    ) -> Option<Panes> {
         let (axis, children) = match &layout.content {
             LayoutContent::Pane(p) => {
                 if closed.contains(p) {
@@ -430,12 +430,20 @@ impl Workspace {
             LayoutContent::Columns(c) => (Axis::Horizontal, c),
             LayoutContent::Rows(c) => (Axis::Vertical, c),
         };
-        let mut nodes: Vec<PaneNode> =
-            children.iter().filter_map(|l| self.native_tree(factory, l, old, closed, out, window, cx)).collect();
+        let mut nodes = Vec::new();
+        let mut sizes = Vec::new();
+        for l in children {
+            if let Some(node) = self.native_tree(factory, l, old, closed, out, window, cx) {
+                nodes.push(node);
+                sizes.push(f32::from(if axis == Axis::Horizontal { l.width } else { l.height }).max(1.0));
+            }
+        }
+        // Children keep tmux's proportions.
+        let total: f32 = sizes.iter().sum();
         match nodes.len() {
             0 => None,
             1 => nodes.pop(),
-            _ => Some(PaneNode::Split(axis, nodes)),
+            _ => Some(PaneNode::Split { axis, children: nodes, ratios: sizes.iter().map(|s| s / total).collect() }),
         }
     }
 

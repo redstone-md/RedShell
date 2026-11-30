@@ -41,6 +41,9 @@ redshell-app ──► redshell-ui ──► redshell-theme (feature "gpui")
 * **Command table** (`commands.rs`): a single macro declares the GPUI actions, default keys,
   palette entries and the config ids. Every entry point (keys, palette, plugins) ends up in
   `Workspace::run_command`.
+* **`PaneNode<L>`** (`panes.rs`): the split layout of a tab, generic over its leaf so splitting,
+  closing and divider dragging are plain, unit-tested data operations. Each split keeps one size
+  ratio per child (kept in memory only).
 * **`ActiveTheme`** (ui): a GPUI global. Components read shadcn tokens from it and never use
   hard-coded colours.
 

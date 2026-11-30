@@ -22,6 +22,7 @@ use redshell_ui::{
 use crate::commands::{COMMANDS, CommandTarget, key_for, keymap, register_actions};
 use crate::confirm::{ConfirmAction, ConfirmDialog, ConfirmEvent};
 use crate::mux_view::{MuxEvent, MuxManager};
+use crate::panes::{Axis, PaneNode, divider_positions};
 use crate::picker::{Picker, PickerEvent, PickerItem, PickerKind};
 use crate::search::{SearchEvent, SessionSearch, human_bytes};
 use crate::settings_view::{SettingsEvent, SettingsView};
@@ -34,118 +35,29 @@ mod tmux_native;
 /// Maximum scrollback replayed into a restored tab.
 const MAX_PRELUDE: usize = 4 * 1024 * 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Axis {
-    Horizontal,
-    Vertical,
-}
-
 /// Split layout of one tab.
-pub enum PaneNode {
-    Leaf(Entity<TerminalView>),
-    Split(Axis, Vec<PaneNode>),
+pub type Panes = PaneNode<Entity<TerminalView>>;
+
+/// Drag payload of a split divider (see [`Workspace::render_panes`]).
+#[derive(Debug, Clone)]
+struct DividerDrag {
+    tab: usize,
+    path: Vec<usize>,
+    divider: usize,
 }
 
-impl PaneNode {
-    pub fn leaves(&self) -> Vec<Entity<TerminalView>> {
-        match self {
-            PaneNode::Leaf(v) => vec![v.clone()],
-            PaneNode::Split(_, children) => children.iter().flat_map(PaneNode::leaves).collect(),
-        }
-    }
+/// Invisible view shown while dragging a divider.
+struct DragGhost;
 
-    /// Splits the leaf `target`, placing `new` after it.
-    fn split(&mut self, target: EntityId, new: Entity<TerminalView>, axis: Axis) -> bool {
-        match self {
-            PaneNode::Leaf(v) if v.entity_id() == target => {
-                let old = std::mem::replace(self, PaneNode::Split(axis, Vec::new()));
-                if let PaneNode::Split(_, children) = self {
-                    children.push(old);
-                    children.push(PaneNode::Leaf(new));
-                }
-                true
-            }
-            PaneNode::Leaf(_) => false,
-            PaneNode::Split(a, children) => {
-                for i in 0..children.len() {
-                    if matches!(&children[i], PaneNode::Leaf(v) if v.entity_id() == target) && *a == axis {
-                        children.insert(i + 1, PaneNode::Leaf(new));
-                        return true;
-                    }
-                    if children[i].split(target, new.clone(), axis) {
-                        return true;
-                    }
-                }
-                false
-            }
-        }
-    }
-
-    /// Removes a leaf; collapses splits with a single child.
-    fn remove(&mut self, target: EntityId) -> bool {
-        let PaneNode::Split(_, children) = self else { return false };
-        let before = children.len();
-        children.retain(|c| !matches!(c, PaneNode::Leaf(v) if v.entity_id() == target));
-        let mut removed = before != children.len();
-        if !removed {
-            removed = children.iter_mut().any(|c| c.remove(target));
-        }
-        if let PaneNode::Split(_, children) = self
-            && children.len() == 1
-        {
-            let only = children.pop().unwrap();
-            *self = only;
-        }
-        removed
-    }
-
-    fn render(&self, active: EntityId, multi: bool, cx: &App) -> AnyElement {
-        let t = cx.theme().clone();
-        let ui = *t.ui();
-        match self {
-            PaneNode::Leaf(v) => div()
-                .flex_1()
-                .size_full()
-                .min_w_0()
-                .min_h_0()
-                .when(multi, |d| {
-                    d.border_1().border_color(if v.entity_id() == active {
-                        alpha(ui.ring, 0.55)
-                    } else {
-                        alpha(ui.border, 0.0)
-                    })
-                })
-                .child(v.clone())
-                .into_any_element(),
-            PaneNode::Split(axis, children) => {
-                let mut row = div().flex().size_full().min_w_0().min_h_0();
-                row = if *axis == Axis::Horizontal { row.flex_row() } else { row.flex_col() };
-                let mut items: Vec<AnyElement> = Vec::new();
-                for (i, child) in children.iter().enumerate() {
-                    if i > 0 {
-                        let sep =
-                            if *axis == Axis::Horizontal { div().w(px(1.)).h_full() } else { div().h(px(1.)).w_full() };
-                        items.push(sep.flex_none().bg(ui.border).into_any_element());
-                    }
-                    items.push(
-                        div()
-                            .flex()
-                            .flex_1()
-                            .min_w_0()
-                            .min_h_0()
-                            .child(child.render(active, multi, cx))
-                            .into_any_element(),
-                    );
-                }
-                row.children(items).into_any_element()
-            }
-        }
+impl Render for DragGhost {
+    fn render(&mut self, _w: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        gpui::Empty
     }
 }
 
 pub struct Tab {
     pub id: usize,
-    pub root: PaneNode,
+    pub root: Panes,
     pub active: Entity<TerminalView>,
 }
 
@@ -378,7 +290,7 @@ impl Workspace {
         }
         let view = self.make_view(LaunchRequest::new(profile), window, cx);
         let tab = &mut self.tabs[self.active];
-        tab.root.split(current.entity_id(), view.clone(), axis);
+        tab.root.split(&current, view.clone(), axis);
         tab.active = view;
         self.activate(self.active, window, cx);
         self.persist(window, cx);
@@ -404,11 +316,10 @@ impl Workspace {
             self.remove_tab(tab_index, window, cx);
             return;
         }
-        if let Some(v) = views.iter().find(|v| v.entity_id() == view_id) {
-            self.finish_view(v, cx);
-        }
+        let Some(view) = views.into_iter().find(|v| v.entity_id() == view_id) else { return };
+        self.finish_view(&view, cx);
         let tab = &mut self.tabs[tab_index];
-        tab.root.remove(view_id);
+        tab.root.remove(&view);
         if tab.active.entity_id() == view_id {
             tab.active = tab.views()[0].clone();
         }
@@ -461,7 +372,7 @@ impl Workspace {
             cx,
         );
         let tab = &mut self.tabs[self.active];
-        replace_leaf(&mut tab.root, old.entity_id(), view.clone());
+        tab.root.replace(&old, view.clone());
         tab.active = view;
         self.view_subs.remove(&old.entity_id());
         self.activate(self.active, window, cx);
@@ -1046,6 +957,108 @@ impl Workspace {
 
     // ----- rendering helpers -------------------------------------------------------
 
+    /// Renders a pane tree. Splits size their children by ratio; each divider
+    /// is a 1px line with a wider invisible handle on top that can be dragged
+    /// (double-click resets the split to equal sizes).
+    fn render_panes(
+        &self,
+        tab: usize,
+        node: &Panes,
+        path: &mut Vec<usize>,
+        active: EntityId,
+        multi: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let ui = *cx.theme().ui();
+        match node {
+            PaneNode::Leaf(v) => div()
+                .flex_1()
+                .size_full()
+                .min_w_0()
+                .min_h_0()
+                .when(multi, |d| {
+                    d.border_1().border_color(if v.entity_id() == active {
+                        alpha(ui.ring, 0.55)
+                    } else {
+                        alpha(ui.border, 0.0)
+                    })
+                })
+                .child(v.clone())
+                .into_any_element(),
+            PaneNode::Split { axis, children, ratios } => {
+                let horizontal = *axis == Axis::Horizontal;
+                let mut items: Vec<AnyElement> = Vec::with_capacity(children.len() * 2);
+                for (i, (child, ratio)) in children.iter().zip(ratios).enumerate() {
+                    path.push(i);
+                    let inner = self.render_panes(tab, child, path, active, multi, cx);
+                    path.pop();
+                    items.push(
+                        div()
+                            .flex()
+                            .flex_basis(gpui::relative(*ratio))
+                            .flex_grow()
+                            .flex_shrink()
+                            .min_w_0()
+                            .min_h_0()
+                            .when(i > 0, |d| {
+                                let d = if horizontal { d.border_l_1() } else { d.border_t_1() };
+                                d.border_color(ui.border)
+                            })
+                            .child(inner)
+                            .into_any_element(),
+                    );
+                }
+                for (divider, at) in divider_positions(ratios).into_iter().enumerate() {
+                    let drag = DividerDrag { tab, path: path.clone(), divider };
+                    let reset_path = path.clone();
+                    let id = SharedString::from(format!("divider-{tab}-{path:?}-{divider}"));
+                    let handle = div().id(id).absolute().occlude().hover(|s| s.bg(alpha(ui.ring, 0.35)));
+                    let handle = if horizontal {
+                        handle.top_0().bottom_0().left(gpui::relative(at)).ml(px(-3.)).w(px(7.)).cursor_col_resize()
+                    } else {
+                        handle.left_0().right_0().top(gpui::relative(at)).mt(px(-3.)).h(px(7.)).cursor_row_resize()
+                    };
+                    items.push(
+                        handle
+                            .on_drag(drag, |_, _, _, cx| cx.new(|_| DragGhost))
+                            .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
+                                if ev.click_count() >= 2
+                                    && let Some(i) = this.tab_index(tab)
+                                    && this.tabs[i].root.equalize(&reset_path)
+                                {
+                                    cx.notify();
+                                }
+                            }))
+                            .into_any_element(),
+                    );
+                }
+                let own_path = path.clone();
+                let row = div().relative().flex().size_full().min_w_0().min_h_0().on_drag_move(cx.listener(
+                    move |this, ev: &gpui::DragMoveEvent<DividerDrag>, _, cx| {
+                        let drag = ev.drag(cx);
+                        if drag.tab != tab || drag.path != own_path {
+                            return;
+                        }
+                        let divider = drag.divider;
+                        let b = ev.bounds;
+                        let at = if horizontal {
+                            (ev.event.position.x - b.origin.x) / b.size.width.max(px(1.))
+                        } else {
+                            (ev.event.position.y - b.origin.y) / b.size.height.max(px(1.))
+                        };
+                        if let Some(i) = this.tab_index(tab)
+                            && this.tabs[i].root.move_divider(&own_path, divider, at)
+                        {
+                            cx.notify();
+                        }
+                    },
+                ));
+                let row = if horizontal { row.flex_row() } else { row.flex_col() };
+                row.children(items).into_any_element()
+            }
+        }
+    }
+
     fn render_tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = cx.theme().clone();
         let ui = *t.ui();
@@ -1375,17 +1388,6 @@ impl Workspace {
 
 fn host_rows_empty(cx: &App) -> bool {
     cx.global::<AppState>().ssh.hosts().is_empty()
-}
-
-fn replace_leaf(node: &mut PaneNode, target: EntityId, new: Entity<TerminalView>) -> bool {
-    match node {
-        PaneNode::Leaf(v) if v.entity_id() == target => {
-            *v = new;
-            true
-        }
-        PaneNode::Leaf(_) => false,
-        PaneNode::Split(_, children) => children.iter_mut().any(|c| replace_leaf(c, target, new.clone())),
-    }
 }
 
 /// Recorded output (tail) + mode reset + a dim separator.
@@ -1761,7 +1763,7 @@ impl Render for Workspace {
         let panes: AnyElement = match self.tabs.get(self.active) {
             Some(tab) => {
                 let multi = tab.views().len() > 1;
-                tab.root.render(tab.active.entity_id(), multi, cx)
+                self.render_panes(tab.id, &tab.root, &mut Vec::new(), tab.active.entity_id(), multi, cx)
             }
             None => div().into_any_element(),
         };
