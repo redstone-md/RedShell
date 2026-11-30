@@ -75,13 +75,18 @@ impl RenderOnce for Modal {
                 |el, d| el.opacity(d).mt(px(8.0 * (1.0 - d))),
             );
 
+        let scrim_id = format!("{:?}-scrim", self.id);
         let mut backdrop =
             div().id(self.id).occlude().absolute().inset_0().flex().flex_col().items_center().bg(t.backdrop());
         backdrop = if self.top { backdrop.pt(px(84.)) } else { backdrop.justify_center() };
         if let Some(f) = on_backdrop {
             backdrop = backdrop.on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| f(window, cx));
         }
-        backdrop.child(card)
+        backdrop.child(card).with_animation(
+            SharedString::from(scrim_id),
+            Animation::new(Duration::from_millis(120)).with_easing(ease_out_quint()),
+            |el, d| el.opacity(d),
+        )
     }
 }
 
