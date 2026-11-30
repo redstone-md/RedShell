@@ -96,4 +96,20 @@ mod tests {
         let (store, _tmp) = HistoryStore::open_temp().unwrap();
         assert!(store.search("  \"  ", 10).unwrap().is_empty());
     }
+
+    #[test]
+    fn flush_does_not_wait_for_batch_window() {
+        let (store, _tmp) = HistoryStore::open_temp().unwrap();
+        let id = new_session_id();
+        let mut rec = store.begin_session(id, &profile(), 80, 24);
+        store.flush();
+        for _ in 0..5 {
+            rec.on_output(b"x");
+            let start = std::time::Instant::now();
+            store.flush();
+            // The batch window is 250 ms; an immediate ack is far below that.
+            assert!(start.elapsed() < std::time::Duration::from_millis(200), "{:?}", start.elapsed());
+        }
+        assert_eq!(store.load_output(id).unwrap(), b"xxxxx");
+    }
 }

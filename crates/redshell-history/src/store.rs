@@ -495,6 +495,7 @@ struct Writer {
 
 const TEXT_FLUSH_BYTES: usize = 8 * 1024;
 const BATCH_WINDOW: Duration = Duration::from_millis(250);
+const MAX_BATCH: usize = 4096;
 
 impl Writer {
     fn new(conn: Connection, max_bytes: i64) -> Self {
@@ -511,14 +512,15 @@ impl Writer {
                 }
                 Err(RecvTimeoutError::Disconnected) => break,
             };
+            // A flush request ends the batch at once: waiting out the batch
+            // window would make every `flush()` (and so every read that
+            // needs fresh data) take a quarter of a second.
+            let mut done = matches!(first, WriteOp::Flush(_));
             let mut batch = vec![first];
             let deadline = Instant::now() + BATCH_WINDOW;
-            while let Ok(op) = rx.recv_deadline(deadline) {
-                let is_flush = matches!(op, WriteOp::Flush(_));
+            while !done && let Ok(op) = rx.recv_deadline(deadline) {
+                done = matches!(op, WriteOp::Flush(_)) || batch.len() >= MAX_BATCH;
                 batch.push(op);
-                if is_flush || batch.len() > 4096 {
-                    break;
-                }
             }
             if let Err(err) = self.apply(batch) {
                 log::error!("history write failed: {err:#}");
