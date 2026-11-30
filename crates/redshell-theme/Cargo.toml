@@ -1,0 +1,18 @@
+[package]
+name = "redshell-theme"
+description = "shadcn/tweakcn compatible theme model, CSS importer and registry."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+toml.workspace = true
+anyhow.workspace = true
+log.workspace = true
+gpui = { workspace = true, optional = true }
+
+[features]
+default = []
+# `From<Rgba> for gpui::Hsla`, so theme colours plug straight into gpui styles.
+gpui = ["dep:gpui"]

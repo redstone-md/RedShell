@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/redshell-core",
+    "crates/redshell-theme",
 ]
 
 [workspace.package]
