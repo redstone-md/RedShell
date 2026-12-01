@@ -764,18 +764,31 @@ impl Workspace {
                     });
                 }
             }
-            ConfirmAction::KillMux { target, session } => {
-                if let Some(client) = cx.global::<AppState>().mux_client(&target) {
-                    match client.kill(&session) {
-                        Ok(()) => self.toasts.push(ToastKind::Success, format!("Killed {session}"), None),
-                        Err(err) => {
-                            self.toasts.push(ToastKind::Error, "Could not kill session", Some(format!("{err:#}")))
-                        }
-                    }
+            ConfirmAction::KillMux { target, session } => self.kill_mux_session(target, session, cx),
+        }
+    }
+
+    /// Kills a tmux/screen session off the UI thread (over SSH that is a full
+    /// handshake), then reports the outcome and refreshes that target's list.
+    fn kill_mux_session(&mut self, target: String, session: String, cx: &mut Context<Self>) {
+        let Some(client) = cx.global::<AppState>().mux_client(&target) else { return };
+        let kill = {
+            let session = session.clone();
+            cx.background_executor().spawn(async move { client.kill(&session) })
+        };
+        cx.spawn(async move |this, cx| {
+            let result = kill.await;
+            this.update(cx, |this, cx| {
+                match result {
+                    Ok(()) => this.toasts.push(ToastKind::Success, format!("Killed {session}"), None),
+                    Err(err) => this.toasts.push(ToastKind::Error, "Could not kill session", Some(format!("{err:#}"))),
                 }
                 mux_listings::refresh(&target, cx);
-            }
-        }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     // ----- persistence -----------------------------------------------------------
