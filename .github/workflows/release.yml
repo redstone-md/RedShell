@@ -68,6 +68,16 @@ jobs:
           fi
           cp README.md LICENSE CHANGELOG.md "$dir/"
           cp -r shell-integration "$dir/"
+          # Linux: a desktop entry and hicolor icons, laid out to copy into ~/.local/share.
+          # (Windows embeds the icon in the exe; macOS ships a bare binary.)
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            app_id=dev.redshell.RedShell
+            install -Dm644 "assets/linux/$app_id.desktop" "$dir/share/applications/$app_id.desktop"
+            for size in 16 24 32 48 64 128 256 512; do
+              install -Dm644 "assets/icon/png/redshell-$size.png" \
+                "$dir/share/icons/hicolor/${size}x${size}/apps/$app_id.png"
+            done
+          fi
           if [ "${{ runner.os }}" = "Windows" ]; then
             7z a -tzip "$dir.zip" "$dir" >/dev/null
             sha256sum "$dir.zip" > "$dir.zip.sha256"

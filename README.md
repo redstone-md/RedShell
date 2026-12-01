@@ -59,8 +59,16 @@ Download an archive for your platform from
 (`redshell.exe` on Windows). Each archive has a `.sha256` checksum next to it.
 
 Linux builds need the runtime libraries GPUI uses (Vulkan loader, xkbcommon, Wayland/X11,
-fontconfig), which desktop distributions already ship. Pre-1.0 builds are not code-signed, so
-macOS Gatekeeper and Windows SmartScreen will ask before the first start.
+fontconfig), which desktop distributions already ship. To get a launcher entry and the window
+icon, copy the binary onto your `PATH` and the bundled `share` folder into `~/.local`:
+
+```sh
+install -Dm755 redshell ~/.local/bin/redshell
+cp -r share ~/.local/
+```
+
+Pre-1.0 builds are not code-signed, so macOS Gatekeeper and Windows SmartScreen will ask before
+the first start.
 
 ## Build
 

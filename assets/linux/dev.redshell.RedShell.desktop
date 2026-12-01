@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=RedShell
+GenericName=Terminal
+Comment=Fast GPU terminal and session manager
+Exec=redshell
+Icon=dev.redshell.RedShell
+Terminal=false
+Categories=System;TerminalEmulator;
+Keywords=shell;prompt;command;commandline;ssh;tmux;
+StartupWMClass=dev.redshell.RedShell
