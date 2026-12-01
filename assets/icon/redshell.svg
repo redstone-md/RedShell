@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- RedShell app icon. macOS grid: an 824px tile centred on a 1024px canvas.
+       Colours follow the RedShell Dark theme (background and primary tokens). -->
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2a2022"/>
+      <stop offset="1" stop-color="#110c0d"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.18"/>
+      <stop offset="0.5" stop-color="#ffffff" stop-opacity="0.03"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0.06"/>
+    </linearGradient>
+    <linearGradient id="primary" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ff5d62"/>
+      <stop offset="1" stop-color="#dc233a"/>
+    </linearGradient>
+    <filter id="blur" x="-10%" y="-10%" width="120%" height="120%">
+      <feGaussianBlur stdDeviation="12"/>
+    </filter>
+  </defs>
+  <!-- The shadow is its own shape: filtering the tile itself would band its gradient. -->
+  <rect x="100" y="110" width="824" height="824" rx="185" fill="#000000" fill-opacity="0.35" filter="url(#blur)"/>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#tile)"/>
+  <rect x="102" y="102" width="820" height="820" rx="183" fill="none" stroke="url(#rim)" stroke-width="4"/>
+  <path d="M332 372 L484 512 L332 652" fill="none" stroke="url(#primary)" stroke-width="92" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="550" y="602" width="186" height="76" rx="20" fill="#f4efef"/>
+</svg>
