@@ -402,6 +402,12 @@ impl Workspace {
         PathDisplay::user().tilde(&tab.active.read(cx).title()).into_owned()
     }
 
+    /// The title of `view` as the tab bar shows it: a path with the home
+    /// directory as `~`, and only its tail when it is long.
+    fn short_title(view: &Entity<TerminalView>, cx: &App) -> String {
+        PathDisplay::user().compact(&view.read(cx).title(), PATH_LABEL_MAX_CHARS)
+    }
+
     fn split(&mut self, axis: Axis, window: &mut Window, cx: &mut Context<Self>) {
         if self.native_split(axis == Axis::Horizontal) {
             return;
@@ -555,7 +561,7 @@ impl Workspace {
         let summary = work.summary(Kept::Nothing);
         let body = [Some(summary.as_str()), last_tab, Self::kept(false, cx).sentence()].into_iter().flatten();
         let body = body.collect::<Vec<_>>().join(" ");
-        let title = Self::tab_title(tab, cx);
+        let title = Self::short_title(&tab.active, cx);
         let action = ConfirmAction::CloseTab(tab.id);
         self.confirm(format!("Close “{title}”?"), body, "Close tab", action, typed, window, cx);
     }
@@ -571,7 +577,7 @@ impl Workspace {
         if !work.asks(cx.global::<AppState>().settings.safety.confirm_close_tab) {
             return self.remove_view(view.entity_id(), window, cx);
         }
-        let title = view.read(cx).title();
+        let title = Self::short_title(&view, cx);
         self.confirm(
             format!("Close pane “{title}”?"),
             work.summary(Self::kept(false, cx)),
