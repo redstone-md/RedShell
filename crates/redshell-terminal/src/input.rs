@@ -101,6 +101,7 @@ pub fn encode_key(key: &str, text: Option<&str>, mods: KeyMods, modes: InputMode
             if mods.ctrl {
                 let ch = key.chars().next()?;
                 if key.chars().count() == 1 {
+                    let ch = latin_position(ch).unwrap_or(ch);
                     let ctrl = match ch.to_ascii_lowercase() {
                         c @ 'a'..='z' => Some(c as u8 - b'a' + 1),
                         '@' | '2' => Some(0),
@@ -122,6 +123,18 @@ pub fn encode_key(key: &str, text: Option<&str>, mods: KeyMods, modes: InputMode
         }
     };
     Some(bytes)
+}
+
+/// The US-layout key at the position of a Cyrillic (ЙЦУКЕН) letter, so that
+/// Ctrl+С sends ^C on a Russian, Ukrainian or Belarusian layout as Windows
+/// Terminal does. GPUI already names most such keys by their Latin letter;
+/// this covers keys that still arrive in Cyrillic, such as Ctrl+Х (`[`) on
+/// Windows.
+fn latin_position(ch: char) -> Option<char> {
+    const CYRILLIC: &str = "йцукенгшщзхъфывапролджэячсмитьбюёіїєў";
+    const LATIN: &str = "qwertyuiop[]asdfghjkl;'zxcvbnm,.`s]'o";
+    let lower = ch.to_lowercase().next()?;
+    CYRILLIC.chars().zip(LATIN.chars()).find_map(|(c, l)| (c == lower).then_some(l))
 }
 
 /// Wraps pasted text for the shell, honouring bracketed-paste mode and
@@ -150,6 +163,20 @@ mod tests {
         assert_eq!(encode_key("a", Some("a"), NONE, m).unwrap(), b"a");
         assert_eq!(encode_key("c", Some("c"), KeyMods { ctrl: true, ..NONE }, m).unwrap(), [3]);
         assert_eq!(encode_key("b", Some("b"), KeyMods { alt: true, ..NONE }, m).unwrap(), b"\x1bb");
+    }
+
+    #[test]
+    fn ctrl_on_a_cyrillic_layout_sends_the_latin_control_byte() {
+        let m = InputModes::default();
+        let ctrl = KeyMods { ctrl: true, ..NONE };
+        // Linux and macOS name the key by its Latin letter, with Cyrillic text.
+        assert_eq!(encode_key("c", Some("с"), ctrl, m).unwrap(), [3]);
+        // A key that still arrives in Cyrillic maps by position.
+        assert_eq!(encode_key("с", Some("с"), ctrl, m).unwrap(), [3]);
+        assert_eq!(encode_key("Х", None, ctrl, m).unwrap(), [0x1b]);
+        assert_eq!(encode_key("ъ", None, KeyMods { ctrl: true, alt: true, shift: false }, m).unwrap(), b"\x1b\x1d");
+        // Without Ctrl the typed Cyrillic text is sent as is.
+        assert_eq!(encode_key("c", Some("с"), KeyMods { alt: true, ..NONE }, m).unwrap(), "\x1bс".as_bytes());
     }
 
     #[test]
