@@ -595,6 +595,19 @@ mod tests {
         assert!(!nothing_running("ssh: connect to host box port 22: Connection refused\n"));
     }
 
+    /// What a remote shell does when tmux is missing, and when tmux finds no server.
+    #[cfg(unix)]
+    #[test]
+    fn missing_multiplexer_and_no_server() {
+        let sh = |script: &str| CommandSpec::new("sh").args(["-c", script]);
+        let err = run(&sh("echo 'bash: line 1: tmux: command not found' >&2; exit 127")).unwrap_err();
+        assert_eq!(err.downcast_ref::<NotInstalled>().unwrap().0, "bash: line 1: tmux: command not found");
+        let err = run(&sh("echo 'Permission denied (publickey).' >&2; exit 255")).unwrap_err();
+        assert!(err.downcast_ref::<NotInstalled>().is_none());
+        assert_eq!(err.to_string(), "key or agent authentication is required");
+        assert_eq!(run(&sh("echo 'no server running on /tmp/tmux-0/default' >&2; exit 1")).unwrap(), "");
+    }
+
     #[test]
     fn a_snapshot_is_one_ssh_command() {
         let ssh =
