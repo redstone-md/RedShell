@@ -12,11 +12,15 @@ If `REDSHELL_HOME` is set, RedShell uses `$REDSHELL_HOME/config/` and `$REDSHELL
 instead.
 
 Every key is optional, and RedShell writes a commented template on first start. When you save
-the file, changes apply immediately. If the file is broken, RedShell starts with the defaults
-and shows the error in Settings.
+the file, changes apply immediately. If the file has an error, RedShell starts with the defaults
+(or, when it was already running, keeps the settings it had) and shows the error with its line
+and column in Settings. RedShell never writes a file that has an error: until you fix it,
+changes made in the app apply but aren't saved.
 
-Most options can also be changed in the Settings panel (`Ctrl+,`), which writes the same file:
-fonts are picked from the installed families (monospaced ones first), the shell from the shells
+Most options can also be changed in the Settings panel (`Ctrl+,`), which writes the same file.
+It changes only the keys you changed and leaves your comments, the order of the keys and keys it
+doesn't know alone; a key you never set is only added when its new value differs from the
+default. Fonts are picked from the installed families (monospaced ones first), the shell from the shells
 found on this computer, the background image from a file dialog, and each page has a *Reset to defaults* button (click twice) that resets only the
 options on that page. The *Keybindings* page lists every command with its current key.
 
@@ -28,7 +32,7 @@ options on that page. The *Keybindings* page lists every command with its curren
 | `theme_light` / `theme_dark` | unset | When set, the theme follows the OS light/dark mode. |
 | `font_family` | platform mono | Terminal font. |
 | `font_fallbacks` | JetBrains Mono, Cascadia Code, … | Fonts tried for missing glyphs. |
-| `font_size` | `14.0` | `Ctrl+=` / `Ctrl+-` change it live. |
+| `font_size` | `14.0` | `Ctrl+=` / `Ctrl+-` zoom the current window without changing it; `Ctrl+0` returns to it. |
 | `line_height` | `1.35` | Multiplier of the font size. |
 | `letter_spacing` | `0` | Extra space between characters, in px (-4 to 32). |
 | `font_weight` | `400` | |
