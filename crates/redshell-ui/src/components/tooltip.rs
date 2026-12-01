@@ -35,10 +35,9 @@ impl Render for Tooltip {
         // GPUI positions tooltips at the cursor; the margin keeps the card
         // clear of the pointer.
         div().pl(px(10.)).pt(px(16.)).child(
+            // Block layout: a flex column measures a wrapping title before
+            // its width is known and leaves room for one line only.
             div()
-                .flex()
-                .flex_col()
-                .gap(px(2.))
                 .max_w(px(420.))
                 .px(px(8.))
                 .py(px(5.))
@@ -51,7 +50,7 @@ impl Render for Tooltip {
                 .text_size(t.text_xs())
                 .shadow_md()
                 .child(div().font_weight(FontWeight::MEDIUM).child(self.title.clone()))
-                .children(self.meta.clone().map(|m| div().text_color(ui.muted_foreground).child(m))),
+                .children(self.meta.clone().map(|m| div().mt(px(2.)).text_color(ui.muted_foreground).child(m))),
         )
     }
 }
