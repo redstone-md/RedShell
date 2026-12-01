@@ -112,6 +112,12 @@ With the mouse, drag the line between split panes to resize them; double-click i
 panes equal again. Drag tabs to reorder them, hover a tab for its full title and folder, and
 middle-click a tab to close it (with the usual confirmation).
 
+In the terminal, drag to select text (double-click selects a word, triple-click a line), right-click
+to copy the selection or paste when there is none, and middle-click to paste. The selection stays
+put while programs redraw and clears when you click or type. Programs that use the mouse
+themselves, such as Claude Code, vim or htop, receive left clicks, drags and the wheel instead; hold
+`Shift` (on macOS also `Option`) to select text in them as usual.
+
 ## Shell integration (optional)
 
 Source the script for your shell from [`shell-integration/`](shell-integration). It reports the
