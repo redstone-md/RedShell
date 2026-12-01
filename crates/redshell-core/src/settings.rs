@@ -2,15 +2,21 @@
 //!
 //! Every field has a default, so a user's `config.toml` only needs to contain
 //! what they want to change. Unknown keys are ignored (forward compatible),
-//! and [`Settings::load_or_default`] never fails hard: a broken file is
-//! reported and the defaults are used, because a terminal that refuses to
-//! start over a typo is worse than one that starts with defaults.
+//! and [`SettingsFile`] never fails hard: a broken file is reported and the
+//! defaults are used, because a terminal that refuses to start over a typo is
+//! worse than one that starts with defaults. Changes are written back into
+//! the user's file in place, and never while it is broken.
+
+mod edit;
+mod file;
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use serde::de::IntoDeserializer;
 use serde::{Deserialize, Deserializer, Serialize};
+
+pub use file::SettingsFile;
 
 /// Root of the configuration tree.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -509,48 +515,8 @@ impl Default for UpdateSettings {
 
 impl Settings {
     /// Parses TOML text.
-    pub fn from_toml(text: &str) -> anyhow::Result<Self> {
-        Ok(toml::from_str(text)?)
-    }
-
-    pub fn to_toml(&self) -> anyhow::Result<String> {
-        Ok(toml::to_string_pretty(self)?)
-    }
-
-    /// Loads `path`, writing a commented default file when it does not exist.
-    /// Returns the settings plus an optional human readable error.
-    pub fn load_or_default(path: &Path) -> (Self, Option<String>) {
-        match std::fs::read_to_string(path) {
-            Ok(text) => match Self::from_toml(&text) {
-                Ok(settings) => (settings, None),
-                Err(err) => (Self::default(), Some(format!("{}: {err}", path.display()))),
-            },
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                if let Some(parent) = path.parent() {
-                    let _ = std::fs::create_dir_all(parent);
-                }
-                let _ = std::fs::write(path, DEFAULT_CONFIG_TEMPLATE);
-                (Self::default(), None)
-            }
-            Err(err) => (Self::default(), Some(format!("{}: {err}", path.display()))),
-        }
-    }
-
-    /// Writes the file atomically (temp file + rename): the config file is
-    /// watched, and a reload must never see a half-written file.
-    pub fn save(&self, path: &Path) -> anyhow::Result<()> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let mut tmp = path.as_os_str().to_owned();
-        tmp.push(".tmp");
-        let tmp = PathBuf::from(tmp);
-        std::fs::write(&tmp, self.to_toml()?)?;
-        if let Err(err) = std::fs::rename(&tmp, path) {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(err.into());
-        }
-        Ok(())
+    pub fn from_toml(text: &str) -> Result<Self, toml::de::Error> {
+        toml::from_str(text)
     }
 
     /// Clamps values into sane ranges so the renderer never sees nonsense.
@@ -719,7 +685,7 @@ mod tests {
     fn roundtrip() {
         let mut s = Settings::default();
         s.ssh.hosts.push(SshHost { name: "a".into(), host: "a.example".into(), ..Default::default() });
-        let text = s.to_toml().unwrap();
+        let text = toml::to_string(&s).unwrap();
         assert_eq!(Settings::from_toml(&text).unwrap(), s);
     }
 
@@ -736,23 +702,6 @@ mod tests {
         assert_eq!(s.appearance.background_opacity, d.background_opacity);
         assert_eq!(s.appearance.radius, Some(0.0));
         assert_eq!(s.appearance.font_weight, 100);
-    }
-
-    #[test]
-    fn save_is_atomic_and_roundtrips() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("nested").join("config.toml");
-        let mut s = Settings::default();
-        s.appearance.font_size = 17.0;
-        s.save(&path).unwrap();
-        s.appearance.font_size = 18.0;
-        s.save(&path).unwrap();
-        let (loaded, err) = Settings::load_or_default(&path);
-        assert!(err.is_none());
-        assert_eq!(loaded.appearance.font_size, 18.0);
-        let names: Vec<_> =
-            std::fs::read_dir(path.parent().unwrap()).unwrap().flatten().map(|e| e.file_name()).collect();
-        assert_eq!(names, ["config.toml"], "no temp file left behind");
     }
 
     #[test]

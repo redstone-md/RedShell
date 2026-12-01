@@ -7,6 +7,7 @@ use std::time::SystemTime;
 
 use gpui::{App, BorrowAppContext, Global, Hsla, WindowAppearance, WindowBackgroundAppearance};
 use redshell_agents::AgentRegistry;
+use redshell_core::settings::SettingsFile;
 use redshell_core::settings::{AppearanceSettings, WindowBackground};
 use redshell_core::shell::local_shell_profile;
 use redshell_core::{AppEvent, AppPaths, LaunchKind, LaunchProfile, LaunchProvider, Settings};
@@ -30,6 +31,13 @@ pub struct AppState {
     pub pending_recording: Option<redshell_core::SessionId>,
     /// Every launchable profile, see [`AppState::all_profiles`].
     profiles: Vec<LaunchProfile>,
+    settings_file: SettingsFile,
+    /// Why the last settings change wasn't saved, until a window reports it
+    /// (see [`AppState::take_save_failure`]).
+    save_failure: Option<String>,
+    /// The user was told that changes aren't saved while config.toml is
+    /// broken. Every reload resets it, so it is said once per broken file.
+    warned_unsaved: bool,
     settings_mtime: Option<SystemTime>,
     themes_mtime: Option<SystemTime>,
 }
@@ -84,8 +92,8 @@ impl AppState {
         if let Err(err) = paths.ensure() {
             problems.push(format!("Couldn't create the settings folders: {err}"));
         }
-        let (settings, err) = Settings::load_or_default(&paths.settings_file());
-        problems.extend(err);
+        let (settings_file, settings) = SettingsFile::open(paths.settings_file());
+        problems.extend(settings_file.error().map(unsaved_problem));
         let settings = settings.sanitized();
 
         let mut themes = ThemeRegistry::with_builtins();
@@ -135,6 +143,9 @@ impl AppState {
             ssh,
             pending_recording: None,
             profiles: Vec::new(),
+            settings_file,
+            save_failure: None,
+            warned_unsaved: false,
             settings_mtime,
             themes_mtime,
         };
@@ -244,42 +255,84 @@ impl AppState {
         changed
     }
 
-    /// Re-reads config.toml and the themes folder.
-    pub fn reload(&mut self) {
+    /// Re-reads config.toml and the themes folder. A config.toml that
+    /// doesn't load leaves the current settings in place and returns why.
+    pub fn reload(&mut self) -> Result<(), String> {
         self.problems.clear();
-        let (settings, err) = Settings::load_or_default(&self.paths.settings_file());
-        self.problems.extend(err);
-        self.settings = settings.sanitized();
+        self.warned_unsaved = false;
+        self.settings_mtime = mtime(self.settings_file.path());
+        let loaded = self.settings_file.reload().map(|settings| self.settings = settings.sanitized());
+        if let Err(err) = &loaded {
+            self.problems.push(unsaved_problem(err));
+        }
+        let theme_problems = self.reload_themes();
+        self.problems.extend(theme_problems);
+        self.agents = AgentRegistry::detect(&self.settings.agents);
+        self.ssh = SshProvider::new(&self.settings.ssh);
+        self.refresh_profiles();
+        loaded
+    }
+
+    /// Re-reads the themes folder (plugin themes stay) and returns the
+    /// files that failed to load.
+    pub fn reload_themes(&mut self) -> Vec<String> {
         let mut themes = ThemeRegistry::with_builtins();
-        self.problems.extend(themes.load_dir(&self.paths.themes_dir()));
+        let problems = themes.load_dir(&self.paths.themes_dir());
         for theme in self.plugins.contributions().themes.clone() {
             themes.insert(theme);
         }
         self.themes = themes;
-        self.agents = AgentRegistry::detect(&self.settings.agents);
-        self.ssh = SshProvider::new(&self.settings.ssh);
-        self.refresh_profiles();
-        self.settings_mtime = mtime(&self.paths.settings_file());
         self.themes_mtime = dir_mtime(&self.paths.themes_dir());
+        problems
     }
 
     /// Mutates the settings, sanitizes and saves them, and refreshes what
     /// is derived from them.
     pub fn update_settings(&mut self, f: impl FnOnce(&mut Settings)) {
+        let old = self.settings.clone();
         f(&mut self.settings);
         self.settings = std::mem::take(&mut self.settings).sanitized();
-        self.save();
+        if self.settings != old {
+            self.save(&old);
+        }
         self.refresh_profiles();
     }
 
-    /// Persists the current settings (and remembers the mtime so the watcher
-    /// doesn't treat our own write as an external edit).
-    pub fn save(&mut self) {
-        if let Err(err) = self.settings.save(&self.paths.settings_file()) {
-            self.problems.push(format!("Couldn't save settings: {err:#}"));
+    /// Writes what changed since `old` into config.toml. While the file is
+    /// broken nothing is written: the change lives in memory only, and the
+    /// user is told so once.
+    fn save(&mut self, old: &Settings) {
+        if self.settings_file.error().is_some() {
+            if !self.warned_unsaved {
+                self.warned_unsaved = true;
+                self.save_failure = Some(
+                    "config.toml has an error, so changes apply only until it is reloaded or RedShell restarts. \
+                     Fix the file to save changes again."
+                        .into(),
+                );
+            }
+            return;
         }
-        self.settings_mtime = mtime(&self.paths.settings_file());
+        let path = self.settings_file.path();
+        // An edit the watcher hasn't picked up yet must still be reloaded,
+        // so our own write only counts as seen when there was none.
+        let unseen_edit = mtime(path) != self.settings_mtime;
+        match self.settings_file.save_changes(old, &self.settings) {
+            Ok(()) if !unseen_edit => self.settings_mtime = mtime(path),
+            Ok(()) => {}
+            Err(err) => self.save_failure = Some(format!("{err:#}")),
+        }
     }
+
+    /// Why the last settings change wasn't saved, reported once.
+    pub fn take_save_failure(&mut self) -> Option<String> {
+        self.save_failure.take()
+    }
+}
+
+/// The lasting problem shown while config.toml doesn't load.
+fn unsaved_problem(error: &str) -> String {
+    format!("{error}. Until it is fixed, settings changes apply but aren't saved.")
 }
 
 /// Installs the theme global from the current state.
@@ -447,12 +500,46 @@ mod tests {
         assert!(state.find_profile("shell:first-shell").is_some());
 
         // An edit of config.toml on disk is picked up by a reload.
-        let mut edited = state.settings.clone();
-        edited.terminal.shell = Some("/opt/second-shell".into());
-        edited.save(&state.paths.settings_file()).unwrap();
-        state.reload();
+        let path = state.paths.settings_file();
+        let text = std::fs::read_to_string(&path).unwrap().replace("first-shell", "second-shell");
+        std::fs::write(&path, text).unwrap();
+        state.reload().unwrap();
         assert_eq!(first_program(&state), "/opt/second-shell");
         assert!(state.find_profile("shell:first-shell").is_none());
+    }
+
+    #[test]
+    fn a_broken_config_is_never_overwritten() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = AppPaths::rooted(home.path());
+        let path = paths.settings_file();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mine = "# mine\n[appearance]\ntheme = \"nord\"\n";
+        std::fs::write(&path, mine).unwrap();
+        let mut state = AppState::load_from(paths);
+
+        // A typo: the reload keeps the settings in use and reports where.
+        let broken = "# mine\n[appearance]\ntheme = nord\n";
+        std::fs::write(&path, broken).unwrap();
+        let err = state.reload().unwrap_err();
+        assert!(err.contains("line 3"), "{err}");
+        assert_eq!(state.settings.appearance.theme, "nord");
+
+        // Changes apply in memory only, and the user is told once.
+        state.update_settings(|s| s.appearance.show_sidebar = false);
+        state.update_settings(|s| s.appearance.show_status_bar = false);
+        assert!(!state.settings.appearance.show_sidebar);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
+        assert!(state.take_save_failure().is_some());
+        assert!(state.take_save_failure().is_none());
+
+        // Fixed: the file is the truth again, and changes are saved into it.
+        std::fs::write(&path, mine).unwrap();
+        state.reload().unwrap();
+        assert!(state.settings.appearance.show_sidebar);
+        state.update_settings(|s| s.appearance.show_sidebar = false);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), format!("{mine}show_sidebar = false\n"));
+        assert!(!state.poll_changes(), "our own write is not an outside edit");
     }
 
     #[test]

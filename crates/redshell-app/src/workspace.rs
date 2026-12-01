@@ -943,12 +943,14 @@ impl Workspace {
             update::announce(&mut self.toasts, release);
             cx.notify();
         }
+        if let Some(reason) = cx.global_mut::<AppState>().take_save_failure() {
+            self.config_error_toast("Settings not saved", reason, cx);
+            cx.notify();
+        }
         if self.ticks.is_multiple_of(4) {
             let changed = cx.global_mut::<AppState>().poll_changes();
             if changed {
-                cx.global_mut::<AppState>().reload();
-                after_settings_change(cx);
-                self.toasts.push(ToastKind::Info, "Configuration reloaded", None);
+                self.reload_config(cx);
                 cx.notify();
             }
             let appearance = window.appearance();
@@ -1385,9 +1387,33 @@ impl Workspace {
             return;
         }
         let dark = themes.iter().find(|t| t.is_dark()).or(themes.first()).map(|t| t.id.clone()).unwrap_or_default();
-        cx.global_mut::<AppState>().reload();
+        cx.global_mut::<AppState>().reload_themes();
         update_settings(cx, |s| s.appearance.theme = dark);
         self.toasts.push(ToastKind::Success, "Theme imported", Some(path.display().to_string()));
+    }
+
+    /// Re-reads config.toml and the themes, applies them and says how it
+    /// went. A config.toml that doesn't load leaves the settings as they were.
+    fn reload_config(&mut self, cx: &mut Context<Self>) {
+        let reloaded = cx.global_mut::<AppState>().reload();
+        after_settings_change(cx);
+        match reloaded {
+            Ok(()) => self.toasts.push(ToastKind::Info, "Configuration reloaded", None),
+            Err(err) => self.config_error_toast("Configuration not reloaded", err, cx),
+        }
+    }
+
+    /// An error toast about config.toml, with a button that opens it.
+    fn config_error_toast(&mut self, title: &'static str, body: String, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        let edit = ToastAction::new("Edit config file", move |window, cx| {
+            this.update(cx, |this, cx| {
+                this.close_overlay(window, cx);
+                this.run_command("settings.edit_file", window, cx);
+            })
+            .ok();
+        });
+        self.toasts.push_with_action(ToastKind::Error, title, Some(body), Some(edit));
     }
 
     /// A tab running the terminal editor from `$VISUAL` / `$EDITOR` on
@@ -1870,11 +1896,7 @@ impl CommandTarget for Workspace {
                     None => cx.open_with_system(&path),
                 }
             }
-            "settings.reload" => {
-                cx.global_mut::<AppState>().reload();
-                after_settings_change(cx);
-                self.toasts.push(ToastKind::Info, "Configuration reloaded", None);
-            }
+            "settings.reload" => self.reload_config(cx),
             "settings.reveal" => {
                 let dir = cx.global::<AppState>().paths.config_dir.clone();
                 cx.reveal_path(&dir);

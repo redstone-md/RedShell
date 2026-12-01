@@ -4652,6 +4652,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "toml 0.9.12+spec-1.1.0",
+ "toml_edit 0.25.21+spec-1.1.0",
  "uuid",
  "which 8.0.6",
 ]
@@ -6106,6 +6107,7 @@ dependencies = [
  "indexmap",
  "toml_datetime 1.1.3+spec-1.1.0",
  "toml_parser",
+ "toml_writer",
  "winnow 1.0.5",
 ]
 
