@@ -195,6 +195,16 @@ fn key_for_on(platform: Platform, id: &str, keymap: &BTreeMap<String, String>) -
         .or_else(|| keymap.iter().find(|(_, v)| v.as_str() == id).map(|(k, _)| k.clone()))
 }
 
+/// Key context in which a command's bindings fire. None fire while a modal
+/// overlay is open (the workspace context then also carries `Overlay`), and
+/// the clipboard keys leave text fields such as the find bar to themselves.
+fn binding_context(id: &str) -> &'static str {
+    match id {
+        "terminal.copy" | "terminal.paste" | "terminal.select_all" => "Workspace && !Overlay && !TextInput",
+        _ => "Workspace && !Overlay",
+    }
+}
+
 /// (Re)installs keybindings.
 pub fn install_keybindings(cx: &mut App, overrides: &BTreeMap<String, String>) {
     cx.clear_key_bindings();
@@ -207,7 +217,7 @@ pub fn install_keybindings(cx: &mut App, overrides: &BTreeMap<String, String>) {
         match KeyBinding::load(
             &key,
             action,
-            Some(gpui::KeyBindingContextPredicate::parse("Workspace").unwrap().into()),
+            gpui::KeyBindingContextPredicate::parse(binding_context(&id)).ok().map(Into::into),
             false,
             None,
             &gpui::DummyKeyboardMapper,
@@ -241,6 +251,22 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn bindings_stay_out_of_overlays_and_text_fields() {
+        let fires = |id: &str, stack: &[&str]| {
+            let stack: Vec<gpui::KeyContext> = stack.iter().map(|c| gpui::KeyContext::parse(c).unwrap()).collect();
+            gpui::KeyBindingContextPredicate::parse(binding_context(id)).unwrap().depth_of(&stack).is_some()
+        };
+        let terminal = ["Workspace", "Terminal"];
+        let find_bar = ["Workspace", "Terminal", "TextInput"];
+        assert!(fires("tab.new", &terminal));
+        assert!(fires("tab.new", &find_bar));
+        assert!(!fires("tab.new", &["Workspace Overlay", "TextInput"]));
+        assert!(!fires("tab.new", &["Workspace Overlay", "Terminal"]));
+        assert!(fires("terminal.paste", &terminal));
+        assert!(!fires("terminal.paste", &find_bar));
     }
 
     #[test]

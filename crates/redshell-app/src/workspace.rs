@@ -1847,7 +1847,9 @@ impl Render for Workspace {
 
         let root = div()
             .id("workspace")
-            .key_context("Workspace")
+            // `Overlay` switches the app's key bindings off while a modal is
+            // open, wherever focus is (see `commands::binding_context`).
+            .key_context(if self.overlay.is_some() { "Workspace Overlay" } else { "Workspace" })
             .track_focus(&self.focus)
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_root_mouse_up))
             .on_mouse_up(MouseButton::Middle, cx.listener(Self::on_root_mouse_up))
