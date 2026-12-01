@@ -55,3 +55,80 @@ embed-resource = "3"
 
 [dev-dependencies]
 tempfile.workspace = true
+
+# Installers built by cargo-packager (pinned in .github/workflows/release.yml): NSIS setup
+# on Windows, .deb and AppImage on Linux, a .dmg holding RedShell.app on macOS. The version
+# comes from the crate, and paths are relative to this directory.
+[package.metadata.packager]
+product-name = "RedShell"
+identifier = "dev.redshell.RedShell"
+# Part of the Windows registry keys an upgrade finds the old install by: never change it.
+publisher = "RedShell"
+authors = ["RedShell developers"]
+homepage = "https://github.com/redstone-md/RedShell"
+description = "Fast GPU terminal and session manager"
+long-description = """
+RedShell is a GPU-rendered terminal with tabs, split panes, SSH and tmux sessions,
+searchable output history and plugins."""
+category = "DeveloperTool"
+# The .icns becomes the app bundle icon; the PNG is the AppImage icon.
+icons = ["../../assets/icon/redshell.icns", "../../assets/icon/png/redshell-512.png"]
+
+# Per-user install (no admin prompt) into %LOCALAPPDATA%\RedShell. Settings and history live
+# in %APPDATA%\redshell, which the uninstaller leaves alone.
+[package.metadata.packager.nsis]
+# The packager accepts this key only in camelCase.
+installMode = "currentUser"
+installer-icon = "../../assets/icon/redshell.ico"
+
+[package.metadata.packager.macos]
+# GPUI's own deployment target.
+minimum-system-version = "10.15.7"
+# Ad-hoc signature: no Developer ID yet, but Apple silicon refuses to run unsigned bundles.
+signing-identity = "-"
+
+# Linux packages install the same desktop entry and icons as the tarball, named after the
+# window's app id, so the packager's own entry (named after the binary) is turned off.
+[package.metadata.packager.linux]
+generate-desktop-entry = false
+
+[package.metadata.packager.deb]
+package-name = "redshell"
+section = "x11"
+# The binary links libxcb, xkbcommon and libgcc; GPUI loads the Vulkan loader and
+# libwayland-client at runtime, and finds fonts through the fontconfig configuration.
+depends = [
+    "libc6 (>= 2.35)",
+    "libgcc-s1",
+    "libxcb1",
+    "libxkbcommon0",
+    "libxkbcommon-x11-0",
+    "libwayland-client0",
+    "libvulkan1",
+    "mesa-vulkan-drivers | vulkan-icd",
+    "fontconfig-config",
+]
+
+[package.metadata.packager.deb.files]
+"../../assets/linux/dev.redshell.RedShell.desktop" = "/usr/share/applications/dev.redshell.RedShell.desktop"
+"../../assets/icon/png/redshell-16.png" = "/usr/share/icons/hicolor/16x16/apps/dev.redshell.RedShell.png"
+"../../assets/icon/png/redshell-24.png" = "/usr/share/icons/hicolor/24x24/apps/dev.redshell.RedShell.png"
+"../../assets/icon/png/redshell-32.png" = "/usr/share/icons/hicolor/32x32/apps/dev.redshell.RedShell.png"
+"../../assets/icon/png/redshell-48.png" = "/usr/share/icons/hicolor/48x48/apps/dev.redshell.RedShell.png"
+"../../assets/icon/png/redshell-64.png" = "/usr/share/icons/hicolor/64x64/apps/dev.redshell.RedShell.png"
+"../../assets/icon/png/redshell-128.png" = "/usr/share/icons/hicolor/128x128/apps/dev.redshell.RedShell.png"
+"../../assets/icon/png/redshell-256.png" = "/usr/share/icons/hicolor/256x256/apps/dev.redshell.RedShell.png"
+"../../assets/icon/png/redshell-512.png" = "/usr/share/icons/hicolor/512x512/apps/dev.redshell.RedShell.png"
+
+# The AppImage build expects the entry under the binary's name; the name inside the image is
+# not visible to the desktop, which reads the entry's own Icon and StartupWMClass keys.
+[package.metadata.packager.appimage.files]
+"../../assets/linux/dev.redshell.RedShell.desktop" = "/usr/share/applications/redshell.desktop"
+"../../assets/icon/png/redshell-16.png" = "/usr/share/icons/hicolor/16x16/apps/dev.redshell.RedShell.png"
+"../../assets/icon/png/redshell-24.png" = "/usr/share/icons/hicolor/24x24/apps/dev.redshell.RedShell.png"
+"../../assets/icon/png/redshell-32.png" = "/usr/share/icons/hicolor/32x32/apps/dev.redshell.RedShell.png"
+"../../assets/icon/png/redshell-48.png" = "/usr/share/icons/hicolor/48x48/apps/dev.redshell.RedShell.png"
+"../../assets/icon/png/redshell-64.png" = "/usr/share/icons/hicolor/64x64/apps/dev.redshell.RedShell.png"
+"../../assets/icon/png/redshell-128.png" = "/usr/share/icons/hicolor/128x128/apps/dev.redshell.RedShell.png"
+"../../assets/icon/png/redshell-256.png" = "/usr/share/icons/hicolor/256x256/apps/dev.redshell.RedShell.png"
+"../../assets/icon/png/redshell-512.png" = "/usr/share/icons/hicolor/512x512/apps/dev.redshell.RedShell.png"
