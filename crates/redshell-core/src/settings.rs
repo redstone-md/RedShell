@@ -24,6 +24,7 @@ pub struct Settings {
     pub ssh: SshSettings,
     pub agents: AgentSettings,
     pub plugins: PluginSettings,
+    pub updates: UpdateSettings,
     /// Keystroke → command id, e.g. `"ctrl-shift-t" = "tab.new"`.
     /// Entries here override (or with an empty value, remove) the defaults.
     pub keybindings: BTreeMap<String, String>,
@@ -439,6 +440,19 @@ pub struct PluginSettings {
     pub search_paths: Vec<PathBuf>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UpdateSettings {
+    /// Look for a newer release on GitHub once a day. Nothing is downloaded.
+    pub check: bool,
+}
+
+impl Default for UpdateSettings {
+    fn default() -> Self {
+        Self { check: true }
+    }
+}
+
 impl Settings {
     /// Parses TOML text.
     pub fn from_toml(text: &str) -> anyhow::Result<Self> {
@@ -568,6 +582,9 @@ import_ssh_config = true
 # id = "my-agent"
 # name = "My Agent"
 # command = "my-agent"
+
+[updates]
+check = true                     # look for a newer release once a day; nothing is downloaded
 
 [keybindings]
 # "ctrl-shift-t" = "tab.new"

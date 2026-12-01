@@ -10,6 +10,7 @@
 //! * [`command`] – the command registry that powers keybindings and the palette.
 //! * [`event`] – lifecycle events broadcast to plugins.
 //! * [`fuzzy`] – a small fuzzy matcher with match ranges for highlighting.
+//! * [`update`] – which GitHub release counts as an update, and when to check.
 
 pub mod command;
 pub mod event;
@@ -19,6 +20,7 @@ pub mod observer;
 pub mod paths;
 pub mod settings;
 pub mod shell;
+pub mod update;
 
 pub use command::{CommandDescriptor, CommandId, CommandRegistry};
 pub use event::AppEvent;

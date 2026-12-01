@@ -41,6 +41,10 @@ impl AppPaths {
     pub fn history_db(&self) -> PathBuf {
         self.data_dir.join("history.sqlite3")
     }
+    /// What the update check remembers (last check, skipped version).
+    pub fn update_state_file(&self) -> PathBuf {
+        self.data_dir.join("update.json")
+    }
     pub fn exports_dir(&self) -> PathBuf {
         self.data_dir.join("exports")
     }
