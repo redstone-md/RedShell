@@ -4,7 +4,7 @@
 //! palette and `[keybindings]` overrides in `config.toml`. Adding a command
 //! is one line here plus one arm in `Workspace::run_command`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use gpui::{App, KeyBinding};
 
@@ -171,7 +171,8 @@ commands! {
 
 /// Default bindings merged with the user's `[keybindings]` table.
 /// A user entry with an empty command removes the default for that key;
-/// binding a command replaces all of its default keys.
+/// binding a command replaces all of its default keys, and every key the
+/// user binds to it applies.
 pub fn keymap(overrides: &BTreeMap<String, String>) -> BTreeMap<String, String> {
     keymap_for(Platform::CURRENT, overrides)
 }
@@ -181,11 +182,12 @@ fn keymap_for(platform: Platform, overrides: &BTreeMap<String, String>) -> BTree
         .iter()
         .flat_map(|c| c.default_keys(platform).iter().map(|k| ((*k).to_owned(), c.id.to_owned())))
         .collect();
+    let rebound: HashSet<&str> = overrides.values().map(String::as_str).filter(|id| !id.is_empty()).collect();
+    map.retain(|_, id| !rebound.contains(id.as_str()));
     for (key, id) in overrides {
         if id.is_empty() {
             map.remove(key);
         } else {
-            map.retain(|_, v| v != id);
             map.insert(key.clone(), id.clone());
         }
     }
@@ -332,5 +334,17 @@ mod tests {
         assert!(!map.contains_key("ctrl-shift-t"));
         assert!(!map.contains_key("ctrl-shift-w"));
         assert_eq!(key_for_on(Platform::Linux, "tab.new", &map).as_deref(), Some("ctrl-t"));
+    }
+
+    #[test]
+    fn several_user_keys_for_one_command_all_apply() {
+        let overrides = BTreeMap::from([
+            ("alt-t".to_owned(), "tab.new".to_owned()),
+            ("ctrl-t".to_owned(), "tab.new".to_owned()),
+            ("f2".to_owned(), "tab.new".to_owned()),
+        ]);
+        let map = keymap_for(Platform::Linux, &overrides);
+        let keys: Vec<&str> = map.iter().filter(|(_, id)| *id == "tab.new").map(|(k, _)| k.as_str()).collect();
+        assert_eq!(keys, ["alt-t", "ctrl-t", "f2"]);
     }
 }
