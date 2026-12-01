@@ -378,6 +378,15 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Moves the active tab one place left (`-1`) or right (`1`), if it can.
+    fn move_active_tab(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(to) = self.active.checked_add_signed(step).filter(|&to| to < self.tabs.len()) else { return };
+        self.tabs.swap(self.active, to);
+        self.active = to;
+        self.persist(window, cx);
+        cx.notify();
+    }
+
     fn activate_tab_id(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(i) = self.tab_index(id) {
             self.activate(i, window, cx);
@@ -1639,19 +1648,8 @@ impl CommandTarget for Workspace {
             "tab.prev" => {
                 self.activate((self.active + self.tabs.len().max(1) - 1) % self.tabs.len().max(1), window, cx)
             }
-            "tab.move_left" if self.active > 0 => {
-                self.tabs.swap(self.active, self.active - 1);
-                self.active -= 1;
-                self.persist(window, cx);
-                cx.notify();
-            }
-            "tab.move_right" if self.active + 1 < self.tabs.len() => {
-                self.tabs.swap(self.active, self.active + 1);
-                self.active += 1;
-                self.persist(window, cx);
-                cx.notify();
-            }
-            "tab.move_left" | "tab.move_right" => {}
+            "tab.move_left" => self.move_active_tab(-1, window, cx),
+            "tab.move_right" => self.move_active_tab(1, window, cx),
             id if id.starts_with("tab.activate_") => {
                 let n: usize = id.trim_start_matches("tab.activate_").parse().unwrap_or(1);
                 let index = if n == 9 { self.tabs.len().saturating_sub(1) } else { n - 1 };
