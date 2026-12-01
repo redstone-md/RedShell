@@ -132,8 +132,8 @@ other option; apart from these four, those values match the new defaults and can
   spaces in its path works.
 - A confirmed multi-line paste goes to the pane it came from, even after switching tabs.
 - The plugins dialog takes the keyboard and closes with Esc.
-- Paste Image no longer holds back Ctrl+V while an upload runs, and an upload gives up when the
-  host has taken no data for 30 seconds.
+- Paste Image no longer holds back Ctrl+V while an upload runs, and an upload gives up once it
+  stops making progress, so a large screenshot gets through a slow link.
 - Duplicating a tmux tab opened as tabs opens a new window in that session.
 - Clicking the tab bar while a dialog is open only switches tabs, so a half-finished dialog is
   never lost.
