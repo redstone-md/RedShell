@@ -6,8 +6,12 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Tag to build and publish, e.g. v0.0.1 (created at this branch's head if missing)
+        description: Tag to build, e.g. v0.0.1 (created at this branch's head when publishing and it is missing)
         required: true
+      publish:
+        description: Publish a GitHub release; when off, the builds are only kept as workflow artifacts
+        type: boolean
+        default: true
 
 permissions:
   contents: write
@@ -16,6 +20,9 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
   TAG: ${{ github.event.inputs.tag || github.ref_name }}
+  # Installers are built by cargo-packager from [package.metadata.packager] in
+  # crates/redshell-app/Cargo.toml.
+  CARGO_PACKAGER_VERSION: 0.11.8
 
 jobs:
   build:
@@ -24,15 +31,31 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: linux-x86_64, os: ubuntu-22.04, targets: x86_64-unknown-linux-gnu }
+          - name: linux-x86_64
+            os: ubuntu-22.04
+            targets: x86_64-unknown-linux-gnu
+            package-target: x86_64-unknown-linux-gnu
+            formats: deb,appimage
           # One Intel runner builds both architectures and merges them with lipo.
           # Hosted macOS arm64 runners are often unavailable; the SDK cross-compiles
           # to arm64 from Intel just as well.
-          - { name: macos-universal, os: macos-15-intel, targets: aarch64-apple-darwin x86_64-apple-darwin }
-          - { name: windows-x86_64, os: windows-latest, targets: x86_64-pc-windows-msvc }
+          - name: macos-universal
+            os: macos-15-intel
+            targets: aarch64-apple-darwin x86_64-apple-darwin
+            package-target: universal-apple-darwin
+            formats: app,dmg
+          - name: windows-x86_64
+            os: windows-latest
+            targets: x86_64-pc-windows-msvc
+            package-target: x86_64-pc-windows-msvc
+            formats: nsis
     runs-on: ${{ matrix.os }}
     env:
       TARGETS: ${{ matrix.targets }}
+      # cargo-packager reads the binary from target/<package-target>/release.
+      PACKAGE_TARGET: ${{ matrix.package-target }}
+      # Release files are named redshell-<tag>-<platform>.<ext>.
+      BASE_NAME: redshell-${{ github.event.inputs.tag || github.ref_name }}-${{ matrix.name }}
     steps:
       - uses: actions/checkout@v4
       - name: Rust toolchain (from rust-toolchain.toml)
@@ -45,27 +68,33 @@ jobs:
           key: ${{ matrix.name }}
       - if: runner.os == 'Linux'
         uses: ./.github/actions/linux-deps
+      - uses: cargo-bins/cargo-binstall@v1.29.0
+      - name: Install cargo-packager
+        shell: bash
+        # Prebuilt when available, otherwise compiled with --locked.
+        run: cargo binstall --no-confirm --locked "cargo-packager@$CARGO_PACKAGER_VERSION"
       - name: Build
         shell: bash
         run: |
+          set -euo pipefail
           for target in $TARGETS; do
             cargo build --release --locked --target "$target" -p redshell-app
           done
-      - name: Package
+          set -- $TARGETS
+          if [ $# -gt 1 ]; then
+            mkdir -p "target/$PACKAGE_TARGET/release"
+            lipo -create $(printf 'target/%s/release/redshell ' "$@") -output "target/$PACKAGE_TARGET/release/redshell"
+            lipo -info "target/$PACKAGE_TARGET/release/redshell"
+          fi
+      - name: Archive
         shell: bash
         run: |
           set -euo pipefail
-          dir="redshell-${TAG}-${{ matrix.name }}"
-          mkdir -p "$dir"
-          set -- $TARGETS
-          if [ $# -gt 1 ]; then
-            lipo -create $(printf 'target/%s/release/redshell ' "$@") -output "$dir/redshell"
-            lipo -info "$dir/redshell"
-          else
-            bin="target/$1/release/redshell"
-            [ -f "$bin.exe" ] && bin="$bin.exe"
-            cp "$bin" "$dir/"
-          fi
+          dir="$BASE_NAME"
+          mkdir -p "$dir" dist
+          bin="target/$PACKAGE_TARGET/release/redshell"
+          [ -f "$bin.exe" ] && bin="$bin.exe"
+          cp "$bin" "$dir/"
           cp README.md LICENSE CHANGELOG.md "$dir/"
           cp -r shell-integration "$dir/"
           # Linux: a desktop entry and hicolor icons, laid out to copy into ~/.local/share.
@@ -79,24 +108,69 @@ jobs:
             done
           fi
           if [ "${{ runner.os }}" = "Windows" ]; then
-            7z a -tzip "$dir.zip" "$dir" >/dev/null
-            sha256sum "$dir.zip" > "$dir.zip.sha256"
+            7z a -tzip "dist/$dir.zip" "$dir" >/dev/null
           else
-            tar -czf "$dir.tar.gz" "$dir"
-            shasum -a 256 "$dir.tar.gz" > "$dir.tar.gz.sha256"
+            tar -czf "dist/$dir.tar.gz" "$dir"
           fi
+      - if: runner.os == 'Linux'
+        name: Seed the AppImage launcher
+        shell: bash
+        # cargo-packager 0.11.8 copies AppRun without execute bits for group and others,
+        # which appimagetool now rejects (crabnebula-dev/cargo-packager#492, fixed after
+        # 0.11.8). The packager only downloads tools it has not cached, so cache an
+        # executable copy of the same file. Drop this step after upgrading the packager.
+        run: |
+          set -euo pipefail
+          dir="${XDG_CACHE_HOME:-$HOME/.cache}/.cargo-packager/AppImage"
+          mkdir -p "$dir"
+          curl -fsSL -o "$dir/AppRun-x86_64" \
+            https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-x86_64
+          chmod 755 "$dir/AppRun-x86_64"
+      - name: Installers
+        shell: bash
+        env:
+          # Hosted Linux runners have no FUSE; run linuxdeploy's AppImages extracted.
+          APPIMAGE_EXTRACT_AND_RUN: 1
+        run: |
+          set -euo pipefail
+          mkdir -p packager-out
+          cargo packager --release --target "$PACKAGE_TARGET" --formats "${{ matrix.formats }}" \
+            --out-dir packager-out
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            app=packager-out/RedShell.app
+            plutil -lint "$app/Contents/Info.plist"
+            codesign --verify --deep --strict --verbose=2 "$app"
+            codesign -dv "$app"
+            lipo -info "$app/Contents/MacOS/redshell"
+          fi
+          for file in packager-out/*.deb packager-out/*.AppImage packager-out/*.dmg packager-out/*-setup.exe; do
+            [ -e "$file" ] || continue
+            case "$file" in
+              *-setup.exe) name="$BASE_NAME-setup.exe" ;;
+              *) name="$BASE_NAME.${file##*.}" ;;
+            esac
+            mv "$file" "dist/$name"
+          done
+          ls -la dist
+      - name: Checksums
+        shell: bash
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          for file in *; do
+            if command -v sha256sum >/dev/null; then sha256sum "$file"; else shasum -a 256 "$file"; fi > "$file.sha256"
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.name }}
-          path: |
-            redshell-*.tar.gz*
-            redshell-*.zip*
+          path: dist/*
 
   publish:
     needs: build
     # Publish whatever built, so one stuck runner doesn't block a release; re-run
     # the workflow for the tag to add a missing platform (assets are replaced).
-    if: ${{ always() && !cancelled() }}
+    # A manual run with `publish` off stops after the builds.
+    if: ${{ always() && !cancelled() && (github.event_name == 'push' || inputs.publish) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
