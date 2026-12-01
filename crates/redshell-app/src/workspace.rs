@@ -1263,26 +1263,26 @@ impl Workspace {
         self.toasts.push(ToastKind::Success, "Theme imported", Some(path.display().to_string()));
     }
 
-    fn editor_profile(path: &std::path::Path) -> LaunchProfile {
-        let editor = std::env::var("VISUAL").or_else(|_| std::env::var("EDITOR")).unwrap_or_else(|_| {
-            if cfg!(windows) {
-                "notepad.exe".into()
-            } else if which::which("nano").is_ok() {
-                "nano".into()
-            } else {
-                "vi".into()
-            }
-        });
-        let mut parts = editor.split_whitespace().map(str::to_owned);
-        let program = parts.next().unwrap_or_else(|| "vi".into());
-        LaunchProfile {
+    /// A tab running the terminal editor from `$VISUAL` / `$EDITOR` on
+    /// `path`. `None` when neither names one, or it names the system's own
+    /// editor or opener: the file then opens through the OS rather than in
+    /// a tab.
+    fn editor_profile(editor: Option<&str>, path: &std::path::Path) -> Option<LaunchProfile> {
+        const SYSTEM_OPENERS: [&str; 4] = ["notepad", "textedit", "xdg-open", "open"];
+        let mut parts = editor?.split_whitespace().map(str::to_owned);
+        let program = parts.next()?;
+        let name = program.rsplit(['/', '\\']).next().unwrap_or_default().to_ascii_lowercase();
+        if SYSTEM_OPENERS.contains(&name.strip_suffix(".exe").unwrap_or(&name)) {
+            return None;
+        }
+        Some(LaunchProfile {
             id: "editor:config".into(),
             name: "config.toml".into(),
             kind: LaunchKind::Shell,
             description: "Editing configuration".into(),
             available: true,
             command: CommandSpec::new(program).args(parts).arg(path.display().to_string()),
-        }
+        })
     }
 
     // ----- rendering helpers -------------------------------------------------------
@@ -1731,7 +1731,13 @@ impl CommandTarget for Workspace {
             }
             "settings.edit_file" => {
                 let path = cx.global::<AppState>().paths.settings_file();
-                self.open(LaunchRequest::new(Self::editor_profile(&path)), window, cx);
+                let editor = ["VISUAL", "EDITOR"]
+                    .into_iter()
+                    .find_map(|key| std::env::var(key).ok().filter(|v| !v.trim().is_empty()));
+                match Self::editor_profile(editor.as_deref(), &path) {
+                    Some(profile) => self.open(LaunchRequest::new(profile), window, cx),
+                    None => cx.open_with_system(&path),
+                }
             }
             "settings.reload" => {
                 cx.global_mut::<AppState>().reload();
@@ -1947,6 +1953,20 @@ mod tests {
         assert!(rule.contains(" restored "));
         // Narrow or unknown grids still get a readable rule.
         assert!(restore_rule("restored", 0).matches('─').count() >= 30);
+    }
+
+    #[test]
+    fn config_opens_in_a_tab_only_with_a_terminal_editor() {
+        use super::Workspace;
+        let path = std::path::Path::new("/cfg/config.toml");
+        let profile = Workspace::editor_profile(Some("nvim -u NONE"), path).unwrap();
+        assert_eq!(profile.command.program, "nvim");
+        assert_eq!(profile.command.args, ["-u", "NONE", "/cfg/config.toml"]);
+        assert!(Workspace::editor_profile(None, path).is_none());
+        assert!(Workspace::editor_profile(Some("  "), path).is_none());
+        for system in ["notepad", r"C:\Windows\notepad.exe", "xdg-open", "open -e", "TextEdit"] {
+            assert!(Workspace::editor_profile(Some(system), path).is_none(), "{system}");
+        }
     }
 
     #[test]
