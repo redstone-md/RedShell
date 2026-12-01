@@ -28,6 +28,7 @@ use crate::search::{SearchEvent, SessionSearch, human_bytes};
 use crate::settings_view::{SettingsEvent, SettingsView};
 use crate::state::{AppState, Surfaces, after_settings_change, apply_theme, update_settings};
 use crate::terminal_view::{LaunchRequest, TerminalView, TerminalViewEvent};
+use crate::update::{self, Updater};
 
 #[path = "sidebar.rs"]
 mod sidebar;
@@ -789,6 +790,10 @@ impl Workspace {
         for (plugin, action) in actions {
             self.apply_plugin_action(&plugin, action, window, cx);
         }
+        if let Some(release) = Updater::take_pending(cx) {
+            update::announce(&mut self.toasts, release);
+            cx.notify();
+        }
         if self.ticks.is_multiple_of(4) {
             let changed = cx.global_mut::<AppState>().poll_changes();
             if changed {
@@ -1135,6 +1140,20 @@ impl Workspace {
             Some(ToastAction::new("Turn on", |_, cx| update_settings(cx, |s| s.history.enabled = true))),
         );
         cx.notify();
+    }
+
+    /// Checks for updates now and reports the outcome, whatever it is.
+    fn check_for_updates(&mut self, cx: &mut Context<Self>) {
+        let check = Updater::check_now(cx);
+        cx.spawn(async move |this, cx| {
+            let result = check.await;
+            this.update(cx, |this, cx| {
+                update::report(&mut this.toasts, result);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn open_search(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -1696,6 +1715,7 @@ impl CommandTarget for Workspace {
             "mux.attach_native" => self.open_native_picker(window, cx),
             "plugins.list" => self.set_overlay(Overlay::Plugins, None, cx),
             "app.new_window" => crate::open_window(false, cx),
+            "app.check_updates" => self.check_for_updates(cx),
             "app.quit" => self.request_quit(window, cx),
             other => log::warn!("unhandled command {other}"),
         }

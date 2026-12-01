@@ -123,6 +123,7 @@ commands! {
     AttachNative => "mux.attach_native", "Multiplexer", "Attach tmux Session Natively…", None, None;
     ShowPlugins => "plugins.list", "Plugins", "Show Loaded Plugins", None, None;
     NewWindow => "app.new_window", "App", "New Window", Some("cmd-n"), Some("ctrl-shift-n");
+    CheckForUpdates => "app.check_updates", "App", "Check for Updates", None, None;
     Quit => "app.quit", "App", "Quit RedShell", Some("cmd-q"), Some("ctrl-shift-q");
 }
 

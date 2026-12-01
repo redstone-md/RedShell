@@ -165,6 +165,24 @@ disabled = ["hello"]
 search_paths = ["~/src/my-redshell-plugins"]
 ```
 
+## `[updates]`
+
+| Key | Default | Notes |
+|---|---|---|
+| `check` | `true` | Asks GitHub for a newer release a few seconds after start, then once a day. |
+
+When a newer release exists, a notification offers *Download*, which opens the release page,
+and *Skip this version*, which stops background checks from mentioning that version again.
+RedShell never downloads or installs anything itself: pre-1.0 builds are not code-signed, so
+you install updates by hand. The request is an anonymous call to the GitHub API that sends only
+`RedShell/<version>` as its user agent. The time of the last check and the skipped version are
+kept in `data/update.json`, so restarting doesn't check again within a day, and a failed check
+waits a day as well. The *Check for Updates* command in the palette checks right away,
+whatever this setting says, and also reports when you are up to date or the check fails.
+
+Releases are compared by version (`v0.0.10` is newer than `v0.0.9`). A pre-release tag such as
+`v0.1.0-beta.1` is only offered to builds that are pre-releases themselves.
+
 ## `[keybindings]`
 
 Keys use GPUI's syntax: `ctrl-shift-t`, `cmd-k cmd-t` for chords, `alt-1`, `f11`. The value is

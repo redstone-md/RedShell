@@ -13,6 +13,7 @@ mod search;
 mod settings_view;
 mod state;
 mod terminal_view;
+mod update;
 mod workspace;
 
 use gpui::{App, AppContext as _, Application, Bounds, WindowBounds, WindowOptions, px, size};

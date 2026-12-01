@@ -270,13 +270,14 @@ pub fn update_settings(cx: &mut App, f: impl FnOnce(&mut Settings)) {
     after_settings_change(cx);
 }
 
-/// Re-applies theme, keybindings and the window background, and repaints all
-/// windows.
+/// Re-applies theme, keybindings, the window background and background
+/// update checks, and repaints all windows.
 pub fn after_settings_change(cx: &mut App) {
     apply_theme(cx);
     let keys = cx.global::<AppState>().settings.keybindings.clone();
     crate::commands::install_keybindings(cx, &keys);
     apply_window_background(cx);
+    crate::update::Updater::sync(cx);
     cx.refresh_windows();
 }
 

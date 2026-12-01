@@ -30,6 +30,11 @@ uuid.workspace = true
 futures = "0.3"
 which.workspace = true
 dirs.workspace = true
+semver.workspace = true
+# The HTTP client gpui already builds (through gpui_http_client), with features it already
+# enables, so the update check compiles nothing new. Keep the version in step with gpui's.
+reqwest = { package = "zed-reqwest", version = "0.12.15-zed", default-features = false, features = ["rustls-tls-native-roots"] }
+tokio = { version = "1", default-features = false, features = ["rt"] }
 
 [build-dependencies]
 embed-resource = "3"

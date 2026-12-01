@@ -4631,8 +4631,11 @@ dependencies = [
  "redshell-terminal",
  "redshell-theme",
  "redshell-ui",
+ "semver",
+ "tokio",
  "uuid",
  "which 8.0.6",
+ "zed-reqwest",
 ]
 
 [[package]]

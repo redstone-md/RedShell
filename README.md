@@ -70,6 +70,10 @@ cp -r share ~/.local/
 Pre-1.0 builds are not code-signed, so macOS Gatekeeper and Windows SmartScreen will ask before
 the first start.
 
+RedShell checks GitHub for a newer release once a day and tells you when there is one; you
+download and install it yourself. Turn this off with `updates.check = false` (see
+[docs/CONFIG.md](docs/CONFIG.md#updates)).
+
 ## Build
 
 ```sh
