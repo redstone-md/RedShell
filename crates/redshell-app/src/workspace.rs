@@ -697,13 +697,11 @@ impl Workspace {
         }
     }
 
+    /// Saves the tabs and the window's place, then quits (see `main` for
+    /// what runs on every quit).
     fn quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.persist(window, cx);
         window_state::save(window, cx);
-        cx.global_mut::<AppState>().emit(AppEvent::Quitting);
-        if let Some(h) = &cx.global::<AppState>().history {
-            h.flush();
-        }
         self.allow_close = true;
         cx.quit();
     }

@@ -66,6 +66,16 @@ fn main() {
             }
         })
         .detach();
+        // However the app ends (Quit, the last window's close button), plugins
+        // hear of it and the history is written out.
+        cx.on_app_quit(|cx| {
+            cx.global_mut::<AppState>().emit(AppEvent::Quitting);
+            if let Some(history) = &cx.global::<AppState>().history {
+                history.flush();
+            }
+            async {}
+        })
+        .detach();
 
         open_window(None, cx);
         cx.activate(true);
