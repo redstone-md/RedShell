@@ -7,6 +7,8 @@
 
 use std::io::{Read, Write as _};
 use std::process::{Child, ExitStatus, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -24,9 +26,14 @@ const SCRIPT: &str = concat!(
     r#"find "$d" -maxdepth 1 -type f -mtime +7 -delete 2>/dev/null; echo "$d/$1""#,
 );
 
-/// How long an upload may take in all (connecting, sending and storing)
-/// before its process is killed.
-const UPLOAD_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long an upload may go without progress before its process is
+/// killed. Sending a chunk counts as progress, so a slow link that keeps
+/// taking data never times out; connecting itself is bounded by ssh's
+/// `ConnectTimeout`.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Bytes written to the upload process at a time, each one a sign of progress.
+const CHUNK: usize = 64 * 1024;
 
 /// Image formats the AI agents accept as attachments.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,12 +90,20 @@ fn send(spec: &CommandSpec, bytes: &[u8], name: &str) -> anyhow::Result<String> 
         .spawn()
         .with_context(|| format!("couldn't start `{}`", spec.program))?;
     // Writing blocks while a stalled connection takes no data, so it runs
-    // beside the clock. A failed connection closes the pipe early; its
-    // stderr says why.
-    let (stdin, bytes) = (child.stdin.take(), bytes.to_vec());
-    std::thread::spawn(move || stdin.map(|mut stdin| stdin.write_all(&bytes)));
+    // beside the clock and counts what got through. A failed connection
+    // closes the pipe early; its stderr says why.
+    let written = Arc::new(AtomicU64::new(0));
+    let (stdin, bytes, progress) = (child.stdin.take(), bytes.to_vec(), written.clone());
+    std::thread::spawn(move || -> std::io::Result<()> {
+        let Some(mut stdin) = stdin else { return Ok(()) };
+        for chunk in bytes.chunks(CHUNK) {
+            stdin.write_all(chunk)?;
+            progress.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+        }
+        Ok(())
+    });
     let (stdout, stderr) = (read_to_end(child.stdout.take()), read_to_end(child.stderr.take()));
-    let status = wait_until(&mut child, Instant::now() + UPLOAD_TIMEOUT)?;
+    let status = wait_while_progressing(&mut child, &written, IDLE_TIMEOUT)?;
     let (stdout, stderr) = (stdout.join().unwrap_or_default(), stderr.join().unwrap_or_default());
     if !status.success() {
         bail!("{}", failure_reason(&String::from_utf8_lossy(&stderr)));
@@ -101,18 +116,45 @@ fn send(spec: &CommandSpec, bytes: &[u8], name: &str) -> anyhow::Result<String> 
     Ok(path.to_owned())
 }
 
-/// Waits for `child` to exit, killing it at `deadline`.
-fn wait_until(child: &mut Child, deadline: Instant) -> anyhow::Result<ExitStatus> {
+/// Waits for `child` to exit, killing it once `idle_limit` passes without
+/// the `written` byte count growing.
+fn wait_while_progressing(child: &mut Child, written: &AtomicU64, idle_limit: Duration) -> anyhow::Result<ExitStatus> {
+    let mut watchdog = Watchdog::new(idle_limit, Instant::now());
     loop {
         if let Some(status) = child.try_wait()? {
             return Ok(status);
         }
-        if Instant::now() >= deadline {
+        if watchdog.expired(written.load(Ordering::Relaxed), Instant::now()) {
             let _ = child.kill();
             let _ = child.wait();
-            bail!("the host did not answer in time");
+            bail!("the host stopped answering");
         }
         std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Tells when a transfer has stalled: its clock starts at spawn and
+/// restarts whenever more bytes have been written.
+#[derive(Debug)]
+struct Watchdog {
+    limit: Duration,
+    written: u64,
+    last_progress: Instant,
+}
+
+impl Watchdog {
+    fn new(limit: Duration, now: Instant) -> Self {
+        Self { limit, written: 0, last_progress: now }
+    }
+
+    /// Records that `written` bytes were sent by `now`; `true` once `limit`
+    /// has passed without a new one.
+    fn expired(&mut self, written: u64, now: Instant) -> bool {
+        if written > self.written {
+            self.written = written;
+            self.last_progress = now;
+        }
+        now.duration_since(self.last_progress) >= self.limit
     }
 }
 
@@ -148,12 +190,33 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_process_past_its_deadline_is_killed() {
+    fn a_process_without_progress_is_killed() {
         let mut child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
         let started = Instant::now();
-        assert!(wait_until(&mut child, started + Duration::from_millis(100)).is_err());
+        assert!(wait_while_progressing(&mut child, &AtomicU64::new(0), Duration::from_millis(100)).is_err());
         assert!(started.elapsed() < Duration::from_secs(5));
         assert!(child.try_wait().unwrap().is_some(), "the process is gone");
+    }
+
+    #[test]
+    fn progress_keeps_a_slow_transfer_alive() {
+        let (start, limit) = (Instant::now(), Duration::from_secs(30));
+        let at = |secs| start + Duration::from_secs(secs);
+        let mut watchdog = Watchdog::new(limit, start);
+        assert!(!watchdog.expired(0, at(29)));
+        // A chunk every 20 s keeps it going far past one limit.
+        for (step, secs) in (20..=100).step_by(20).enumerate() {
+            assert!(!watchdog.expired((step as u64 + 1) * 65_536, at(secs)), "{secs} s");
+        }
+        assert!(!watchdog.expired(5 * 65_536, at(129)));
+        assert!(watchdog.expired(5 * 65_536, at(130)), "30 s without a byte");
+    }
+
+    #[test]
+    fn a_transfer_that_never_starts_expires() {
+        let start = Instant::now();
+        let mut watchdog = Watchdog::new(Duration::from_secs(30), start);
+        assert!(watchdog.expired(0, start + Duration::from_secs(30)));
     }
 
     #[test]
