@@ -44,18 +44,20 @@ pub struct MuxManager {
 
 impl EventEmitter<MuxEvent> for MuxManager {}
 
+/// The new session name takes the keyboard, so typing a name and Enter
+/// creates a session; Esc there closes the manager.
 impl Focusable for MuxManager {
-    fn focus_handle(&self, _cx: &App) -> FocusHandle {
-        self.focus.clone()
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.new_name.focus_handle(cx)
     }
 }
 
 impl MuxManager {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
-        focus.focus(window);
         let targets = cx.global::<AppState>().mux_targets();
         let new_name = cx.new(|cx| TextInput::new(cx).placeholder("new session name"));
+        new_name.read(cx).focus(window);
         let sub = cx.subscribe_in(&new_name, window, |this: &mut Self, _, ev: &InputEvent, _w, cx| match ev {
             InputEvent::Submit => this.create(cx),
             InputEvent::Cancel => cx.emit(MuxEvent::Close),
