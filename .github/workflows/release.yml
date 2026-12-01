@@ -25,7 +25,23 @@ env:
   CARGO_PACKAGER_VERSION: 0.11.8
 
 jobs:
+  version:
+    # The update check compares releases with the crate version, so a build tagged with a
+    # different version would offer an update to itself.
+    name: tag matches crate version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          version=$(cargo metadata --no-deps --format-version 1 \
+            | jq -r '.packages[] | select(.name == "redshell-app") | .version')
+          if [ "${TAG#v}" != "$version" ]; then
+            echo "::error::Tag $TAG does not match the crate version $version in Cargo.toml"
+            exit 1
+          fi
+
   build:
+    needs: version
     name: build (${{ matrix.name }})
     strategy:
       fail-fast: false
@@ -166,11 +182,11 @@ jobs:
           path: dist/*
 
   publish:
-    needs: build
+    needs: [version, build]
     # Publish whatever built, so one stuck runner doesn't block a release; re-run
     # the workflow for the tag to add a missing platform (assets are replaced).
     # A manual run with `publish` off stops after the builds.
-    if: ${{ always() && !cancelled() && (github.event_name == 'push' || inputs.publish) }}
+    if: ${{ always() && !cancelled() && needs.version.result == 'success' && (github.event_name == 'push' || inputs.publish) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
