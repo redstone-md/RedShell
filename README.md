@@ -141,11 +141,12 @@ scroll RedShell's own scrollback. `Ctrl` with the wheel changes the font size.
 
 ## Pasting images into remote agents
 
-Claude Code, Codex and Gemini CLI paste a screenshot from the clipboard with `Ctrl+V` (`Alt+V`
-on Windows), but an agent running on an SSH host or inside WSL cannot see your clipboard. In
-those panes RedShell takes over that key while the clipboard holds an image and no text: it
-uploads the image to `~/.cache/redshell/paste` on the far end and types the file's path into
-the prompt, which the agents attach like a pasted image. This works for SSH tabs, tmux or
+AI agents such as Claude Code, Codex and Gemini CLI read a pasted screenshot straight from the
+clipboard, which an agent running on an SSH host or inside WSL cannot see. In those panes
+RedShell's *Paste Image* key (`Ctrl+V`, or `Alt+V` on Windows, the keys Claude Code uses) acts
+while the clipboard holds an image and no text: it uploads the image to
+`~/.cache/redshell/paste` on the far end and types the file's path into the prompt, which the
+agents attach like a pasted image. This works for SSH tabs, tmux or
 screen sessions on an SSH host (attached normally or natively) and WSL tabs. Everywhere else,
 and whenever the clipboard holds text, the key goes to the program as usual.
 
