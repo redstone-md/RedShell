@@ -18,8 +18,8 @@ use gpui::{
 use redshell_core::settings::CursorStyle;
 use redshell_core::{LaunchKind, LaunchProfile, SessionId};
 use redshell_terminal::{
-    CursorShape, ExternalFeed, ExternalIo, GridSize, KeyMods, Link, SearchDirection, SearchQuery, Snapshot,
-    SnapshotOptions, TermMode, Terminal, TerminalEvent, TerminalOptions, encode_key, encode_mouse,
+    CursorShape, ExternalFeed, ExternalIo, GridSize, KeyMods, Link, MouseAction, MouseReport, SearchDirection,
+    SearchQuery, Snapshot, SnapshotOptions, TermMode, Terminal, TerminalEvent, TerminalOptions, encode_key,
 };
 use redshell_ui::{Button, ButtonSize, ButtonVariant, Icon, IconName, IconSize, ThemeExt, alpha};
 
@@ -91,6 +91,17 @@ impl Layout {
     }
 }
 
+/// What the left button does from press to release, decided at the press.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum LeftDrag {
+    #[default]
+    Idle,
+    /// Making a RedShell selection.
+    Selecting,
+    /// Reporting to a program that tracks the mouse.
+    Reporting,
+}
+
 /// Font and colour settings captured for one frame.
 #[derive(Clone)]
 struct PaintStyle {
@@ -123,7 +134,9 @@ pub struct TerminalView {
     blink_on: bool,
     last_input: Instant,
     bell_until: Option<Instant>,
-    selecting: bool,
+    drag: LeftDrag,
+    /// Cell of the last mouse report, so motion is sent once per cell.
+    last_report: Option<(usize, usize)>,
     /// Last mouse position of a selection drag.
     drag_pos: Point<Pixels>,
     autoscrolling: bool,
@@ -237,7 +250,8 @@ impl TerminalView {
             blink_on: true,
             last_input: Instant::now(),
             bell_until: None,
-            selecting: false,
+            drag: LeftDrag::Idle,
+            last_report: None,
             drag_pos: Point::default(),
             autoscrolling: false,
             scroll_accum: 0.0,
@@ -569,12 +583,30 @@ impl TerminalView {
         cx.notify();
     }
 
-    fn mouse_mode(&self, shift: bool) -> bool {
-        !shift
-            && self
-                .terminal
-                .as_ref()
-                .is_some_and(|t| t.mode().intersects(TermMode::MOUSE_MODE) && t.mode().contains(TermMode::SGR_MOUSE))
+    /// Whether mouse events go to the program: it tracks the mouse and the
+    /// bypass modifier is not held. Shift bypasses everywhere (xterm, Windows
+    /// Terminal); Option does too on macOS, as in iTerm2.
+    fn reports_mouse(&self, mods: &Modifiers) -> bool {
+        let bypass = mods.shift || (cfg!(target_os = "macos") && mods.alt);
+        !bypass && self.terminal.as_ref().is_some_and(|t| t.mouse_protocol().is_some())
+    }
+
+    /// Reports a mouse event at `pos`; motion only when it reaches a new cell.
+    fn report_mouse(
+        &mut self,
+        button: redshell_terminal::MouseButton,
+        action: MouseAction,
+        pos: Point<Pixels>,
+        mods: &Modifiers,
+    ) {
+        let Some(t) = &self.terminal else { return };
+        let (row, col, _) = self.layout.get().cell_at(pos);
+        if action == MouseAction::Motion && self.last_report == Some((row, col)) {
+            return;
+        }
+        self.last_report = Some((row, col));
+        let mods = KeyMods { ctrl: mods.control, alt: mods.alt, shift: false };
+        t.report_mouse(MouseReport { button, action, col, row, mods });
     }
 
     fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -593,15 +625,17 @@ impl TerminalView {
             cx.open_url(&link.uri);
             return;
         }
-        if self.mouse_mode(ev.modifiers.shift) && ev.button == MouseButton::Left {
-            let mods = KeyMods { ctrl: ev.modifiers.control, alt: ev.modifiers.alt, shift: false };
-            t.write(&encode_mouse(redshell_terminal::MouseButton::Left, col, line, true, false, mods));
+        if ev.button == MouseButton::Left && self.reports_mouse(&ev.modifiers) {
+            // A click elsewhere ends the selection, as in other terminals.
+            t.clear_selection();
+            self.drag = LeftDrag::Reporting;
+            self.report_mouse(redshell_terminal::MouseButton::Left, MouseAction::Press, ev.position, &ev.modifiers);
             return;
         }
         match ev.button {
             MouseButton::Left => {
                 t.start_selection(line, col, right, ev.click_count.min(3) as u8);
-                self.selecting = true;
+                self.drag = LeftDrag::Selecting;
                 self.drag_pos = ev.position;
             }
             MouseButton::Middle => {
@@ -647,13 +681,30 @@ impl TerminalView {
 
     fn on_mouse_move(&mut self, ev: &MouseMoveEvent, _window: &mut Window, cx: &mut Context<Self>) {
         self.update_hover(ev.position, &ev.modifiers, cx);
+        if ev.pressed_button.is_none() && self.reports_mouse(&ev.modifiers) {
+            self.report_mouse(redshell_terminal::MouseButton::None, MouseAction::Motion, ev.position, &ev.modifiers);
+        }
     }
 
-    /// Window-wide mouse move: extends a selection even when the drag
-    /// leaves the pane, scrolling while the mouse is above or below it.
+    /// Window-wide mouse move with the left button held: reports the drag
+    /// to a program that tracks the mouse, or extends a selection even when
+    /// the drag leaves the pane, scrolling while the mouse is above or below it.
     fn on_drag(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
-        if !self.selecting || ev.pressed_button != Some(MouseButton::Left) {
+        if ev.pressed_button != Some(MouseButton::Left) {
             return;
+        }
+        match self.drag {
+            LeftDrag::Idle => return,
+            LeftDrag::Reporting => {
+                self.report_mouse(
+                    redshell_terminal::MouseButton::Left,
+                    MouseAction::Motion,
+                    ev.position,
+                    &ev.modifiers,
+                );
+                return;
+            }
+            LeftDrag::Selecting => {}
         }
         self.drag_pos = ev.position;
         self.extend_selection(cx);
@@ -664,7 +715,7 @@ impl TerminalView {
                     cx.background_executor().timer(Duration::from_millis(50)).await;
                     let go_on = this.update(cx, |this, cx| {
                         let speed = this.autoscroll_speed();
-                        if !this.selecting || speed == 0 {
+                        if this.drag != LeftDrag::Selecting || speed == 0 {
                             this.autoscrolling = false;
                             return false;
                         }
@@ -711,22 +762,27 @@ impl TerminalView {
         }
     }
 
-    /// Window-wide mouse up: finishes a selection wherever the drag ended.
+    /// Window-wide mouse up: finishes a selection or a reported drag
+    /// wherever the button was released.
     fn end_drag(&mut self, ev: &MouseUpEvent, cx: &mut Context<Self>) {
-        if self.selecting && ev.button == MouseButton::Left {
-            self.selecting = false;
-            if cx.global::<AppState>().settings.terminal.copy_on_select {
-                self.copy_selection(cx);
-            }
+        if ev.button != MouseButton::Left {
+            return;
         }
-    }
-
-    fn on_mouse_up(&mut self, ev: &MouseUpEvent, _window: &mut Window, _cx: &mut Context<Self>) {
-        let Some(t) = self.terminal.clone() else { return };
-        if self.mouse_mode(ev.modifiers.shift) && ev.button == MouseButton::Left {
-            let (line, col, _) = self.layout.get().cell_at(ev.position);
-            let mods = KeyMods { ctrl: ev.modifiers.control, alt: ev.modifiers.alt, shift: false };
-            t.write(&encode_mouse(redshell_terminal::MouseButton::Left, col, line, false, false, mods));
+        match std::mem::take(&mut self.drag) {
+            LeftDrag::Idle => {}
+            LeftDrag::Selecting => {
+                if cx.global::<AppState>().settings.terminal.copy_on_select {
+                    self.copy_selection(cx);
+                }
+            }
+            LeftDrag::Reporting => {
+                self.report_mouse(
+                    redshell_terminal::MouseButton::Left,
+                    MouseAction::Release,
+                    ev.position,
+                    &ev.modifiers,
+                );
+            }
         }
     }
 
@@ -744,15 +800,14 @@ impl TerminalView {
         }
         self.scroll_accum -= whole as f32;
         let mode = t.mode();
-        if self.mouse_mode(ev.modifiers.shift) {
-            let (line, col, _) = layout.cell_at(ev.position);
+        if self.reports_mouse(&ev.modifiers) {
             let button = if whole > 0 {
                 redshell_terminal::MouseButton::WheelUp
             } else {
                 redshell_terminal::MouseButton::WheelDown
             };
             for _ in 0..whole.unsigned_abs().min(10) {
-                t.write(&encode_mouse(button, col, line, true, false, KeyMods::default()));
+                self.report_mouse(button, MouseAction::Press, ev.position, &ev.modifiers);
             }
         } else if mode.contains(TermMode::ALT_SCREEN) && mode.contains(TermMode::ALTERNATE_SCROLL) {
             let seq: &[u8] = match (whole > 0, mode.contains(TermMode::APP_CURSOR)) {
@@ -1328,7 +1383,6 @@ impl Render for TerminalView {
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_modifiers_changed(cx.listener(Self::on_modifiers_changed))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_scroll_wheel(cx.listener(Self::on_scroll))
             .child(grid)
             .children(overlay)

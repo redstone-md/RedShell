@@ -137,51 +137,6 @@ pub fn encode_paste(text: &str, modes: InputModes) -> Vec<u8> {
     }
 }
 
-/// Mouse buttons for [`encode_mouse`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MouseButton {
-    Left,
-    Middle,
-    Right,
-    WheelUp,
-    WheelDown,
-    /// Motion with no button (or with the button held, see `pressed`).
-    None,
-}
-
-/// SGR (1006) mouse report. `col`/`row` are 0-based cells.
-pub fn encode_mouse(
-    button: MouseButton,
-    col: usize,
-    row: usize,
-    pressed: bool,
-    motion: bool,
-    mods: KeyMods,
-) -> Vec<u8> {
-    let mut code: u32 = match button {
-        MouseButton::Left => 0,
-        MouseButton::Middle => 1,
-        MouseButton::Right => 2,
-        MouseButton::None => 3,
-        MouseButton::WheelUp => 64,
-        MouseButton::WheelDown => 65,
-    };
-    if mods.shift {
-        code += 4;
-    }
-    if mods.alt {
-        code += 8;
-    }
-    if mods.ctrl {
-        code += 16;
-    }
-    if motion {
-        code += 32;
-    }
-    let suffix = if pressed { 'M' } else { 'm' };
-    format!("\x1b[<{code};{};{}{suffix}", col + 1, row + 1).into_bytes()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -211,13 +166,6 @@ mod tests {
         assert_eq!(encode_key("f1", None, NONE, m).unwrap(), b"\x1bOP");
         assert_eq!(encode_key("f5", None, NONE, m).unwrap(), b"\x1b[15~");
         assert_eq!(encode_key("delete", None, KeyMods { shift: true, ..NONE }, m).unwrap(), b"\x1b[3;2~");
-    }
-
-    #[test]
-    fn mouse() {
-        assert_eq!(encode_mouse(MouseButton::Left, 0, 0, true, false, NONE), b"\x1b[<0;1;1M");
-        assert_eq!(encode_mouse(MouseButton::WheelDown, 4, 2, true, false, NONE), b"\x1b[<65;5;3M");
-        assert_eq!(encode_mouse(MouseButton::Left, 1, 1, false, false, NONE), b"\x1b[<0;2;2m");
     }
 
     #[test]

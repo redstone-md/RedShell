@@ -10,12 +10,14 @@
 //! * [`search`] finds text in the scrollback (literal or regex).
 //! * [`links`] finds OSC 8 hyperlinks and URLs under the mouse.
 //! * [`input`] encodes keys and pastes into xterm byte sequences.
+//! * [`mouse`] encodes mouse reports in the protocol a program enabled.
 //! * [`osc`] picks up shell integration marks (OSC 7 / OSC 133); prompt
 //!   positions are kept in the grid for prompt-to-prompt navigation.
 
 pub mod engine;
 pub mod input;
 pub mod links;
+pub mod mouse;
 pub mod osc;
 mod output;
 pub mod search;
@@ -23,8 +25,9 @@ mod selection_guard;
 pub mod snapshot;
 
 pub use engine::{ExternalFeed, ExternalIo, GridSize, Terminal, TerminalEvent, TerminalOptions, strip_prompt};
-pub use input::{InputModes, KeyMods, MouseButton, encode_key, encode_mouse, encode_paste};
+pub use input::{InputModes, KeyMods, encode_key, encode_paste};
 pub use links::Link;
+pub use mouse::{MouseAction, MouseButton, MouseEncoding, MouseProtocol, MouseReport, MouseTracking};
 pub use search::{SearchDirection, SearchQuery, SearchStatus};
 pub use snapshot::{BgSpan, CursorShape, CursorState, MatchSpan, Segment, Snapshot, SnapshotOptions};
 

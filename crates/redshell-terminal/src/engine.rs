@@ -21,6 +21,7 @@ use redshell_theme::TerminalPalette;
 
 use crate::input::{InputModes, encode_paste};
 use crate::links::{self, Link};
+use crate::mouse::{MouseProtocol, MouseReport};
 use crate::output::{OutputParser, Parsed, prompt_lines, row_text};
 use crate::search::{self, SearchDirection, SearchQuery, SearchStatus};
 use crate::snapshot::{Snapshot, SnapshotOptions, build_snapshot};
@@ -474,6 +475,20 @@ impl Terminal {
     pub fn paste(&self, text: &str) {
         let bytes = encode_paste(text, self.input_modes());
         self.write(&bytes);
+    }
+
+    /// The mouse reporting the program has enabled, if any.
+    pub fn mouse_protocol(&self) -> Option<MouseProtocol> {
+        MouseProtocol::from_mode(self.mode())
+    }
+
+    /// Sends a mouse event in the program's protocol; events it did not ask
+    /// for are dropped. Unlike [`Self::write`], the selection and scroll
+    /// position stay put and nothing is recorded as typed input.
+    pub fn report_mouse(&self, report: MouseReport) {
+        if let Some(bytes) = self.mouse_protocol().and_then(|p| p.encode(&report)) {
+            self.shared.write_pty(&bytes);
+        }
     }
 
     pub fn input_modes(&self) -> InputModes {
