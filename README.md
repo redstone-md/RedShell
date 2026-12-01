@@ -129,7 +129,8 @@ In the terminal, drag to select text (double-click selects a word, triple-click 
 to copy the selection or paste when there is none, and middle-click to paste. The selection stays
 put while programs redraw and clears when you click or type. Programs that use the mouse
 themselves, such as Claude Code, vim or htop, receive left clicks, drags and the wheel instead; hold
-`Shift` (on macOS also `Option`) to select text in them as usual.
+`Shift` (on macOS also `Option`) to select text in them as usual, and `Shift` with the wheel to
+scroll RedShell's own scrollback. `Ctrl` with the wheel changes the font size.
 
 ## Shell integration (optional)
 

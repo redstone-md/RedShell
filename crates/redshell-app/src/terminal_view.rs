@@ -24,6 +24,7 @@ use redshell_terminal::{
 use redshell_theme::Rgba;
 use redshell_ui::{Button, ButtonSize, ButtonVariant, Icon, IconName, IconSize, ThemeExt, alpha};
 
+use crate::commands::{ZoomIn, ZoomOut};
 use crate::find_bar::{FindBar, FindEvent, FindStatus};
 use crate::state::{AppState, Surfaces};
 
@@ -812,19 +813,25 @@ impl TerminalView {
         }
     }
 
-    fn on_scroll(&mut self, ev: &ScrollWheelEvent, _window: &mut Window, cx: &mut Context<Self>) {
+    /// Wheel: Ctrl zooms; otherwise the wheel goes to a program that tracks
+    /// the mouse, becomes arrow keys on the alternate screen, or scrolls the
+    /// scrollback. Shift always scrolls RedShell's own scrollback.
+    fn on_scroll(&mut self, ev: &ScrollWheelEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some(t) = self.terminal.clone() else { return };
         let layout = self.layout.get();
-        let lines = match ev.delta {
-            ScrollDelta::Lines(p) => p.y * 3.0,
-            ScrollDelta::Pixels(p) => p.y / layout.line_height.max(px(1.0)),
-        };
-        self.scroll_accum += lines;
+        let shift = ev.modifiers.shift;
+        self.scroll_accum += wheel_lines(ev.delta, shift, layout.line_height, layout.rows);
         let whole = self.scroll_accum.trunc() as i32;
         if whole == 0 {
             return;
         }
         self.scroll_accum -= whole as f32;
+        if ev.modifiers.control {
+            // One font size step per event, however many lines it is worth.
+            let zoom: Box<dyn gpui::Action> = if whole > 0 { Box::new(ZoomIn) } else { Box::new(ZoomOut) };
+            window.dispatch_action(zoom, cx);
+            return;
+        }
         let mode = t.mode();
         if self.reports_mouse(&ev.modifiers) {
             let button = if whole > 0 {
@@ -835,7 +842,7 @@ impl TerminalView {
             for _ in 0..whole.unsigned_abs().min(10) {
                 self.report_mouse(button, MouseAction::Press, ev.position, &ev.modifiers);
             }
-        } else if mode.contains(TermMode::ALT_SCREEN) && mode.contains(TermMode::ALTERNATE_SCROLL) {
+        } else if !shift && mode.contains(TermMode::ALT_SCREEN) && mode.contains(TermMode::ALTERNATE_SCROLL) {
             let seq: &[u8] = match (whole > 0, mode.contains(TermMode::APP_CURSOR)) {
                 (true, true) => b"\x1bOA",
                 (true, false) => b"\x1b[A",
@@ -883,6 +890,23 @@ impl TerminalView {
             link: cx.theme().ui().primary.into(),
         }
     }
+}
+
+/// Lines per wheel notch on top of what the platform reports. Windows (the
+/// system's lines per notch), X11 and Wayland already deliver 3 lines a
+/// notch; macOS reports about one, so it gets xterm's 3.
+const WHEEL_NOTCH_LINES: f32 = if cfg!(target_os = "macos") { 3.0 } else { 1.0 };
+
+/// Lines one wheel event scrolls (positive: into the history), at most a
+/// page, which also caps Windows' "one screen at a time" setting. GPUI turns
+/// Shift+wheel into a horizontal delta, so with Shift that delta counts.
+fn wheel_lines(delta: ScrollDelta, shift: bool, line_height: Pixels, rows: usize) -> f32 {
+    let lines = match delta {
+        ScrollDelta::Lines(p) => (if shift && p.y == 0.0 { p.x } else { p.y }) * WHEEL_NOTCH_LINES,
+        ScrollDelta::Pixels(p) => (if shift && p.y == px(0.) { p.x } else { p.y }) / line_height.max(px(1.0)),
+    };
+    let page = rows.max(1) as f32;
+    lines.clamp(-page, page)
 }
 
 /// Printable text (no control characters), as produced by a plain key.
@@ -1439,5 +1463,26 @@ mod tests {
         assert_eq!(shorten_home("/HOME/AL/x", home, false), "/HOME/AL/x");
         assert_eq!(shorten_home("/HOME/AL/x", home, true), format!("~{MAIN_SEPARATOR}x"));
         assert_eq!(shorten_home("/etc", home, false), "/etc");
+    }
+
+    #[test]
+    fn wheel_notches_take_the_platform_lines() {
+        let lh = px(20.);
+        let notch = |y| ScrollDelta::Lines(gpui::point(0.0, y));
+        assert_eq!(wheel_lines(notch(3.0), false, lh, 40), 3.0 * WHEEL_NOTCH_LINES);
+        assert_eq!(wheel_lines(notch(-1.0), false, lh, 40), -WHEEL_NOTCH_LINES);
+        // Windows "one screen at a time" arrives as a huge line count.
+        assert_eq!(wheel_lines(notch(4.0e9), false, lh, 40), 40.0);
+        assert_eq!(wheel_lines(ScrollDelta::Pixels(gpui::point(px(0.), px(-50.))), false, lh, 40), -2.5);
+    }
+
+    #[test]
+    fn shift_wheel_uses_the_horizontal_delta() {
+        let lh = px(20.);
+        let shifted = ScrollDelta::Lines(gpui::point(3.0, 0.0));
+        assert_eq!(wheel_lines(shifted, true, lh, 40), 3.0 * WHEEL_NOTCH_LINES);
+        assert_eq!(wheel_lines(shifted, false, lh, 40), 0.0);
+        let pixels = ScrollDelta::Pixels(gpui::point(px(40.), px(0.)));
+        assert_eq!(wheel_lines(pixels, true, lh, 40), 2.0);
     }
 }
