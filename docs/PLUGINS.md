@@ -8,7 +8,7 @@ plugins at startup. To turn one off, add its id to `plugins.disabled`.
 | Section | Effect |
 |---|---|
 | `[[commands]]` | Palette commands, namespaced `<plugin>.<id>`. You can bind them in `[keybindings]`. |
-| `[[profiles]]` | Launch profiles. They appear in the sidebar and in *Open Profile*. |
+| `[[profiles]]` | Launch profiles. They appear in *Open Profile* and in the sidebar's *Shells* section. |
 | `[[themes]]` | Theme files: tweakcn CSS or RedShell TOML. |
 | `[[snippets]]` | Text inserted into the terminal via *Insert Snippet*. |
 | `[hook]` | A long-running process that receives events and can send actions back. |

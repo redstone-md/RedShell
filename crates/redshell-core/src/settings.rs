@@ -9,7 +9,8 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
+use serde::de::IntoDeserializer;
+use serde::{Deserialize, Deserializer, Serialize};
 
 /// Root of the configuration tree.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -66,6 +67,56 @@ pub enum TabBarPosition {
     Hidden,
 }
 
+/// A block of the sidebar. `appearance.sidebar_sections` lists the ones
+/// shown, in display order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SidebarSection {
+    /// Open tabs.
+    Sessions,
+    Shells,
+    Agents,
+    /// SSH hosts.
+    Hosts,
+    /// tmux / screen sessions on this computer.
+    Multiplexer,
+    /// Recorded sessions that are no longer open.
+    Recent,
+}
+
+impl SidebarSection {
+    /// Every section, in canonical order.
+    pub const ALL: [Self; 6] =
+        [Self::Sessions, Self::Shells, Self::Agents, Self::Hosts, Self::Multiplexer, Self::Recent];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Sessions => "Open sessions",
+            Self::Shells => "Shells",
+            Self::Agents => "AI agents",
+            Self::Hosts => "SSH hosts",
+            Self::Multiplexer => "Multiplexer",
+            Self::Recent => "Recent",
+        }
+    }
+}
+
+/// Reads `sidebar_sections` leniently: names this version doesn't know (say,
+/// from a newer config) and repeats are dropped instead of failing the file.
+fn sidebar_sections<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<SidebarSection>, D::Error> {
+    let mut out = Vec::new();
+    for name in Vec::<String>::deserialize(d)? {
+        let parsed: Result<SidebarSection, serde::de::value::Error> =
+            SidebarSection::deserialize(name.as_str().into_deserializer());
+        if let Ok(section) = parsed
+            && !out.contains(&section)
+        {
+            out.push(section);
+        }
+    }
+    Ok(out)
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppearanceSettings {
@@ -100,6 +151,9 @@ pub struct AppearanceSettings {
     pub tab_bar: TabBarPosition,
     pub show_sidebar: bool,
     pub sidebar_width: f32,
+    /// Sidebar sections shown, in order.
+    #[serde(deserialize_with = "sidebar_sections")]
+    pub sidebar_sections: Vec<SidebarSection>,
     pub show_status_bar: bool,
     /// Dims inactive split panes.
     pub inactive_pane_dim: f32,
@@ -138,9 +192,42 @@ impl Default for AppearanceSettings {
             tab_bar: TabBarPosition::Top,
             show_sidebar: true,
             sidebar_width: 264.0,
+            sidebar_sections: vec![SidebarSection::Sessions, SidebarSection::Hosts],
             show_status_bar: true,
             inactive_pane_dim: 0.35,
         }
+    }
+}
+
+impl AppearanceSettings {
+    /// Allowed `sidebar_width` range, in px.
+    pub const SIDEBAR_WIDTH: (f32, f32) = (160.0, 640.0);
+
+    /// `width` clamped into [`Self::SIDEBAR_WIDTH`].
+    pub fn clamp_sidebar_width(width: f32) -> f32 {
+        width.clamp(Self::SIDEBAR_WIDTH.0, Self::SIDEBAR_WIDTH.1)
+    }
+
+    /// Sections on screen right now: none while the sidebar is hidden.
+    pub fn visible_sidebar_sections(&self) -> &[SidebarSection] {
+        if self.show_sidebar { &self.sidebar_sections } else { &[] }
+    }
+
+    /// Shows or hides one sidebar section. A section turned on is inserted
+    /// before the first listed section that follows it in canonical order,
+    /// so the order of the others is kept.
+    pub fn set_sidebar_section(&mut self, section: SidebarSection, on: bool) {
+        let list = &mut self.sidebar_sections;
+        if !on {
+            list.retain(|s| *s != section);
+            return;
+        }
+        if list.contains(&section) {
+            return;
+        }
+        let rank = |s: SidebarSection| SidebarSection::ALL.iter().position(|x| *x == s);
+        let at = list.iter().position(|s| rank(*s) > rank(section)).unwrap_or(list.len());
+        list.insert(at, section);
     }
 }
 
@@ -414,7 +501,8 @@ impl Settings {
         clamp(&mut a.background_image_opacity, 0.0, 1.0, d.background_image_opacity);
         clamp(&mut a.inactive_pane_dim, 0.0, 0.9, d.inactive_pane_dim);
         clamp(&mut a.padding, 0.0, 64.0, d.padding);
-        clamp(&mut a.sidebar_width, 160.0, 640.0, d.sidebar_width);
+        let (min, max) = AppearanceSettings::SIDEBAR_WIDTH;
+        clamp(&mut a.sidebar_width, min, max, d.sidebar_width);
         if let Some(radius) = a.radius.as_mut() {
             clamp(radius, 0.0, 64.0, 0.0);
         }
@@ -444,6 +532,7 @@ window_background = "opaque"     # opaque | transparent | blurred
 background_image_opacity = 0.12
 tab_bar = "top"                  # top | bottom | hidden
 show_sidebar = true
+sidebar_sections = ["sessions", "hosts"]  # sessions | shells | agents | hosts | multiplexer | recent
 
 [terminal]
 # shell = "/bin/zsh"
@@ -539,6 +628,57 @@ mod tests {
         let names: Vec<_> =
             std::fs::read_dir(path.parent().unwrap()).unwrap().flatten().map(|e| e.file_name()).collect();
         assert_eq!(names, ["config.toml"], "no temp file left behind");
+    }
+
+    #[test]
+    fn sidebar_sections_default_and_order() {
+        assert_eq!(
+            Settings::from_toml(DEFAULT_CONFIG_TEMPLATE).unwrap().appearance.sidebar_sections,
+            [SidebarSection::Sessions, SidebarSection::Hosts]
+        );
+        let s = Settings::from_toml("[appearance]\nsidebar_sections = [\"recent\", \"multiplexer\", \"sessions\"]\n")
+            .unwrap();
+        assert_eq!(
+            s.appearance.sidebar_sections,
+            [SidebarSection::Recent, SidebarSection::Multiplexer, SidebarSection::Sessions]
+        );
+        let empty = Settings::from_toml("[appearance]\nsidebar_sections = []\n").unwrap();
+        assert!(empty.appearance.sidebar_sections.is_empty());
+    }
+
+    #[test]
+    fn sidebar_sections_skip_unknown_and_repeated_names() {
+        let s = Settings::from_toml(
+            "[appearance]\nfont_size = 18\nsidebar_sections = [\"hosts\", \"widgets\", \"hosts\", \"agents\"]\n",
+        )
+        .unwrap();
+        assert_eq!(s.appearance.sidebar_sections, [SidebarSection::Hosts, SidebarSection::Agents]);
+        assert_eq!(s.appearance.font_size, 18.0, "the rest of the file still loads");
+    }
+
+    #[test]
+    fn toggling_a_sidebar_section_keeps_the_user_order() {
+        use SidebarSection::*;
+        let mut a = AppearanceSettings { sidebar_sections: vec![Hosts, Sessions], ..Default::default() };
+        a.set_sidebar_section(Shells, true);
+        assert_eq!(a.sidebar_sections, [Shells, Hosts, Sessions]);
+        a.set_sidebar_section(Recent, true);
+        assert_eq!(a.sidebar_sections, [Shells, Hosts, Sessions, Recent]);
+        a.set_sidebar_section(Recent, true);
+        assert_eq!(a.sidebar_sections, [Shells, Hosts, Sessions, Recent], "no duplicates");
+        a.set_sidebar_section(Hosts, false);
+        assert_eq!(a.sidebar_sections, [Shells, Sessions, Recent]);
+        a.show_sidebar = false;
+        assert!(a.visible_sidebar_sections().is_empty());
+    }
+
+    #[test]
+    fn sidebar_width_is_clamped() {
+        assert_eq!(AppearanceSettings::clamp_sidebar_width(20.0), 160.0);
+        assert_eq!(AppearanceSettings::clamp_sidebar_width(300.0), 300.0);
+        let mut s = Settings::default();
+        s.appearance.sidebar_width = 5000.0;
+        assert_eq!(s.sanitized().appearance.sidebar_width, 640.0);
     }
 
     #[test]

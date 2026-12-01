@@ -6,17 +6,17 @@ use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Context, Entity, EntityId, FocusHandle, Focusable, FontWeight, MouseButton, ObjectFit,
-    SharedString, Subscription, Task, Window, WindowAppearance, div, img, px,
+    AnyElement, App, Context, Entity, EntityId, FocusHandle, Focusable, MouseButton, ObjectFit, SharedString,
+    Subscription, Task, Window, WindowAppearance, div, img, px,
 };
-use redshell_core::settings::{ConfirmPolicy, TabBarPosition};
+use redshell_core::settings::{ConfirmPolicy, SidebarSection, TabBarPosition};
 use redshell_core::{AppEvent, CommandSpec, LaunchKind, LaunchProfile, SessionId};
 use redshell_history::SessionRecord;
 use redshell_plugin::PluginAction;
 use redshell_remote::MuxSession;
 use redshell_ui::{
-    ActiveTheme, Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Icon, IconName, IconSize, InputEvent, Kbd,
-    ListItem, Modal, TextInput, ThemeExt, ToastAction, ToastKind, Toasts, Tooltip, alpha, modal_header,
+    ActiveTheme, BadgeVariant, Button, ButtonSize, ButtonVariant, Icon, IconName, IconSize, InputEvent, Kbd, ListItem,
+    Modal, TextInput, ThemeExt, ToastAction, ToastKind, Toasts, Tooltip, alpha, modal_header,
 };
 
 use crate::commands::{COMMANDS, CommandTarget, key_for, keymap, register_actions};
@@ -109,6 +109,9 @@ pub struct Workspace {
     shown_tab: Option<usize>,
     mux_cache: Vec<MuxSession>,
     recent: Vec<SessionRecord>,
+    /// Visible sidebar sections when `mux_cache` and `recent` were last
+    /// refreshed; a change refreshes them right away.
+    sidebar_fetched: Vec<SidebarSection>,
     appearance: WindowAppearance,
     view_subs: HashMap<EntityId, Subscription>,
     /// When each view was created: output right after that (a replayed
@@ -158,6 +161,7 @@ impl Workspace {
             shown_tab: None,
             mux_cache: Vec::new(),
             recent: Vec::new(),
+            sidebar_fetched: Vec::new(),
             appearance: window.appearance(),
             view_subs: HashMap::new(),
             born: HashMap::new(),
@@ -797,21 +801,31 @@ impl Workspace {
                 cx.refresh_windows();
             }
         }
-        if self.ticks.is_multiple_of(40) && cx.global::<AppState>().settings.appearance.show_sidebar {
+        let visible = cx.global::<AppState>().settings.appearance.visible_sidebar_sections();
+        if self.ticks.is_multiple_of(40) || self.sidebar_fetched != visible {
             self.refresh_sidebar_data(cx);
         }
     }
 
+    /// Reloads the data of the visible Recent and multiplexer sections.
+    /// Hidden sections cost nothing: no history query, and no tmux/screen
+    /// (or WSL) process is spawned.
     fn refresh_sidebar_data(&mut self, cx: &mut Context<Self>) {
         let state = cx.global::<AppState>();
-        if let Some(h) = &state.history {
-            self.recent = h.list_sessions(40, 0).unwrap_or_default();
-        }
-        let client = state.local_mux();
-        if !client.locally_available() {
+        let visible = state.settings.appearance.visible_sidebar_sections();
+        self.sidebar_fetched = visible.to_vec();
+        self.recent = match &state.history {
+            Some(h) if visible.contains(&SidebarSection::Recent) => h.list_sessions(40, 0).unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        let client = visible
+            .contains(&SidebarSection::Multiplexer)
+            .then(|| state.local_mux())
+            .filter(|client| client.locally_available());
+        let Some(client) = client else {
             self.mux_cache.clear();
             return;
-        }
+        };
         let task = cx.background_executor().spawn(async move { client.sessions().unwrap_or_default() });
         cx.spawn(async move |this, cx| {
             let sessions = task.await;
