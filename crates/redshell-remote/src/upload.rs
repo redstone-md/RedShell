@@ -5,8 +5,10 @@
 //! on stdin. The command it runs is fixed apart from the file
 //! name, which is generated here.
 
-use std::io::Write as _;
-use std::process::Stdio;
+use std::io::{Read, Write as _};
+use std::process::{Child, ExitStatus, Stdio};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, bail};
 use redshell_core::CommandSpec;
@@ -21,6 +23,10 @@ const SCRIPT: &str = concat!(
     r#"cat > "$d/$1" || { rm -f "$d/$1"; exit 1; }; "#,
     r#"find "$d" -maxdepth 1 -type f -mtime +7 -delete 2>/dev/null; echo "$d/$1""#,
 );
+
+/// How long an upload may take in all (connecting, sending and storing)
+/// before its process is killed.
+const UPLOAD_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Image formats the AI agents accept as attachments.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,20 +82,49 @@ fn send(spec: &CommandSpec, bytes: &[u8], name: &str) -> anyhow::Result<String> 
         .stderr(Stdio::piped())
         .spawn()
         .with_context(|| format!("couldn't start `{}`", spec.program))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        // A failed connection closes the pipe early; its stderr says why.
-        let _ = stdin.write_all(bytes);
+    // Writing blocks while a stalled connection takes no data, so it runs
+    // beside the clock. A failed connection closes the pipe early; its
+    // stderr says why.
+    let (stdin, bytes) = (child.stdin.take(), bytes.to_vec());
+    std::thread::spawn(move || stdin.map(|mut stdin| stdin.write_all(&bytes)));
+    let (stdout, stderr) = (read_to_end(child.stdout.take()), read_to_end(child.stderr.take()));
+    let status = wait_until(&mut child, Instant::now() + UPLOAD_TIMEOUT)?;
+    let (stdout, stderr) = (stdout.join().unwrap_or_default(), stderr.join().unwrap_or_default());
+    if !status.success() {
+        bail!("{}", failure_reason(&String::from_utf8_lossy(&stderr)));
     }
-    let out = child.wait_with_output()?;
-    if !out.status.success() {
-        bail!("{}", failure_reason(&String::from_utf8_lossy(&out.stderr)));
-    }
-    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stdout = String::from_utf8_lossy(&stdout);
     let path = stdout.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or_default();
     if !path.ends_with(&format!("/{name}")) || path.chars().any(char::is_control) {
         bail!("unexpected reply {path:?}");
     }
     Ok(path.to_owned())
+}
+
+/// Waits for `child` to exit, killing it at `deadline`.
+fn wait_until(child: &mut Child, deadline: Instant) -> anyhow::Result<ExitStatus> {
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("the host did not answer in time");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Reads `pipe` to its end on a thread of its own.
+fn read_to_end(pipe: Option<impl Read + Send + 'static>) -> JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut out = Vec::new();
+        if let Some(mut pipe) = pipe {
+            let _ = pipe.read_to_end(&mut out);
+        }
+        out
+    })
 }
 
 /// A short explanation of why the upload process failed, from its stderr.
@@ -110,6 +145,16 @@ mod tests {
 
     use super::*;
     use crate::ssh::SshProfile;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_process_past_its_deadline_is_killed() {
+        let mut child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let started = Instant::now();
+        assert!(wait_until(&mut child, started + Duration::from_millis(100)).is_err());
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(child.try_wait().unwrap().is_some(), "the process is gone");
+    }
 
     #[test]
     fn ssh_upload_runs_a_fixed_script_in_batch_mode() {
