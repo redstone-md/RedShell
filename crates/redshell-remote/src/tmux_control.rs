@@ -1131,6 +1131,7 @@ parse error: unknown command: foo\n\
         if which::which("tmux").is_err() {
             return;
         }
+        let _live = crate::LIVE_TMUX.lock();
         let name = format!("redshell-cc-test-{}", std::process::id());
         let _cleanup = Cleanup(name.clone());
 

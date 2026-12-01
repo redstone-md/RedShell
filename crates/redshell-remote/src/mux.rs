@@ -492,6 +492,7 @@ mod tests {
         if which::which("tmux").is_err() {
             return;
         }
+        let _live = crate::LIVE_TMUX.lock();
         let client = MuxClient::new(MuxTarget::Local, MultiplexerKind::Tmux);
         let name = format!("redshell-test-{}", std::process::id());
         let longer = format!("{name}-longer");

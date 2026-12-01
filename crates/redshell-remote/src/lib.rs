@@ -14,6 +14,11 @@ pub mod ssh;
 pub mod ssh_config;
 pub mod tmux_control;
 
+/// Serializes tests that use a real tmux: two clients starting a server on
+/// the same idle socket at once can make it exit ("server exited unexpectedly").
+#[cfg(test)]
+static LIVE_TMUX: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
 pub use mux::{Multiplexer, MuxClient, MuxSession, MuxTarget, MuxWindow, Screen, Tmux, mux_for, shell_join};
 pub use session_ref::{GENERATED_SESSION_PREFIX, MuxRef, NativeRef};
 pub use ssh::{SshProfile, SshProvider};
