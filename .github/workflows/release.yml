@@ -46,7 +46,10 @@ jobs:
             echo "::error::Tag $TAG must be v and the version, e.g. v0.0.1"
             exit 1
           fi
-          if [ -n "$(git ls-remote --tags origin "refs/tags/$TAG")" ]; then
+          # Assigned on its own line so that a failed lookup stops the job instead of
+          # reading as a missing tag.
+          remote=$(git ls-remote --tags origin "refs/tags/$TAG")
+          if [ -n "$remote" ]; then
             git fetch --no-tags --depth=1 origin "refs/tags/$TAG"
             tagged=$(git rev-parse "FETCH_HEAD^{commit}")
             if [ "$tagged" != "$GITHUB_SHA" ]; then
