@@ -4,8 +4,9 @@
 //! instead of starting over. A session the user picked is never created
 //! again: if it is gone, the tab shows the multiplexer's error. Sessions
 //! RedShell named itself (`multiplexer.auto_attach_local`) are plain shells
-//! to the user, so after a reboot they simply start fresh in their last
-//! directory.
+//! to the user, so after a reboot they simply start fresh, in the last
+//! directory RedShell knew for the tab (tmux does not report the directory
+//! of the shell inside it, so usually the one the tab was opened in).
 
 use redshell_core::{LaunchKind, SessionId};
 use redshell_history::SessionRecord;
@@ -17,7 +18,7 @@ pub enum RestoreStep {
     /// Runs the saved command again.
     Relaunch {
         record: SessionRecord,
-        /// Start in the tab's last directory.
+        /// Start in the tab's last known directory.
         last_cwd: bool,
         /// Replay the recorded scrollback first (multiplexers redraw instead).
         replay: bool,

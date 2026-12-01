@@ -103,7 +103,7 @@ pressing Ctrl+Enter (⌘+Enter on macOS).
 | `preferred` | `"tmux"` | `tmux` or `screen`. |
 | `windows_backend` | `"auto"` | `auto` uses a native `tmux.exe` (MSYS2/Cygwin) and falls back to WSL. `native` or `wsl` force one. |
 | `wsl_distribution` | default distro | |
-| `auto_attach_local` | `false` | Runs every new local tab inside a multiplexer session, so tabs stay alive through restarts. After a reboot (sessions gone) the tabs start fresh sessions in their last directory. |
+| `auto_attach_local` | `false` | Runs every new local tab inside a multiplexer session, so tabs stay alive through restarts. After a reboot (sessions gone) the tabs start fresh sessions, in the directory each tab was opened in. |
 
 ### Native tmux (control mode)
 
