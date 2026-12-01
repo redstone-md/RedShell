@@ -12,6 +12,8 @@ use redshell_core::{LaunchKind, SessionId};
 use redshell_history::SessionRecord;
 use redshell_remote::{MuxRef, NativeRef};
 
+use crate::editor::is_shell;
+
 /// How one saved tab, or one natively attached tmux session, is reopened.
 #[derive(Debug, PartialEq)]
 pub enum RestoreStep {
@@ -46,7 +48,11 @@ pub fn plan(records: Vec<SessionRecord>) -> Vec<RestoreStep> {
             }
             continue;
         }
-        if record.profile.command.program.is_empty() {
+        // Tabs without a command, and local programs opened on a file (the
+        // config editor), are not started again.
+        if record.profile.command.program.is_empty()
+            || record.profile.kind == LaunchKind::Shell && !is_shell(&record.profile)
+        {
             continue;
         }
         let kind = record.profile.kind;
@@ -54,7 +60,7 @@ pub fn plan(records: Vec<SessionRecord>) -> Vec<RestoreStep> {
         steps.push(match mux {
             Some(mux) if !mux.is_generated() => RestoreStep::Reattach { record, mux },
             generated => RestoreStep::Relaunch {
-                last_cwd: kind == LaunchKind::Shell || generated.is_some(),
+                last_cwd: is_shell(&record.profile) || generated.is_some(),
                 replay: kind != LaunchKind::Multiplexer,
                 record,
             },
@@ -158,6 +164,11 @@ mod tests {
     #[test]
     fn tabs_without_a_command_are_skipped() {
         assert!(plan(vec![record("plugin:viewer", LaunchKind::Plugin, "")]).is_empty());
+    }
+
+    #[test]
+    fn the_config_editor_is_not_reopened() {
+        assert!(plan(vec![record("editor:config", LaunchKind::Shell, "nvim")]).is_empty());
     }
 
     #[test]

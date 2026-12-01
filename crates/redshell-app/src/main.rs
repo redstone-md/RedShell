@@ -5,6 +5,7 @@
 
 mod commands;
 mod confirm;
+mod editor;
 mod find_bar;
 mod mux_view;
 mod panes;

@@ -21,6 +21,7 @@ use redshell_ui::{
 
 use crate::commands::{COMMANDS, CommandTarget, key_for, keymap, register_actions};
 use crate::confirm::{ConfirmAction, ConfirmDialog, ConfirmEvent, HistoryList};
+use crate::editor::{self, is_shell};
 use crate::mux_view::{MuxEvent, MuxManager};
 use crate::panes::{Axis, PaneNode, divider_positions};
 use crate::picker::{ItemAction, Picker, PickerEvent, PickerItem, PickerKind};
@@ -440,8 +441,7 @@ impl Workspace {
             let v = current.read(cx);
             (v.profile.clone(), v.current_dir())
         };
-        let mut profile =
-            if profile.kind == LaunchKind::Shell { profile } else { cx.global::<AppState>().default_profile() };
+        let mut profile = if is_shell(&profile) { profile } else { cx.global::<AppState>().default_profile() };
         if cwd.is_some() {
             profile.command.cwd = cwd;
         }
@@ -453,12 +453,17 @@ impl Workspace {
         self.persist(window, cx);
     }
 
-    /// Opens a new tab running what `view` runs; a shell starts in its
-    /// directory.
+    /// Opens a new tab running what `view` runs. A shell starts in its
+    /// directory; a local program that is not a shell (the config editor)
+    /// gets the default shell there instead of a second copy of itself.
     fn duplicate(&mut self, view: &Entity<TerminalView>, window: &mut Window, cx: &mut Context<Self>) {
-        let mut p = view.read(cx).profile.clone();
+        let v = view.read(cx);
+        let mut p = match v.profile.kind {
+            LaunchKind::Shell if !is_shell(&v.profile) => cx.global::<AppState>().default_profile(),
+            _ => v.profile.clone(),
+        };
         if p.kind == LaunchKind::Shell {
-            p.command.cwd = view.read(cx).current_dir();
+            p.command.cwd = v.current_dir();
         }
         self.open(LaunchRequest::new(p), window, cx);
     }
@@ -1468,32 +1473,10 @@ impl Workspace {
         let path = cx.global::<AppState>().paths.settings_file();
         let editor =
             ["VISUAL", "EDITOR"].into_iter().find_map(|key| std::env::var(key).ok().filter(|v| !v.trim().is_empty()));
-        match Self::editor_profile(editor.as_deref(), &path) {
+        match editor::editor_profile(editor.as_deref(), &path, std::path::Path::is_file) {
             Some(profile) => self.open(LaunchRequest::new(profile), window, cx),
             None => cx.open_with_system(&path),
         }
-    }
-
-    /// A tab running the terminal editor from `$VISUAL` / `$EDITOR` on
-    /// `path`. `None` when neither names one, or it names the system's own
-    /// editor or opener: the file then opens through the OS rather than in
-    /// a tab.
-    fn editor_profile(editor: Option<&str>, path: &std::path::Path) -> Option<LaunchProfile> {
-        const SYSTEM_OPENERS: [&str; 4] = ["notepad", "textedit", "xdg-open", "open"];
-        let mut parts = editor?.split_whitespace().map(str::to_owned);
-        let program = parts.next()?;
-        let name = program.rsplit(['/', '\\']).next().unwrap_or_default().to_ascii_lowercase();
-        if SYSTEM_OPENERS.contains(&name.strip_suffix(".exe").unwrap_or(&name)) {
-            return None;
-        }
-        Some(LaunchProfile {
-            id: "editor:config".into(),
-            name: "config.toml".into(),
-            kind: LaunchKind::Shell,
-            description: "Editing configuration".into(),
-            available: true,
-            command: CommandSpec::new(program).args(parts).arg(path.display().to_string()),
-        })
     }
 
     // ----- rendering helpers -------------------------------------------------------
@@ -2013,20 +1996,6 @@ mod tests {
         assert!(rule.contains(" restored "));
         // Narrow or unknown grids still get a readable rule.
         assert!(restore_rule("restored", 0).matches('─').count() >= 30);
-    }
-
-    #[test]
-    fn config_opens_in_a_tab_only_with_a_terminal_editor() {
-        use super::Workspace;
-        let path = std::path::Path::new("/cfg/config.toml");
-        let profile = Workspace::editor_profile(Some("nvim -u NONE"), path).unwrap();
-        assert_eq!(profile.command.program, "nvim");
-        assert_eq!(profile.command.args, ["-u", "NONE", "/cfg/config.toml"]);
-        assert!(Workspace::editor_profile(None, path).is_none());
-        assert!(Workspace::editor_profile(Some("  "), path).is_none());
-        for system in ["notepad", r"C:\Windows\notepad.exe", "xdg-open", "open -e", "TextEdit"] {
-            assert!(Workspace::editor_profile(Some(system), path).is_none(), "{system}");
-        }
     }
 
     #[test]

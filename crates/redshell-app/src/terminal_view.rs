@@ -26,6 +26,7 @@ use redshell_theme::Rgba;
 use redshell_ui::{Button, ButtonSize, ButtonVariant, Icon, IconName, IconSize, ThemeExt, ToastKind, alpha};
 
 use crate::commands::{ZoomIn, ZoomOut};
+use crate::editor::is_shell;
 use crate::find_bar::{FindBar, FindEvent, FindStatus};
 use crate::state::{AppState, Surfaces};
 
@@ -238,7 +239,7 @@ impl TerminalView {
             }
             spec.env.insert("REDSHELL_SESSION".into(), session.to_string());
             if settings.terminal.shell_integration
-                && request.profile.kind == LaunchKind::Shell
+                && is_shell(&request.profile)
                 && let Err(err) = ShellIntegration::new(&state.paths.data_dir).apply(&mut spec)
             {
                 log::warn!("shell integration not loaded: {err}");
@@ -414,14 +415,14 @@ impl TerminalView {
     }
 
     /// `true` when closing would interrupt a program: anything but an idle
-    /// shell. An agent or SSH tab is its program, so it counts while it
-    /// lives; closing a multiplexer tab only detaches, so it never does.
+    /// shell. An agent, SSH or editor tab is its program, so it counts while
+    /// it lives; closing a multiplexer tab only detaches, so it never does.
     pub fn has_running_job(&self) -> bool {
         self.is_alive()
             && match self.profile.kind {
-                LaunchKind::Shell => self.terminal.as_ref().is_some_and(|t| t.has_foreground_job()),
                 LaunchKind::Multiplexer => false,
-                LaunchKind::Agent | LaunchKind::Ssh | LaunchKind::Plugin => true,
+                _ if is_shell(&self.profile) => self.terminal.as_ref().is_some_and(|t| t.has_foreground_job()),
+                _ => true,
             }
     }
 
