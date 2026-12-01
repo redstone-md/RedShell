@@ -143,8 +143,10 @@ impl Render for FindBar {
         div()
             .id("find-bar")
             .capture_key_down(cx.listener(Self::on_key))
-            // Keys and clicks stay in the bar instead of reaching the terminal.
-            .on_key_down(|_, _, cx| cx.stop_propagation())
+            // Clicks stay in the bar instead of reaching the terminal. Keys must
+            // keep propagating: a handled key never reaches the platform input
+            // handler that types it into the field, and the terminal already
+            // ignores keys while the bar has focus.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
