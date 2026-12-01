@@ -23,11 +23,14 @@ use redshell_terminal::{
     SearchQuery, Snapshot, SnapshotOptions, TermMode, Terminal, TerminalEvent, TerminalOptions, encode_key,
 };
 use redshell_theme::Rgba;
-use redshell_ui::{Button, ButtonSize, ButtonVariant, Icon, IconName, IconSize, ThemeExt, alpha};
+use redshell_ui::{Button, ButtonSize, ButtonVariant, Icon, IconName, IconSize, ThemeExt, ToastKind, alpha};
 
 use crate::commands::{ZoomIn, ZoomOut};
 use crate::find_bar::{FindBar, FindEvent, FindStatus};
 use crate::state::{AppState, Surfaces};
+
+#[path = "image_paste.rs"]
+mod image_paste;
 
 /// How a pane should be created.
 #[derive(Clone)]
@@ -70,6 +73,8 @@ pub enum TerminalViewEvent {
     /// The mouse asked to paste this text; the workspace applies the
     /// multi-line paste guard before it reaches the program.
     Paste(String),
+    /// A notification for the user (title, details).
+    Toast(ToastKind, String, Option<String>),
 }
 
 /// Cell metrics and placement of the last painted frame (shared between
@@ -165,6 +170,8 @@ pub struct TerminalView {
     marked: Option<String>,
     /// Debounced search for the query being typed.
     find_task: Option<Task<()>>,
+    /// Paste Image copying the clipboard image to the pane's host.
+    image_upload: Option<Task<()>>,
     _tasks: Vec<Task<()>>,
 }
 
@@ -283,6 +290,7 @@ impl TerminalView {
             hover_link: None,
             marked: None,
             find_task: None,
+            image_upload: None,
             _tasks: tasks,
         }
     }
@@ -491,12 +499,14 @@ impl TerminalView {
                 | "terminal.find"
                 | "terminal.find_next"
                 | "terminal.find_prev"
+                | "terminal.paste_image"
         )
     }
 
     /// Runs a pane command. Returns false when it declines, so the key that
     /// triggered it goes on to the program: Find Next/Previous (F3) only act
-    /// while the find bar is open, leaving F3 to mc or htop otherwise.
+    /// while the find bar is open, leaving F3 to mc or htop otherwise, and
+    /// Paste Image only uploads to remote panes (see [`image_paste`]).
     pub fn run_command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(t) = self.terminal.clone() else { return false };
         match id {
@@ -516,6 +526,10 @@ impl TerminalView {
             "terminal.find" => self.open_find(window, cx),
             "terminal.find_next" => self.find_step(SearchDirection::Older, cx),
             "terminal.find_prev" => self.find_step(SearchDirection::Newer, cx),
+            "terminal.paste_image" if self.is_alive() => match image_paste::start(&self.profile, cx) {
+                Some(upload) => self.image_upload = Some(upload),
+                None => return false,
+            },
             "terminal.prev_prompt" => {
                 t.jump_to_prompt(true);
             }

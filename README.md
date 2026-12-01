@@ -111,6 +111,7 @@ the selection, or interrupts the program when nothing is selected, and `Ctrl+V` 
 | Next / previous pane | `Ctrl+Shift+]` / `Ctrl+Shift+[` |
 | Go to tab N | `Ctrl+Alt+1…9` (macOS `⌘1…9`); 9 is the last tab |
 | Copy / paste | `Ctrl+Shift+C` / `Ctrl+Shift+V`, or `Ctrl+Insert` / `Shift+Insert` (Windows also `Ctrl+C` / `Ctrl+V`) |
+| Paste image into an agent on an SSH host or in WSL | `Ctrl+V` (Windows `Alt+V`), see [below](#pasting-images-into-remote-agents) |
 | Find in terminal | `Ctrl+Shift+F` (macOS `⌘F`); `Enter` / `Shift+Enter` or `F3` / `Shift+F3` (macOS `⌘G` / `⌘⇧G`) older / newer match while the bar is open, `Alt+C` case, `Alt+R` regex, `Esc` close |
 | Open link (URL or OSC 8 hyperlink) | `Ctrl`+click, underlined while `Ctrl` is held (macOS `⌘`) |
 | Previous / next prompt | `Ctrl+Shift+Z` / `Ctrl+Shift+X` (macOS `⌘↑` / `⌘↓`) |
@@ -137,6 +138,22 @@ put while programs redraw and clears when you click or type. Programs that use t
 themselves, such as Claude Code, vim or htop, receive left clicks, drags and the wheel instead; hold
 `Shift` (on macOS also `Option`) to select text in them as usual, and `Shift` with the wheel to
 scroll RedShell's own scrollback. `Ctrl` with the wheel changes the font size.
+
+## Pasting images into remote agents
+
+Claude Code, Codex and Gemini CLI paste a screenshot from the clipboard with `Ctrl+V` (`Alt+V`
+on Windows), but an agent running on an SSH host or inside WSL cannot see your clipboard. In
+those panes RedShell takes over that key while the clipboard holds an image and no text: it
+uploads the image to `~/.cache/redshell/paste` on the far end and types the file's path into
+the prompt, which the agents attach like a pasted image. This works for SSH tabs, tmux or
+screen sessions on an SSH host (attached normally or natively) and WSL tabs. Everywhere else,
+and whenever the clipboard holds text, the key goes to the program as usual.
+
+The upload is a separate `ssh` connection with the tab's host and options in batch mode, so it
+needs key or agent authentication (a password prompt cannot be answered) and reuses a
+`ControlMaster` connection when your `~/.ssh/config` sets one up. Uploaded files are readable
+only by you and are deleted after a week, at the next upload. Turn this off with
+`terminal.paste_image_upload = false`.
 
 ## Shell integration
 

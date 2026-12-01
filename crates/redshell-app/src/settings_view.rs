@@ -697,6 +697,12 @@ impl SettingsView {
                 cx,
             ),
             setting_row(
+                "Upload pasted images",
+                Some("Paste Image sends a clipboard image to the agent on an SSH host or in WSL"),
+                toggle("paste-image-upload", s.terminal.paste_image_upload, |s, v| s.terminal.paste_image_upload = v),
+                cx,
+            ),
+            setting_row(
                 "Bold text uses bright colours",
                 None,
                 toggle("bold-bright", a.bold_is_bright, |s, v| s.appearance.bold_is_bright = v),

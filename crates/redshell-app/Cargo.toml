@@ -30,6 +30,8 @@ serde_json.workspace = true
 chrono.workspace = true
 uuid.workspace = true
 futures = "0.3"
+# Already built for gpui (same version and features); converts BMP/TIFF clipboard images to PNG.
+image = "0.25"
 which.workspace = true
 dirs.workspace = true
 semver.workspace = true

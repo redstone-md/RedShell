@@ -75,6 +75,7 @@ so their text stays readable; an `opaque` window paints everything solid.
 | `term` | `"xterm-256color"` | |
 | `shell_integration` | `true` | Loads RedShell's integration into bash, zsh, fish and PowerShell (see below). |
 | `close_on_exit` | `"graceful"` | What happens to a pane when its program exits. `graceful` closes it on exit code 0, on 130 (what a shell reports after Ctrl+C) and on Windows' Ctrl+C status, and keeps it open to show the error otherwise. `always` and `never` do what they say. A pane that stays open offers Restart and Close. Typing `exit` in the only tab closes the window. |
+| `paste_image_upload` | `true` | *Paste Image* (`Ctrl+V`, Windows `Alt+V`) uploads a clipboard image to the SSH host or WSL distribution a pane runs on and types its path (see the [README](../README.md#pasting-images-into-remote-agents)). |
 
 ### Shell integration
 

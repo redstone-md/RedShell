@@ -4621,6 +4621,7 @@ dependencies = [
  "env_logger",
  "futures",
  "gpui",
+ "image",
  "log",
  "parking_lot",
  "redshell-agents",

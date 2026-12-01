@@ -53,9 +53,13 @@ impl CommandDef {
 
 /// Windows defaults that differ from Linux, following Windows Terminal:
 /// plain Ctrl+C copies a selection (and interrupts without one) and plain
-/// Ctrl+V pastes. Linux leaves both to the shell.
-const WINDOWS_KEYS: &[(&str, &[&str])] =
-    &[("terminal.copy_or_interrupt", &["ctrl-c"]), ("terminal.paste", &["ctrl-v", "ctrl-shift-v", "shift-insert"])];
+/// Ctrl+V pastes. Linux leaves both to the shell. Paste Image takes the key
+/// the AI agents paste images with on each platform.
+const WINDOWS_KEYS: &[(&str, &[&str])] = &[
+    ("terminal.copy_or_interrupt", &["ctrl-c"]),
+    ("terminal.paste", &["ctrl-v", "ctrl-shift-v", "shift-insert"]),
+    ("terminal.paste_image", &["alt-v"]),
+];
 
 /// Runs any command by id; used for plugin commands bound in `[keybindings]`.
 #[derive(Clone, PartialEq, Debug, Default, gpui::Action)]
@@ -133,6 +137,9 @@ commands! {
     Copy => "terminal.copy", "Terminal", "Copy", &["cmd-c"], &["ctrl-shift-c", "ctrl-insert"];
     CopyOrInterrupt => "terminal.copy_or_interrupt", "Terminal", "Copy or Interrupt", &[], &[];
     Paste => "terminal.paste", "Terminal", "Paste", &["cmd-v"], &["ctrl-shift-v", "shift-insert"];
+    // Declines (the key reaches the program) unless the pane is remote and
+    // the clipboard holds just an image.
+    PasteImage => "terminal.paste_image", "Terminal", "Paste Image", &["ctrl-v"], &["ctrl-v"];
     SelectAll => "terminal.select_all", "Terminal", "Select All", &["cmd-a"], &["ctrl-shift-a"];
     ScrollPageUp => "terminal.page_up", "Terminal", "Scroll Page Up", &["shift-pageup"], &["shift-pageup"];
     ScrollPageDown => "terminal.page_down", "Terminal", "Scroll Page Down", &["shift-pagedown"], &["shift-pagedown"];
@@ -208,9 +215,11 @@ fn key_for_on(platform: Platform, id: &str, keymap: &BTreeMap<String, String>) -
 fn binding_context(id: &str) -> &'static str {
     match id {
         "app.quit" | "view.toggle_fullscreen" => "Workspace",
-        "terminal.copy" | "terminal.copy_or_interrupt" | "terminal.paste" | "terminal.select_all" => {
-            "Workspace && !Overlay && !TextInput"
-        }
+        "terminal.copy"
+        | "terminal.copy_or_interrupt"
+        | "terminal.paste"
+        | "terminal.paste_image"
+        | "terminal.select_all" => "Workspace && !Overlay && !TextInput",
         _ => "Workspace && !Overlay",
     }
 }
@@ -297,12 +306,15 @@ mod tests {
     }
 
     #[test]
-    fn plain_ctrl_c_and_v_are_bound_only_on_windows() {
+    fn plain_ctrl_c_and_v_copy_and_paste_only_on_windows() {
         let windows = keymap_for(Platform::Windows, &BTreeMap::new());
         let linux = keymap_for(Platform::Linux, &BTreeMap::new());
         assert_eq!(windows.get("ctrl-c").map(String::as_str), Some("terminal.copy_or_interrupt"));
         assert_eq!(windows.get("ctrl-v").map(String::as_str), Some("terminal.paste"));
-        assert!(!linux.contains_key("ctrl-c") && !linux.contains_key("ctrl-v"));
+        assert!(!linux.contains_key("ctrl-c"));
+        // Paste Image hands Ctrl+V on to the shell unless it uploads an image.
+        assert_eq!(linux.get("ctrl-v").map(String::as_str), Some("terminal.paste_image"));
+        assert_eq!(windows.get("alt-v").map(String::as_str), Some("terminal.paste_image"));
         for map in [&windows, &linux] {
             assert_eq!(map.get("ctrl-insert").map(String::as_str), Some("terminal.copy"));
             assert_eq!(map.get("shift-insert").map(String::as_str), Some("terminal.paste"));

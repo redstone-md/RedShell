@@ -931,6 +931,7 @@ impl Workspace {
             }
             TerminalViewEvent::Bell => {}
             TerminalViewEvent::Paste(text) => self.paste_into(view, text.clone(), window, cx),
+            TerminalViewEvent::Toast(kind, title, body) => self.toasts.push(*kind, title.clone(), body.clone()),
         }
         cx.notify();
     }
