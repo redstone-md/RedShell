@@ -87,6 +87,12 @@ Find-in-terminal (`search.rs`) runs alacritty's lazy-DFA regex over the scrollba
 match is the grid selection, so alacritty keeps it in place while output scrolls, and the
 snapshot carries the visible matches.
 
+Output is parsed through `SelectionGuard`, a thin VT handler around the grid that keeps the
+selection when a program erases and repaints selected rows (alacritty would drop it). Full-screen
+apps such as Codex and Claude Code repaint on every frame, so this is what lets a selection made
+in them stay until the user clicks elsewhere; scrolling, switching screens and resets still move
+or drop it.
+
 Each non-ASCII glyph is shaped on its own and placed at its cell column, so font fallback
 cannot shift the grid. A run whose shaped width does not match its cells (a bold or italic face
 with different advances) is painted glyph by glyph, and wide glyphs narrower than their two

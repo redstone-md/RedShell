@@ -18,6 +18,7 @@ use alacritty_terminal::term::cell::{Cell, Flags, Hyperlink};
 use alacritty_terminal::vte::ansi::Processor;
 
 use crate::osc::{OscEvent, OscScanner};
+use crate::selection_guard::SelectionGuard;
 
 /// Hyperlink id stamped on prompt cells. Never a real link.
 pub(crate) const PROMPT_MARK_ID: &str = "redshell:prompt";
@@ -51,7 +52,7 @@ impl OutputParser {
         let mut pos = 0;
         let mut events = std::mem::take(&mut self.osc);
         for (end, event) in events.drain(..) {
-            self.processor.advance(term, &chunk[pos..end]);
+            self.processor.advance(&mut SelectionGuard(term), &chunk[pos..end]);
             pos = end;
             match event {
                 OscEvent::Cwd(cwd) => emit(Parsed::Cwd(cwd)),
@@ -79,7 +80,7 @@ impl OutputParser {
             }
         }
         self.osc = events;
-        self.processor.advance(term, &chunk[pos..]);
+        self.processor.advance(&mut SelectionGuard(term), &chunk[pos..]);
         // Shells often print the mark and the prompt in separate writes
         // (bash: PROMPT_COMMAND, then PS1), so stamping carries over a read
         // that printed nothing. Once the prompt is out it stops, so a shell

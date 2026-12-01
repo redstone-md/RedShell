@@ -19,6 +19,7 @@ pub mod links;
 pub mod osc;
 mod output;
 pub mod search;
+mod selection_guard;
 pub mod snapshot;
 
 pub use engine::{ExternalFeed, ExternalIo, GridSize, Terminal, TerminalEvent, TerminalOptions, strip_prompt};
