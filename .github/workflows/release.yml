@@ -181,11 +181,13 @@ jobs:
         name: Seed the AppImage tools
         shell: bash
         # cargo-packager downloads AppRun, linuxdeploy and linuxdeploy's AppImage plugin into
-        # its cache unless they are there, from release tags that move and without checking
-        # them; the plugin's appimagetool then downloads the AppImage runtime the same way.
-        # So all four come from versioned releases here, checked against these sums, under
-        # the names cargo-packager 0.11.8 looks for (src/package/appimage/mod.rs), and the
-        # plugin is pointed at the runtime. Re-check the names when upgrading the packager.
+        # its cache unless they are there, without checking them, and the plugin's
+        # appimagetool then downloads the AppImage runtime the same way. So all four are
+        # cached here, checked against these sums, under the names cargo-packager 0.11.8
+        # looks for (src/package/appimage/mod.rs), and the plugin is pointed at the runtime.
+        # linuxdeploy, the plugin and the runtime come from versioned releases instead of
+        # the moving tags the tools use; AppRun is the packager's own file, which only
+        # exists under tauri's apprun-old tag. Re-check the names when upgrading the packager.
         # The cached AppRun is also made executable for group and others: 0.11.8 would
         # cache it without, which appimagetool rejects (crabnebula-dev/cargo-packager#492).
         run: |
