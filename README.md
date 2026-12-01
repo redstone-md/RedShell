@@ -114,7 +114,7 @@ the selection, or interrupts the program when nothing is selected, and `Ctrl+V` 
 | Find in terminal | `Ctrl+Shift+F` (macOS `⌘F`); `Enter` / `Shift+Enter` or `F3` / `Shift+F3` (macOS `⌘G` / `⌘⇧G`) older / newer match while the bar is open, `Alt+C` case, `Alt+R` regex, `Esc` close |
 | Open link (URL or OSC 8 hyperlink) | `Ctrl`+click, underlined while `Ctrl` is held (macOS `⌘`) |
 | Previous / next prompt | `Ctrl+Shift+Z` / `Ctrl+Shift+X` (macOS `⌘↑` / `⌘↓`) |
-| Zoom | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` |
+| Zoom | `Ctrl+=` (also `Ctrl++` and numpad `+`) / `Ctrl+-` / `Ctrl+0`, or `Ctrl`+wheel |
 | Settings | `Ctrl+,` |
 | Theme picker | palette: *Select Theme…* (`theme.select`), or Settings → Appearance |
 | Quit | `Ctrl+Shift+Q` |

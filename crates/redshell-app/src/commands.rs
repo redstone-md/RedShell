@@ -143,8 +143,10 @@ commands! {
     FindPrev => "terminal.find_prev", "Terminal", "Find Previous (Newer)", &["cmd-shift-g"], &["shift-f3"];
     PrevPrompt => "terminal.prev_prompt", "Terminal", "Jump to Previous Prompt", &["cmd-up"], &["ctrl-shift-z"];
     NextPrompt => "terminal.next_prompt", "Terminal", "Jump to Next Prompt", &["cmd-down"], &["ctrl-shift-x"];
-    ZoomIn => "view.zoom_in", "View", "Increase Font Size", &["cmd-="], &["ctrl-="];
-    ZoomOut => "view.zoom_out", "View", "Decrease Font Size", &["cmd--"], &["ctrl--"];
+    // Ctrl+Shift+= arrives as `+`; the numpad + and - keys arrive as `+` / `-`
+    // on Windows and macOS and as `add` / `subtract` on Linux.
+    ZoomIn => "view.zoom_in", "View", "Increase Font Size", &["cmd-=", "cmd-+"], &["ctrl-=", "ctrl-+", "ctrl-add"];
+    ZoomOut => "view.zoom_out", "View", "Decrease Font Size", &["cmd--"], &["ctrl--", "ctrl-subtract"];
     ZoomReset => "view.zoom_reset", "View", "Reset Font Size", &["cmd-0"], &["ctrl-0"];
     ToggleSidebar => "view.toggle_sidebar", "View", "Toggle Sidebar", &["cmd-b"], &["ctrl-shift-b"];
     ToggleFullscreen => "view.toggle_fullscreen", "View", "Toggle Fullscreen", &["cmd-ctrl-f"], &["f11"];
