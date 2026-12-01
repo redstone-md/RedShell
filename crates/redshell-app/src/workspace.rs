@@ -461,8 +461,12 @@ impl Workspace {
 
     /// Opens a new tab running what `view` runs. A shell starts in its
     /// directory; a local program that is not a shell (the config editor)
-    /// gets the default shell there instead of a second copy of itself.
+    /// gets the default shell there instead of a second copy of itself, and
+    /// a native tmux tab gets a new window of its session.
     fn duplicate(&mut self, view: &Entity<TerminalView>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.native_new_window(view.entity_id()) {
+            return;
+        }
         let v = view.read(cx);
         let mut p = match v.profile.kind {
             LaunchKind::Shell if !is_shell(&v.profile) => cx.global::<AppState>().default_profile(),

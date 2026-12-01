@@ -644,6 +644,14 @@ impl Workspace {
         true
     }
 
+    /// Opens a new window in the tmux session of native pane `view`; its
+    /// tab arrives with the window. Returns `false` when `view` is not native.
+    pub(super) fn native_new_window(&self, view: EntityId) -> bool {
+        let Some((si, _)) = self.native.find_view(view) else { return false };
+        self.native.sessions[si].client.new_window();
+        true
+    }
+
     // ----- picker ---------------------------------------------------------------------
 
     /// Opens the "attach natively" picker: local sessions right away, SSH
