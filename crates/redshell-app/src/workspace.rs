@@ -595,6 +595,30 @@ impl Workspace {
         self.set_overlay(Overlay::Confirm(dialog), Some(sub), cx);
     }
 
+    /// Every paste (keys, right- and middle-click) ends here: several lines
+    /// into a program without bracketed paste ask for confirmation first.
+    fn paste_into(&mut self, view: &Entity<TerminalView>, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        let guard = cx.global::<AppState>().settings.safety.confirm_multiline_paste;
+        if guard && text.trim_end().contains('\n') && !view.read(cx).bracketed_paste() {
+            let lines = text.trim_end().lines().count();
+            let preview: String = text.lines().take(6).collect::<Vec<_>>().join("\n");
+            self.confirm(
+                format!("Paste {lines} lines?"),
+                preview,
+                "Paste",
+                ConfirmAction::Paste(text),
+                None,
+                window,
+                cx,
+            );
+        } else {
+            view.update(cx, |v, cx| {
+                v.paste(&text);
+                cx.notify();
+            });
+        }
+    }
+
     fn on_confirmed(&mut self, action: ConfirmAction, window: &mut Window, cx: &mut Context<Self>) {
         match action {
             ConfirmAction::CloseTab(id) => {
@@ -777,6 +801,7 @@ impl Workspace {
                 }
             }
             TerminalViewEvent::Bell => {}
+            TerminalViewEvent::Paste(text) => self.paste_into(view, text.clone(), window, cx),
         }
         cx.notify();
     }
@@ -1636,26 +1661,8 @@ impl CommandTarget for Workspace {
                 }
             }
             "terminal.paste" => {
-                let Some(v) = active_view else { return };
-                let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) else { return };
-                let guard = cx.global::<AppState>().settings.safety.confirm_multiline_paste;
-                if guard && text.trim_end().contains('\n') && !v.read(cx).bracketed_paste() {
-                    let lines = text.trim_end().lines().count();
-                    let preview: String = text.lines().take(6).collect::<Vec<_>>().join("\n");
-                    self.confirm(
-                        format!("Paste {lines} lines?"),
-                        preview,
-                        "Paste",
-                        ConfirmAction::Paste(text),
-                        None,
-                        window,
-                        cx,
-                    );
-                } else {
-                    v.update(cx, |v, cx| {
-                        v.paste(&text);
-                        cx.notify();
-                    });
+                if let (Some(v), Some(text)) = (active_view, cx.read_from_clipboard().and_then(|c| c.text())) {
+                    self.paste_into(&v, text, window, cx);
                 }
             }
             id if TerminalView::handles_command(id) => {

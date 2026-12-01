@@ -63,6 +63,9 @@ pub enum TerminalViewEvent {
     Bell,
     CommandSubmitted(String),
     Focused,
+    /// The mouse asked to paste this text; the workspace applies the
+    /// multi-line paste guard before it reaches the program.
+    Paste(String),
 }
 
 /// Cell metrics and placement of the last painted frame (shared between
@@ -660,14 +663,14 @@ impl TerminalView {
             }
             MouseButton::Middle => {
                 if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
-                    self.paste(&text);
+                    cx.emit(TerminalViewEvent::Paste(text));
                 }
             }
             MouseButton::Right => {
                 if !self.copy_selection(cx)
                     && let Some(text) = cx.read_from_clipboard().and_then(|c| c.text())
                 {
-                    self.paste(&text);
+                    cx.emit(TerminalViewEvent::Paste(text));
                 }
             }
             _ => {}
