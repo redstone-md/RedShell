@@ -2,7 +2,7 @@
 //! edits it makes, kept apart from rendering so they can be tested.
 
 use redshell_core::settings::{
-    AppearanceSettings, CloseOnExit, ConfirmPolicy, CursorStyle, ImageFit, MultiplexerKind, Settings, TabBarPosition,
+    AppearanceSettings, CloseOnExit, ConfirmPolicy, CursorStyle, ImageFit, MultiplexerKind, TabBarPosition,
     WindowBackground,
 };
 use redshell_core::{LaunchKind, LaunchProfile};
@@ -204,60 +204,6 @@ pub fn step_retention(days: u32, delta: i32) -> u32 {
     next.unwrap_or(days)
 }
 
-/// Restores the defaults of the settings a tab shows (and only those: e.g.
-/// the theme and the shell are kept).
-pub fn reset_section(settings: &mut Settings, tab: Tab) {
-    let d = Settings::default();
-    let (a, da) = (&mut settings.appearance, &d.appearance);
-    match tab {
-        Tab::Appearance => {
-            a.font_family = da.font_family.clone();
-            a.font_size = da.font_size;
-            a.line_height = da.line_height;
-            a.letter_spacing = da.letter_spacing;
-            a.ui_font_family = da.ui_font_family.clone();
-            a.ui_font_size = da.ui_font_size;
-            a.background_opacity = da.background_opacity;
-            a.window_background = da.window_background;
-            a.background_image = da.background_image.clone();
-            a.background_image_opacity = da.background_image_opacity;
-            a.background_image_fit = da.background_image_fit;
-            a.padding = da.padding;
-            a.tab_bar = da.tab_bar;
-            a.show_sidebar = da.show_sidebar;
-            a.sidebar_width = da.sidebar_width;
-            a.sidebar_sections = da.sidebar_sections.clone();
-            a.show_status_bar = da.show_status_bar;
-            a.font_weight = da.font_weight;
-            a.inactive_pane_dim = da.inactive_pane_dim;
-        }
-        Tab::Terminal => {
-            a.cursor_style = da.cursor_style;
-            a.cursor_blink = da.cursor_blink;
-            a.bold_is_bright = da.bold_is_bright;
-            settings.terminal.copy_on_select = d.terminal.copy_on_select;
-            settings.terminal.visual_bell = d.terminal.visual_bell;
-            settings.terminal.shell_integration = d.terminal.shell_integration;
-            settings.terminal.close_on_exit = d.terminal.close_on_exit;
-            settings.terminal.scrollback_lines = d.terminal.scrollback_lines;
-        }
-        Tab::Safety => {
-            settings.safety = d.safety;
-            settings.updates = d.updates;
-        }
-        Tab::Sessions => {
-            let h = &mut settings.history;
-            h.enabled = d.history.enabled;
-            h.restore_tabs = d.history.restore_tabs;
-            h.restore_scrollback = d.history.restore_scrollback;
-            h.retain_days = d.history.retain_days;
-            settings.multiplexer.preferred = d.multiplexer.preferred;
-            settings.multiplexer.auto_attach_local = d.multiplexer.auto_attach_local;
-        }
-        Tab::Keys => settings.keybindings.clear(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -350,26 +296,5 @@ mod tests {
         check::<CloseOnExit>();
         check::<ConfirmPolicy>();
         check::<MultiplexerKind>();
-    }
-
-    #[test]
-    fn reset_section_only_touches_that_section() {
-        let mut s = Settings::default();
-        s.appearance.theme = "nord".into();
-        s.appearance.font_size = 20.0;
-        s.appearance.cursor_blink = false;
-        s.safety.confirm_quit = ConfirmPolicy::Never;
-        s.keybindings.insert("ctrl-x".into(), "tab.new".into());
-        reset_section(&mut s, Tab::Appearance);
-        assert_eq!(s.appearance.font_size, Settings::default().appearance.font_size);
-        assert_eq!(s.appearance.theme, "nord", "the theme is kept");
-        assert!(!s.appearance.cursor_blink, "cursor belongs to the Terminal page");
-        assert_eq!(s.safety.confirm_quit, ConfirmPolicy::Never);
-        reset_section(&mut s, Tab::Terminal);
-        assert!(s.appearance.cursor_blink);
-        reset_section(&mut s, Tab::Safety);
-        assert_eq!(s.safety.confirm_quit, ConfirmPolicy::MultipleTabs);
-        reset_section(&mut s, Tab::Keys);
-        assert!(s.keybindings.is_empty());
     }
 }

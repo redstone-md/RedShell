@@ -6,22 +6,16 @@ use gpui::{
     AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyDownEvent,
     PathPromptOptions, SharedString, Subscription, Window, div, px,
 };
-use redshell_core::settings::{AppearanceSettings, Settings, SidebarSection, WindowBackground};
 use redshell_theme::Theme;
-use redshell_ui::{
-    Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, IconName, Kbd, Modal, Segmented, Select, SelectOption,
-    Stepper, StyledExt, Switch, ThemeExt, alpha, section_label, setting_row,
-};
+use redshell_ui::{Button, ButtonSize, ButtonVariant, IconName, Modal, StyledExt, ThemeExt, alpha};
 
-use crate::commands::{COMMANDS, key_for, keymap};
 use crate::picker::{Picker, PickerEvent, PickerItem, PickerKind};
 use crate::state::{AppState, update_settings};
 
 mod options;
-use options::{
-    Choice, FONT_WEIGHTS, Tab, follows_system, font_choices, pick_theme, reset_section, set_follow_system,
-    shell_options, step_retention,
-};
+mod pages;
+use options::{Tab, follows_system, font_choices, pick_theme};
+use pages::reset_section;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsEvent {
@@ -55,26 +49,6 @@ impl Focusable for SettingsView {
             None => self.focus.clone(),
         }
     }
-}
-
-/// Segmented buttons bound to one setting with a few fixed values.
-fn choice<T: Choice>(id: &'static str, value: T, set: fn(&mut Settings, T)) -> Segmented {
-    let options = T::ALL.iter().enumerate().map(|(i, c)| (i.to_string().into(), c.label().into())).collect();
-    Segmented::new(id, options, value.index().to_string()).on_select(move |key, _w, cx| {
-        if let Some(&value) = key.parse().ok().and_then(|i: usize| T::ALL.get(i)) {
-            update_settings(cx, |s| set(s, value));
-        }
-    })
-}
-
-/// A switch bound to one boolean setting.
-fn toggle(id: &'static str, value: bool, set: fn(&mut Settings, bool)) -> Switch {
-    Switch::new(id, value).on_toggle(move |on, _w, cx| update_settings(cx, |s| set(s, on)))
-}
-
-/// A stepper bound to one numeric setting.
-fn stepper(id: &'static str, label: String, unit: &'static str, apply: fn(&mut Settings, i32)) -> Stepper {
-    Stepper::new(id, label).unit(unit).on_step(move |d, _w, cx| update_settings(cx, |s| apply(s, d)))
 }
 
 impl SettingsView {
@@ -187,16 +161,6 @@ impl SettingsView {
             .into_any_element()
     }
 
-    fn font_button(id: &'static str, name: &str, target: FontTarget, cx: &mut Context<Self>) -> Button {
-        Button::new(id)
-            .label(name.to_owned())
-            .icon(IconName::Type)
-            .variant(ButtonVariant::Outline)
-            .size(ButtonSize::Sm)
-            .tooltip("Choose from installed fonts")
-            .on_click(cx.listener(move |this, _, window, cx| this.open_font_picker(target, window, cx)))
-    }
-
     fn on_key(&mut self, ev: &KeyDownEvent, _w: &mut Window, cx: &mut Context<Self>) {
         if ev.keystroke.key == "escape" {
             cx.emit(SettingsEvent::Close);
@@ -282,501 +246,23 @@ impl SettingsView {
             )
     }
 
-    fn appearance(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let a = cx.global::<AppState>().settings.appearance.clone();
-        let mut out = Self::theme_section(&a, cx);
-        out.extend(Self::typography_section(&a, cx));
-        out.extend(Self::window_section(&a, cx));
-        out.extend(Self::layout_section(&a, cx));
-        out.extend(Self::sidebar_section(&a, cx));
-        out
-    }
-
-    fn theme_section(a: &AppearanceSettings, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let themes: Vec<Theme> = cx.global::<AppState>().themes.iter().cloned().collect();
-        let current = cx.theme().theme.id.clone();
-        let following = follows_system(a);
-        let is_chosen = |id: &str| {
-            if following {
-                [&a.theme_light, &a.theme_dark].iter().any(|t| t.as_deref() == Some(id))
-            } else {
-                id == current
-            }
+    /// The theme cards; the chosen ones (two while following the system)
+    /// are outlined.
+    fn theme_cards(cx: &mut Context<Self>) -> AnyElement {
+        let a = &cx.global::<AppState>().settings.appearance;
+        let chosen: Vec<String> = if follows_system(a) {
+            [&a.theme_light, &a.theme_dark].into_iter().flatten().cloned().collect()
+        } else {
+            vec![cx.theme().theme.id.clone()]
         };
-        vec![
-            section_label("Theme", cx).into_any_element(),
-            setting_row(
-                "Match system appearance",
-                Some(if following {
-                    "Pick one light and one dark theme"
-                } else {
-                    "Switch between a light and a dark theme with the system"
-                }),
-                Switch::new("follow-system", following).on_toggle(move |on, _w, cx| {
-                    let current = cx.theme().theme.clone();
-                    update_settings(cx, |s| set_follow_system(&mut s.appearance, on, &current))
-                }),
-                cx,
-            ),
-            div()
-                .flex()
-                .flex_wrap()
-                .gap(px(10.))
-                .pt(px(12.))
-                .children(themes.iter().map(|th| Self::theme_card(th, is_chosen(&th.id), cx)))
-                .into_any_element(),
-            div()
-                .flex()
-                .gap(px(8.))
-                .pt(px(10.))
-                .child(
-                    Button::new("import-theme")
-                        .label("Import theme from clipboard")
-                        .icon(IconName::ClipboardPaste)
-                        .variant(ButtonVariant::Outline)
-                        .size(ButtonSize::Sm)
-                        .tooltip("Copy a theme's CSS from tweakcn.com first")
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::ImportTheme))),
-                )
-                .child(
-                    Button::new("reveal-themes")
-                        .label("Open config folder")
-                        .variant(ButtonVariant::Ghost)
-                        .size(ButtonSize::Sm)
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::RevealConfig))),
-                )
-                .into_any_element(),
-        ]
-    }
-
-    fn typography_section(a: &AppearanceSettings, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut out = vec![section_label("Typography", cx).into_any_element()];
-        out.push(setting_row(
-            "Terminal font",
-            Some("Monospaced fonts are listed first"),
-            Self::font_button("font-family", &a.font_family, FontTarget::Terminal, cx),
-            cx,
-        ));
-        out.push(setting_row(
-            "Font size",
-            None,
-            stepper("font-size", format!("{:.0}", a.font_size), "px", |s, d| s.appearance.font_size += d as f32),
-            cx,
-        ));
-        out.push(setting_row(
-            "Font weight",
-            None,
-            Select::new(
-                "font-weight",
-                FONT_WEIGHTS.iter().map(|(w, name)| SelectOption::new(w.to_string(), *name)).collect(),
-                a.font_weight.to_string(),
-            )
-            .on_select(|weight, _w, cx| {
-                if let Ok(weight) = weight.parse() {
-                    update_settings(cx, |s| s.appearance.font_weight = weight)
-                }
-            }),
-            cx,
-        ));
-        out.push(setting_row(
-            "Line height",
-            Some("Multiple of the font size"),
-            stepper("line-height", format!("{:.2}", a.line_height), "×", |s, d| {
-                s.appearance.line_height += d as f32 * 0.05
-            }),
-            cx,
-        ));
-        out.push(setting_row(
-            "Letter spacing",
-            Some("Extra space between characters"),
-            stepper("letter-spacing", format!("{:.1}", a.letter_spacing), "px", |s, d| {
-                s.appearance.letter_spacing += d as f32 * 0.5
-            }),
-            cx,
-        ));
-        out.push(setting_row(
-            "Interface font",
-            None,
-            Self::font_button("ui-font-family", &a.ui_font_family, FontTarget::Ui, cx),
-            cx,
-        ));
-        out.push(setting_row(
-            "Interface font size",
-            None,
-            stepper("ui-size", format!("{:.0}", a.ui_font_size), "px", |s, d| s.appearance.ui_font_size += d as f32),
-            cx,
-        ));
-        out
-    }
-
-    fn window_section(a: &AppearanceSettings, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut out = vec![section_label("Window", cx).into_any_element()];
-        out.push(setting_row(
-            "Window background",
-            None,
-            choice("window-bg", a.window_background, |s, v| s.appearance.window_background = v),
-            cx,
-        ));
-        if a.window_background != WindowBackground::Opaque {
-            out.push(setting_row(
-                "Background opacity",
-                Some("Lower values let more of the desktop show through"),
-                stepper("opacity", format!("{:.0}", a.background_opacity * 100.0), "%", |s, d| {
-                    s.appearance.background_opacity += d as f32 * 0.05
-                }),
-                cx,
-            ));
-        }
-        let has_image = a.background_image.is_some();
-        out.push(setting_row(
-            "Background image",
-            Some(
-                &a.background_image
-                    .as_ref()
-                    .map(|p| p.display().to_string())
-                    .unwrap_or_else(|| "Shown behind the terminal text in every pane".into()),
-            ),
-            div()
-                .flex()
-                .gap(px(6.))
-                .child(
-                    Button::new("bg-choose")
-                        .label(if has_image { "Change…" } else { "Choose…" })
-                        .icon(IconName::FolderOpen)
-                        .variant(ButtonVariant::Outline)
-                        .size(ButtonSize::Sm)
-                        .on_click(cx.listener(|this, _, _, cx| this.choose_background_image(cx))),
-                )
-                .when(has_image, |d| {
-                    d.child(
-                        Button::new("bg-remove")
-                            .label("Remove")
-                            .variant(ButtonVariant::Ghost)
-                            .size(ButtonSize::Sm)
-                            .on_click(|_, _, cx| update_settings(cx, |s| s.appearance.background_image = None)),
-                    )
-                }),
-            cx,
-        ));
-        if has_image {
-            out.push(setting_row(
-                "Image opacity",
-                None,
-                stepper("img-opacity", format!("{:.0}", a.background_image_opacity * 100.0), "%", |s, d| {
-                    s.appearance.background_image_opacity += d as f32 * 0.05
-                }),
-                cx,
-            ));
-            out.push(setting_row(
-                "Image fit",
-                None,
-                choice("img-fit", a.background_image_fit, |s, v| s.appearance.background_image_fit = v),
-                cx,
-            ));
-        }
-        out
-    }
-
-    fn layout_section(a: &AppearanceSettings, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut out = vec![section_label("Layout", cx).into_any_element()];
-        out.push(setting_row(
-            "Padding",
-            None,
-            stepper("padding", format!("{:.0}", a.padding), "px", |s, d| s.appearance.padding += d as f32 * 2.0),
-            cx,
-        ));
-        out.push(setting_row("Tab bar", None, choice("tab-bar", a.tab_bar, |s, v| s.appearance.tab_bar = v), cx));
-        out.push(setting_row(
-            "Status bar",
-            None,
-            toggle("statusbar", a.show_status_bar, |s, v| s.appearance.show_status_bar = v),
-            cx,
-        ));
-        out.push(setting_row(
-            "Dim inactive panes",
-            Some("How much split panes without focus fade"),
-            stepper("pane-dim", format!("{:.0}", a.inactive_pane_dim * 100.0), "%", |s, d| {
-                s.appearance.inactive_pane_dim += d as f32 * 0.05
-            }),
-            cx,
-        ));
-        out
-    }
-
-    fn sidebar_section(a: &AppearanceSettings, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut out = vec![section_label("Sidebar", cx).into_any_element()];
-        out.push(setting_row(
-            "Show sidebar",
-            None,
-            toggle("sidebar", a.show_sidebar, |s, v| s.appearance.show_sidebar = v),
-            cx,
-        ));
-        for (i, section) in SidebarSection::ALL.into_iter().enumerate() {
-            let description = match section {
-                SidebarSection::Multiplexer => Some("tmux or screen sessions on this computer"),
-                SidebarSection::Recent => Some("Closed sessions from history"),
-                _ => None,
-            };
-            let switch = Switch::new(("sidebar-section", i), a.sidebar_sections.contains(&section))
-                .on_toggle(move |on, _w, cx| update_settings(cx, |s| s.appearance.set_sidebar_section(section, on)));
-            out.push(setting_row(section.label(), description, switch, cx));
-        }
-        out
-    }
-
-    fn terminal(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
-        let s = cx.global::<AppState>().settings.clone();
-        let a = &s.appearance;
-        vec![
-            section_label("Cursor", cx).into_any_element(),
-            setting_row(
-                "Cursor style",
-                None,
-                choice("cursor", a.cursor_style, |s, v| s.appearance.cursor_style = v),
-                cx,
-            ),
-            setting_row(
-                "Blinking cursor",
-                None,
-                toggle("blink", a.cursor_blink, |s, v| s.appearance.cursor_blink = v),
-                cx,
-            ),
-            section_label("Behaviour", cx).into_any_element(),
-            setting_row(
-                "Copy on select",
-                Some("Selected text goes to the clipboard immediately"),
-                toggle("copy-select", s.terminal.copy_on_select, |s, v| s.terminal.copy_on_select = v),
-                cx,
-            ),
-            setting_row(
-                "Visual bell",
-                None,
-                toggle("bell", s.terminal.visual_bell, |s, v| s.terminal.visual_bell = v),
-                cx,
-            ),
-            setting_row(
-                "Shell integration",
-                Some("Tracks the folder and prompts of bash, zsh, fish and PowerShell in new tabs"),
-                toggle("shell-integration", s.terminal.shell_integration, |s, v| s.terminal.shell_integration = v),
-                cx,
-            ),
-            setting_row(
-                "Close when the program exits",
-                Some("On success keeps a pane open when its program fails"),
-                choice("close-on-exit", s.terminal.close_on_exit, |s, v| s.terminal.close_on_exit = v),
-                cx,
-            ),
-            setting_row(
-                "Upload pasted images",
-                Some("Paste Image sends a clipboard image to the agent on an SSH host"),
-                toggle("paste-image-upload", s.terminal.paste_image_upload, |s, v| s.terminal.paste_image_upload = v),
-                cx,
-            ),
-            setting_row(
-                "Bold text uses bright colours",
-                None,
-                toggle("bold-bright", a.bold_is_bright, |s, v| s.appearance.bold_is_bright = v),
-                cx,
-            ),
-            setting_row(
-                "Scrollback",
-                Some("Lines you can scroll back in each pane"),
-                stepper("scrollback", format!("{}k", s.terminal.scrollback_lines / 1000), "lines", |s, d| {
-                    s.terminal.scrollback_lines =
-                        (s.terminal.scrollback_lines as i64 + d as i64 * 5000).max(1000) as usize
-                }),
-                cx,
-            ),
-            setting_row(
-                "Shell",
-                Some("Used for new tabs"),
-                Select::new(
-                    "shell",
-                    shell_options(cx.global::<AppState>().all_profiles()),
-                    s.terminal.shell.clone().unwrap_or_default(),
-                )
-                .on_select(|program, _w, cx| {
-                    update_settings(cx, |s| {
-                        let shell = (!program.is_empty()).then(|| program.to_string());
-                        // Arguments belong to the shell they were written for.
-                        if s.terminal.shell != shell {
-                            s.terminal.shell = shell;
-                            s.terminal.shell_args.clear();
-                        }
-                    })
-                }),
-                cx,
-            ),
-        ]
-    }
-
-    fn safety(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
-        let s = cx.global::<AppState>().settings.safety.clone();
-        let check_updates = cx.global::<AppState>().settings.updates.check;
-        vec![
-            section_label("Confirm before closing", cx).into_any_element(),
-            setting_row(
-                "Closing a tab",
-                Some("Several tabs: also when closing more than one at once"),
-                choice("p-tab", s.confirm_close_tab, |s, p| s.safety.confirm_close_tab = p),
-                cx,
-            ),
-            setting_row(
-                "Closing a window",
-                Some("Several tabs: also when more than one tab is open"),
-                choice("p-win", s.confirm_close_window, |s, p| s.safety.confirm_close_window = p),
-                cx,
-            ),
-            setting_row(
-                "Quitting RedShell",
-                Some(if cfg!(target_os = "macos") {
-                    "Confirm with a click or Cmd+Enter; Enter and Esc cancel"
-                } else {
-                    "Confirm with a click or Ctrl+Enter; Enter and Esc cancel"
-                }),
-                choice("p-quit", s.confirm_quit, |s, p| s.safety.confirm_quit = p),
-                cx,
-            ),
-            setting_row(
-                "Require typing “close” to quit",
-                Some("An extra check before closing everything at once"),
-                Switch::new("typed", s.typed_confirmation.is_some()).on_toggle(|on, _w, cx| {
-                    update_settings(cx, |s| s.safety.typed_confirmation = on.then(|| "close".into()))
-                }),
-                cx,
-            ),
-            setting_row(
-                "Confirm multi-line paste",
-                Some("Asks before pasting several lines that would run right away"),
-                toggle("ml-paste", s.confirm_multiline_paste, |s, v| s.safety.confirm_multiline_paste = v),
-                cx,
-            ),
-            section_label("Updates", cx).into_any_element(),
-            setting_row(
-                "Check for updates",
-                Some("Asks GitHub once a day. Nothing is downloaded or installed."),
-                toggle("updates", check_updates, |s, v| s.updates.check = v),
-                cx,
-            ),
-        ]
-    }
-
-    fn sessions(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
-        let s = cx.global::<AppState>().settings.clone();
-        vec![
-            section_label("History", cx).into_any_element(),
-            setting_row(
-                "Record sessions",
-                Some("Keeps terminal output so you can search it later. Takes effect after a restart."),
-                toggle("hist", s.history.enabled, |s, v| s.history.enabled = v),
-                cx,
-            ),
-            setting_row(
-                "Restore tabs on start",
-                None,
-                toggle("restore", s.history.restore_tabs, |s, v| s.history.restore_tabs = v),
-                cx,
-            ),
-            setting_row(
-                "Show earlier output in restored tabs",
-                None,
-                toggle("replay", s.history.restore_scrollback, |s, v| s.history.restore_scrollback = v),
-                cx,
-            ),
-            setting_row(
-                "Keep history for",
-                Some(
-                    "Recordings older than this are deleted when RedShell starts. Pinned sessions and open tabs \
-                     are always kept, and ∞ keeps everything.",
-                ),
-                stepper(
-                    "retain",
-                    if s.history.retain_days == 0 { "∞".into() } else { format!("{}", s.history.retain_days) },
-                    "days",
-                    |s, d| s.history.retain_days = step_retention(s.history.retain_days, d),
-                ),
-                cx,
-            ),
-            section_label("Multiplexer", cx).into_any_element(),
-            setting_row(
-                "Preferred multiplexer",
-                Some("Used locally, over SSH and through WSL on Windows"),
-                choice("mux", s.multiplexer.preferred, |s, v| s.multiplexer.preferred = v),
-                cx,
-            ),
-            setting_row(
-                "Keep new tabs running in tmux or screen",
-                Some("Tabs survive crashes and restarts and reconnect on their own"),
-                toggle("auto-mux", s.multiplexer.auto_attach_local, |s, v| s.multiplexer.auto_attach_local = v),
-                cx,
-            ),
-        ]
-    }
-}
-
-impl SettingsView {
-    fn keybindings(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let overrides = cx.global::<AppState>().settings.keybindings.clone();
-        let keys = keymap(&overrides);
-        let t = cx.theme().clone();
-        let ui = *t.ui();
-        let mut out = vec![
-            div()
-                .flex()
-                .items_center()
-                .gap(px(12.))
-                .pt(px(14.))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(t.text_xs())
-                        .text_color(ui.muted_foreground)
-                        .child("You can change these shortcuts in the config file."),
-                )
-                .child(
-                    Button::new("keys-edit")
-                        .label("Edit config file")
-                        .icon(IconName::Pencil)
-                        .variant(ButtonVariant::Outline)
-                        .size(ButtonSize::Sm)
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::EditFile))),
-                )
-                .into_any_element(),
-        ];
-        // Group by category, in order of first appearance.
-        let mut categories: Vec<&str> = Vec::new();
-        for c in COMMANDS {
-            if !categories.contains(&c.category) {
-                categories.push(c.category);
-            }
-        }
-        for category in categories {
-            out.push(section_label(category, cx).into_any_element());
-            for c in COMMANDS.iter().filter(|c| c.category == category) {
-                let key = key_for(c.id, &keys);
-                let custom = key.as_ref().is_some_and(|k| overrides.contains_key(k));
-                out.push(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(10.))
-                        .px(px(10.))
-                        .py(px(5.))
-                        .border_b_1()
-                        .border_color(alpha(ui.border, 0.6))
-                        .text_size(t.text_sm())
-                        .child(div().flex_1().min_w_0().truncate_line().child(c.title))
-                        .when(custom, |d| d.child(Badge::new("Changed").variant(BadgeVariant::Primary)))
-                        .child(match key {
-                            Some(k) => Kbd::new(k).into_any_element(),
-                            None => div().text_color(ui.muted_foreground).child("—").into_any_element(),
-                        })
-                        .into_any_element(),
-                );
-            }
-        }
-        out
+        let themes: Vec<Theme> = cx.global::<AppState>().themes.iter().cloned().collect();
+        div()
+            .flex()
+            .flex_wrap()
+            .gap(px(10.))
+            .pt(px(12.))
+            .children(themes.iter().map(|th| Self::theme_card(th, chosen.contains(&th.id), cx)))
+            .into_any_element()
     }
 }
 
@@ -784,13 +270,8 @@ impl Render for SettingsView {
     fn render(&mut self, _w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.theme().clone();
         let ui = *t.ui();
-        let body = match self.tab {
-            Tab::Appearance => self.appearance(cx),
-            Tab::Terminal => self.terminal(cx),
-            Tab::Safety => self.safety(cx),
-            Tab::Sessions => self.sessions(cx),
-            Tab::Keys => self.keybindings(cx),
-        };
+        let rows = self.tab.rows(&cx.global::<AppState>().settings);
+        let body: Vec<AnyElement> = rows.into_iter().filter_map(|row| row.render(cx)).collect();
         let reset = self.reset_button(cx);
         let problems = cx.global::<AppState>().problems.clone();
         let this = cx.entity().downgrade();
