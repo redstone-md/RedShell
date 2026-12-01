@@ -70,6 +70,7 @@ so their text stays readable; an `opaque` window paints everything solid.
 | `visual_bell` | `true` | |
 | `term` | `"xterm-256color"` | |
 | `shell_integration` | `true` | Loads RedShell's integration into bash, zsh, fish and PowerShell (see below). |
+| `close_on_exit` | `"graceful"` | What happens to a pane when its program exits. `graceful` closes it on exit code 0, on 130 (what a shell reports after Ctrl+C) and on Windows' Ctrl+C status, and keeps it open to show the error otherwise. `always` and `never` do what they say. A pane that stays open offers Restart and Close. Typing `exit` in the only tab closes the window. |
 
 ### Shell integration
 
@@ -98,14 +99,24 @@ leaves out. Sourcing a script yourself still works; it loads only once.
 
 ## `[safety]`
 
-Each policy is `always`, `running` (only when a program other than the shell is running: in
-the foreground on Linux and macOS, as a child of the shell on Windows) or `never`.
+Each policy is one of:
+
+* `always`;
+* `multiple_tabs`, when more than one tab would close or a program is running (for a single
+  tab this is the same as `running`);
+* `running`, only when a program other than the shell is running: in the foreground on Linux
+  and macOS, as a child of the shell on Windows. Agent and SSH tabs count as running while they
+  are open; closing a tmux or screen tab only detaches from the session, so it never does;
+* `never`.
+
+A tab or pane whose programs have all exited closes without asking, whatever the policy.
+Closing the last tab closes the window, so `confirm_close_window` decides whether that asks.
 
 | Key | Default |
 |---|---|
-| `confirm_close_tab` | `"always"` |
-| `confirm_close_window` | `"always"` |
-| `confirm_quit` | `"always"` |
+| `confirm_close_tab` | `"running"`. Also applies to closing a pane. |
+| `confirm_close_window` | `"multiple_tabs"` |
+| `confirm_quit` | `"multiple_tabs"`. Counts the tabs of every window. |
 | `typed_confirmation` | unset. Set to a word, such as `"close"`, to make people type it before quitting or closing a window. |
 | `confirm_multiline_paste` | `true`. Applies only when the shell has no bracketed paste. |
 
@@ -117,7 +128,7 @@ pressing Ctrl+Enter (⌘+Enter on macOS).
 | Key | Default | Notes |
 |---|---|---|
 | `enabled` | `true` | Records every session to `data/history.sqlite3`. |
-| `retain_days` | `0` | `0` keeps sessions forever. Pinned and open sessions are never pruned. |
+| `retain_days` | `30` | Recordings that ended more than this many days ago are deleted when RedShell starts. Pinned and open sessions are never deleted; `0` keeps everything forever. |
 | `max_session_mib` | `64` | Raw bytes kept per session. When a session goes over, its oldest output is trimmed. |
 | `restore_tabs` | `true` | Reopens the tabs from the last run. Tabs attached to a tmux or screen session attach to it again; a session you picked is not created again if it is gone (the tab shows the error instead). A `tmux` started by hand inside a shell tab is not tracked: use `multiplexer.auto_attach_local` or attach from the sidebar. |
 | `restore_scrollback` | `true` | Replays the recorded output into restored tabs. |
