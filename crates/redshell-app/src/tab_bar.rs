@@ -159,8 +159,8 @@ impl Workspace {
         let active = i == self.active;
         let view = tab.active.read(cx);
         let title = view.title();
-        // Tabs with the same label get their position (the Alt+N shortcut)
-        // as a quiet suffix so they can be told apart.
+        // Tabs with the same label get their position (the Go to Tab N
+        // shortcut) as a quiet suffix so they can be told apart.
         let duplicate = labels.iter().filter(|l| *l == label).count() > 1;
         let kind = view.kind();
         let activity = tab.views().iter().any(|v| v.read(cx).has_activity);
