@@ -400,6 +400,11 @@ impl Workspace {
         }
     }
 
+    /// The open pane `id`, in any tab.
+    fn find_view(&self, id: EntityId) -> Option<Entity<TerminalView>> {
+        self.tabs.iter().flat_map(Tab::views).find(|v| v.entity_id() == id)
+    }
+
     /// Index of the tab with the stable id `id` (indices shift on reorder/close).
     fn tab_index(&self, id: usize) -> Option<usize> {
         self.tabs.iter().position(|t| t.id == id)
@@ -736,7 +741,7 @@ impl Workspace {
                 format!("Paste {lines} lines?"),
                 preview,
                 "Paste",
-                ConfirmAction::Paste(text),
+                ConfirmAction::Paste { view: view.entity_id(), text },
                 None,
                 window,
                 cx,
@@ -774,8 +779,10 @@ impl Workspace {
             }
             ConfirmAction::DetachNative(tab) => self.native_close(tab, false, window, cx),
             ConfirmAction::KillNative(tab) => self.native_close(tab, true, window, cx),
-            ConfirmAction::Paste(text) => {
-                if let Some(v) = self.active_view().cloned() {
+            // The pane it was meant for, even if another tab was picked
+            // meanwhile; nothing is pasted once that pane is gone.
+            ConfirmAction::Paste { view, text } => {
+                if let Some(v) = self.find_view(view) {
                     v.update(cx, |v, cx| {
                         v.paste(&text);
                         cx.notify();

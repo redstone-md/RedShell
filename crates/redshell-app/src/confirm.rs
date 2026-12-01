@@ -20,7 +20,11 @@ pub enum ConfirmAction {
     ClosePane(gpui::EntityId),
     CloseWindow,
     Quit,
-    Paste(String),
+    /// Paste `text` into the pane `view`, if it is still open.
+    Paste {
+        view: gpui::EntityId,
+        text: String,
+    },
     KillMux {
         target: String,
         session: String,
@@ -103,7 +107,7 @@ impl ConfirmDialog {
                 (None, None)
             }
         };
-        let destructive = !matches!(action, ConfirmAction::Paste(_) | ConfirmAction::DetachNative(_));
+        let destructive = !matches!(action, ConfirmAction::Paste { .. } | ConfirmAction::DetachNative(_));
         Self {
             title: title.into(),
             body: body.into(),
