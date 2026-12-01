@@ -1,10 +1,86 @@
 //! The pure parts of the Settings panel: the choices it offers and the
 //! edits it makes, kept apart from rendering so they can be tested.
 
-use redshell_core::settings::{AppearanceSettings, Settings};
+use redshell_core::settings::{
+    AppearanceSettings, CloseOnExit, ConfirmPolicy, CursorStyle, ImageFit, MultiplexerKind, Settings, TabBarPosition,
+    WindowBackground,
+};
 use redshell_core::{LaunchKind, LaunchProfile};
 use redshell_theme::Theme;
-use redshell_ui::SelectOption;
+use redshell_ui::{IconName, SelectOption};
+
+/// A setting with a few fixed values, offered side by side.
+pub trait Choice: Copy + PartialEq + 'static {
+    /// Every value, in the order they are offered.
+    const ALL: &'static [Self];
+
+    /// What the panel calls the value.
+    fn label(self) -> &'static str;
+
+    /// Position of the value in [`Self::ALL`]: the control's key for it.
+    fn index(self) -> usize {
+        Self::ALL.iter().position(|c| *c == self).unwrap_or_default()
+    }
+}
+
+/// Implements [`Choice`] for a settings enum: `Type { Variant => "Label", … }`.
+macro_rules! choices {
+    ($($ty:ident { $($variant:ident => $label:literal),+ $(,)? })*) => {$(
+        impl Choice for $ty {
+            const ALL: &'static [Self] = &[$($ty::$variant),+];
+
+            fn label(self) -> &'static str {
+                match self {
+                    $($ty::$variant => $label),+
+                }
+            }
+        }
+    )*};
+}
+
+choices! {
+    WindowBackground { Opaque => "Opaque", Transparent => "Transparent", Blurred => "Blurred" }
+    ImageFit { Cover => "Cover", Contain => "Contain", Fill => "Fill", None => "Original" }
+    TabBarPosition { Top => "Top", Bottom => "Bottom", Hidden => "Hidden" }
+    CursorStyle { Block => "Block", Bar => "Bar", Underline => "Underline", Hollow => "Hollow" }
+    CloseOnExit { Graceful => "On success", Always => "Always", Never => "Never" }
+    ConfirmPolicy { Always => "Always", MultipleTabs => "Several tabs", Running => "If running", Never => "Never" }
+    MultiplexerKind { Tmux => "tmux", Screen => "screen" }
+}
+
+/// The pages of the Settings panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tab {
+    Appearance,
+    Terminal,
+    Safety,
+    Sessions,
+    Keys,
+}
+
+impl Tab {
+    pub const ALL: [Self; 5] = [Self::Appearance, Self::Terminal, Self::Safety, Self::Sessions, Self::Keys];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Appearance => "Appearance",
+            Self::Terminal => "Terminal",
+            Self::Safety => "Safety",
+            Self::Sessions => "Sessions",
+            Self::Keys => "Keybindings",
+        }
+    }
+
+    pub fn icon(self) -> IconName {
+        match self {
+            Self::Appearance => IconName::Palette,
+            Self::Terminal => IconName::Terminal,
+            Self::Safety => IconName::Shield,
+            Self::Sessions => IconName::History,
+            Self::Keys => IconName::Keyboard,
+        }
+    }
+}
 
 /// Whether a font family name looks monospaced (used to list likely
 /// terminal fonts first; any font can still be picked).
@@ -130,11 +206,11 @@ pub fn step_retention(days: u32, delta: i32) -> u32 {
 
 /// Restores the defaults of the settings a tab shows (and only those: e.g.
 /// the theme and the shell are kept).
-pub fn reset_section(settings: &mut Settings, section: &str) {
+pub fn reset_section(settings: &mut Settings, tab: Tab) {
     let d = Settings::default();
     let (a, da) = (&mut settings.appearance, &d.appearance);
-    match section {
-        "Appearance" => {
+    match tab {
+        Tab::Appearance => {
             a.font_family = da.font_family.clone();
             a.font_size = da.font_size;
             a.line_height = da.line_height;
@@ -155,7 +231,7 @@ pub fn reset_section(settings: &mut Settings, section: &str) {
             a.font_weight = da.font_weight;
             a.inactive_pane_dim = da.inactive_pane_dim;
         }
-        "Terminal" => {
+        Tab::Terminal => {
             a.cursor_style = da.cursor_style;
             a.cursor_blink = da.cursor_blink;
             a.bold_is_bright = da.bold_is_bright;
@@ -165,11 +241,11 @@ pub fn reset_section(settings: &mut Settings, section: &str) {
             settings.terminal.close_on_exit = d.terminal.close_on_exit;
             settings.terminal.scrollback_lines = d.terminal.scrollback_lines;
         }
-        "Safety" => {
+        Tab::Safety => {
             settings.safety = d.safety;
             settings.updates = d.updates;
         }
-        "Sessions" => {
+        Tab::Sessions => {
             let h = &mut settings.history;
             h.enabled = d.history.enabled;
             h.restore_tabs = d.history.restore_tabs;
@@ -178,8 +254,7 @@ pub fn reset_section(settings: &mut Settings, section: &str) {
             settings.multiplexer.preferred = d.multiplexer.preferred;
             settings.multiplexer.auto_attach_local = d.multiplexer.auto_attach_local;
         }
-        "Keybindings" => settings.keybindings.clear(),
-        _ => {}
+        Tab::Keys => settings.keybindings.clear(),
     }
 }
 
@@ -260,6 +335,24 @@ mod tests {
     }
 
     #[test]
+    fn every_choice_is_offered_once_under_its_own_label() {
+        fn check<T: Choice + std::fmt::Debug>() {
+            let labels: std::collections::HashSet<_> = T::ALL.iter().map(|c| c.label()).collect();
+            assert_eq!(labels.len(), T::ALL.len(), "{:?}", T::ALL);
+            for (i, c) in T::ALL.iter().enumerate() {
+                assert_eq!(c.index(), i);
+            }
+        }
+        check::<WindowBackground>();
+        check::<ImageFit>();
+        check::<TabBarPosition>();
+        check::<CursorStyle>();
+        check::<CloseOnExit>();
+        check::<ConfirmPolicy>();
+        check::<MultiplexerKind>();
+    }
+
+    #[test]
     fn reset_section_only_touches_that_section() {
         let mut s = Settings::default();
         s.appearance.theme = "nord".into();
@@ -267,16 +360,16 @@ mod tests {
         s.appearance.cursor_blink = false;
         s.safety.confirm_quit = ConfirmPolicy::Never;
         s.keybindings.insert("ctrl-x".into(), "tab.new".into());
-        reset_section(&mut s, "Appearance");
+        reset_section(&mut s, Tab::Appearance);
         assert_eq!(s.appearance.font_size, Settings::default().appearance.font_size);
         assert_eq!(s.appearance.theme, "nord", "the theme is kept");
         assert!(!s.appearance.cursor_blink, "cursor belongs to the Terminal page");
         assert_eq!(s.safety.confirm_quit, ConfirmPolicy::Never);
-        reset_section(&mut s, "Terminal");
+        reset_section(&mut s, Tab::Terminal);
         assert!(s.appearance.cursor_blink);
-        reset_section(&mut s, "Safety");
+        reset_section(&mut s, Tab::Safety);
         assert_eq!(s.safety.confirm_quit, ConfirmPolicy::MultipleTabs);
-        reset_section(&mut s, "Keybindings");
+        reset_section(&mut s, Tab::Keys);
         assert!(s.keybindings.is_empty());
     }
 }

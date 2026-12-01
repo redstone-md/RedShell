@@ -6,10 +6,7 @@ use gpui::{
     AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyDownEvent,
     PathPromptOptions, SharedString, Subscription, Window, div, px,
 };
-use redshell_core::settings::{
-    AppearanceSettings, CloseOnExit, ConfirmPolicy, CursorStyle, ImageFit, MultiplexerKind, Settings, SidebarSection,
-    TabBarPosition, WindowBackground,
-};
+use redshell_core::settings::{AppearanceSettings, Settings, SidebarSection, WindowBackground};
 use redshell_theme::Theme;
 use redshell_ui::{
     Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, IconName, Kbd, Modal, Segmented, Select, SelectOption,
@@ -22,8 +19,8 @@ use crate::state::{AppState, update_settings};
 
 mod options;
 use options::{
-    FONT_WEIGHTS, follows_system, font_choices, pick_theme, reset_section, set_follow_system, shell_options,
-    step_retention,
+    Choice, FONT_WEIGHTS, Tab, follows_system, font_choices, pick_theme, reset_section, set_follow_system,
+    shell_options, step_retention,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,27 +29,6 @@ pub enum SettingsEvent {
     EditFile,
     ImportTheme,
     RevealConfig,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Tab {
-    Appearance,
-    Terminal,
-    Safety,
-    Sessions,
-    Keys,
-}
-
-impl Tab {
-    fn label(self) -> &'static str {
-        match self {
-            Tab::Appearance => "Appearance",
-            Tab::Terminal => "Terminal",
-            Tab::Safety => "Safety",
-            Tab::Sessions => "Sessions",
-            Tab::Keys => "Keybindings",
-        }
-    }
 }
 
 /// Which font setting the font picker edits.
@@ -81,26 +57,14 @@ impl Focusable for SettingsView {
     }
 }
 
-fn opts<const N: usize>(items: [(&'static str, &'static str); N]) -> Vec<(SharedString, SharedString)> {
-    items.into_iter().map(|(v, l)| (v.into(), l.into())).collect()
-}
-
-fn policy_str(p: ConfirmPolicy) -> &'static str {
-    match p {
-        ConfirmPolicy::Always => "always",
-        ConfirmPolicy::MultipleTabs => "multiple_tabs",
-        ConfirmPolicy::Running => "running",
-        ConfirmPolicy::Never => "never",
-    }
-}
-
-fn parse_policy(s: &str) -> ConfirmPolicy {
-    match s {
-        "multiple_tabs" => ConfirmPolicy::MultipleTabs,
-        "running" => ConfirmPolicy::Running,
-        "never" => ConfirmPolicy::Never,
-        _ => ConfirmPolicy::Always,
-    }
+/// Segmented buttons bound to one setting with a few fixed values.
+fn choice<T: Choice>(id: &'static str, value: T, set: fn(&mut Settings, T)) -> Segmented {
+    let options = T::ALL.iter().enumerate().map(|(i, c)| (i.to_string().into(), c.label().into())).collect();
+    Segmented::new(id, options, value.index().to_string()).on_select(move |key, _w, cx| {
+        if let Some(&value) = key.parse().ok().and_then(|i: usize| T::ALL.get(i)) {
+            update_settings(cx, |s| set(s, value));
+        }
+    })
 }
 
 /// A switch bound to one boolean setting.
@@ -213,7 +177,7 @@ impl SettingsView {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if this.reset_armed == Some(tab) {
                             this.reset_armed = None;
-                            update_settings(cx, |s| reset_section(s, tab.label()));
+                            update_settings(cx, |s| reset_section(s, tab));
                         } else {
                             this.reset_armed = Some(tab);
                         }
@@ -450,24 +414,7 @@ impl SettingsView {
         out.push(setting_row(
             "Window background",
             None,
-            Segmented::new(
-                "window-bg",
-                opts([("opaque", "Opaque"), ("transparent", "Transparent"), ("blurred", "Blurred")]),
-                match a.window_background {
-                    WindowBackground::Opaque => "opaque",
-                    WindowBackground::Transparent => "transparent",
-                    WindowBackground::Blurred => "blurred",
-                },
-            )
-            .on_select(|v, _w, cx| {
-                update_settings(cx, |s| {
-                    s.appearance.window_background = match v.as_ref() {
-                        "transparent" => WindowBackground::Transparent,
-                        "blurred" => WindowBackground::Blurred,
-                        _ => WindowBackground::Opaque,
-                    }
-                })
-            }),
+            choice("window-bg", a.window_background, |s, v| s.appearance.window_background = v),
             cx,
         ));
         if a.window_background != WindowBackground::Opaque {
@@ -523,26 +470,7 @@ impl SettingsView {
             out.push(setting_row(
                 "Image fit",
                 None,
-                Segmented::new(
-                    "img-fit",
-                    opts([("cover", "Cover"), ("contain", "Contain"), ("fill", "Fill"), ("none", "Original")]),
-                    match a.background_image_fit {
-                        ImageFit::Cover => "cover",
-                        ImageFit::Contain => "contain",
-                        ImageFit::Fill => "fill",
-                        ImageFit::None => "none",
-                    },
-                )
-                .on_select(|v, _w, cx| {
-                    update_settings(cx, |s| {
-                        s.appearance.background_image_fit = match v.as_ref() {
-                            "contain" => ImageFit::Contain,
-                            "fill" => ImageFit::Fill,
-                            "none" => ImageFit::None,
-                            _ => ImageFit::Cover,
-                        }
-                    })
-                }),
+                choice("img-fit", a.background_image_fit, |s, v| s.appearance.background_image_fit = v),
                 cx,
             ));
         }
@@ -557,29 +485,7 @@ impl SettingsView {
             stepper("padding", format!("{:.0}", a.padding), "px", |s, d| s.appearance.padding += d as f32 * 2.0),
             cx,
         ));
-        out.push(setting_row(
-            "Tab bar",
-            None,
-            Segmented::new(
-                "tab-bar",
-                opts([("top", "Top"), ("bottom", "Bottom"), ("hidden", "Hidden")]),
-                match a.tab_bar {
-                    TabBarPosition::Top => "top",
-                    TabBarPosition::Bottom => "bottom",
-                    TabBarPosition::Hidden => "hidden",
-                },
-            )
-            .on_select(|v, _w, cx| {
-                update_settings(cx, |s| {
-                    s.appearance.tab_bar = match v.as_ref() {
-                        "bottom" => TabBarPosition::Bottom,
-                        "hidden" => TabBarPosition::Hidden,
-                        _ => TabBarPosition::Top,
-                    }
-                })
-            }),
-            cx,
-        ));
+        out.push(setting_row("Tab bar", None, choice("tab-bar", a.tab_bar, |s, v| s.appearance.tab_bar = v), cx));
         out.push(setting_row(
             "Status bar",
             None,
@@ -626,26 +532,7 @@ impl SettingsView {
             setting_row(
                 "Cursor style",
                 None,
-                Segmented::new(
-                    "cursor",
-                    opts([("block", "Block"), ("bar", "Bar"), ("underline", "Underline"), ("hollow", "Hollow")]),
-                    match a.cursor_style {
-                        CursorStyle::Block => "block",
-                        CursorStyle::Bar => "bar",
-                        CursorStyle::Underline => "underline",
-                        CursorStyle::Hollow => "hollow",
-                    },
-                )
-                .on_select(|v, _w, cx| {
-                    update_settings(cx, |s| {
-                        s.appearance.cursor_style = match v.as_ref() {
-                            "bar" => CursorStyle::Bar,
-                            "underline" => CursorStyle::Underline,
-                            "hollow" => CursorStyle::Hollow,
-                            _ => CursorStyle::Block,
-                        }
-                    })
-                }),
+                choice("cursor", a.cursor_style, |s, v| s.appearance.cursor_style = v),
                 cx,
             ),
             setting_row(
@@ -676,24 +563,7 @@ impl SettingsView {
             setting_row(
                 "Close when the program exits",
                 Some("On success keeps a pane open when its program fails"),
-                Segmented::new(
-                    "close-on-exit",
-                    opts([("graceful", "On success"), ("always", "Always"), ("never", "Never")]),
-                    match s.terminal.close_on_exit {
-                        CloseOnExit::Graceful => "graceful",
-                        CloseOnExit::Always => "always",
-                        CloseOnExit::Never => "never",
-                    },
-                )
-                .on_select(|v, _w, cx| {
-                    update_settings(cx, |s| {
-                        s.terminal.close_on_exit = match v.as_ref() {
-                            "always" => CloseOnExit::Always,
-                            "never" => CloseOnExit::Never,
-                            _ => CloseOnExit::Graceful,
-                        }
-                    })
-                }),
+                choice("close-on-exit", s.terminal.close_on_exit, |s, v| s.terminal.close_on_exit = v),
                 cx,
             ),
             setting_row(
@@ -743,30 +613,18 @@ impl SettingsView {
     fn safety(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let s = cx.global::<AppState>().settings.safety.clone();
         let check_updates = cx.global::<AppState>().settings.updates.check;
-        // Every closing offers every policy: "Several tabs" also asks when
-        // closing more than one tab at once (Close Other Tabs).
-        let policy = |id: &'static str, v: ConfirmPolicy, set: fn(&mut Settings, ConfirmPolicy)| {
-            let choices = opts([
-                ("always", "Always"),
-                ("multiple_tabs", "Several tabs"),
-                ("running", "If running"),
-                ("never", "Never"),
-            ]);
-            Segmented::new(id, choices, policy_str(v))
-                .on_select(move |v, _w, cx| update_settings(cx, |s| set(s, parse_policy(&v))))
-        };
         vec![
             section_label("Confirm before closing", cx).into_any_element(),
             setting_row(
                 "Closing a tab",
                 Some("Several tabs: also when closing more than one at once"),
-                policy("p-tab", s.confirm_close_tab, |s, p| s.safety.confirm_close_tab = p),
+                choice("p-tab", s.confirm_close_tab, |s, p| s.safety.confirm_close_tab = p),
                 cx,
             ),
             setting_row(
                 "Closing a window",
                 Some("Several tabs: also when more than one tab is open"),
-                policy("p-win", s.confirm_close_window, |s, p| s.safety.confirm_close_window = p),
+                choice("p-win", s.confirm_close_window, |s, p| s.safety.confirm_close_window = p),
                 cx,
             ),
             setting_row(
@@ -776,7 +634,7 @@ impl SettingsView {
                 } else {
                     "Confirm with a click or Ctrl+Enter; Enter and Esc cancel"
                 }),
-                policy("p-quit", s.confirm_quit, |s, p| s.safety.confirm_quit = p),
+                choice("p-quit", s.confirm_quit, |s, p| s.safety.confirm_quit = p),
                 cx,
             ),
             setting_row(
@@ -843,20 +701,7 @@ impl SettingsView {
             setting_row(
                 "Preferred multiplexer",
                 Some("Used locally, over SSH and through WSL on Windows"),
-                Segmented::new(
-                    "mux",
-                    opts([("tmux", "tmux"), ("screen", "screen")]),
-                    match s.multiplexer.preferred {
-                        MultiplexerKind::Tmux => "tmux",
-                        MultiplexerKind::Screen => "screen",
-                    },
-                )
-                .on_select(|v, _w, cx| {
-                    update_settings(cx, |s| {
-                        s.multiplexer.preferred =
-                            if v.as_ref() == "screen" { MultiplexerKind::Screen } else { MultiplexerKind::Tmux }
-                    })
-                }),
+                choice("mux", s.multiplexer.preferred, |s, v| s.multiplexer.preferred = v),
                 cx,
             ),
             setting_row(
@@ -947,13 +792,6 @@ impl Render for SettingsView {
             Tab::Keys => self.keybindings(cx),
         };
         let reset = self.reset_button(cx);
-        let nav = [
-            (Tab::Appearance, "Appearance", IconName::Palette),
-            (Tab::Terminal, "Terminal", IconName::Terminal),
-            (Tab::Safety, "Safety", IconName::Shield),
-            (Tab::Sessions, "Sessions", IconName::History),
-            (Tab::Keys, "Keybindings", IconName::Keyboard),
-        ];
         let problems = cx.global::<AppState>().problems.clone();
         let this = cx.entity().downgrade();
         let close = this.clone();
@@ -988,11 +826,11 @@ impl Render for SettingsView {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child("Settings"),
                             )
-                            .children(nav.into_iter().map(|(tab, label, icon)| {
+                            .children(Tab::ALL.into_iter().map(|tab| {
                                 let active = tab == self.tab;
-                                Button::new(label)
-                                    .label(label)
-                                    .icon(icon)
+                                Button::new(tab.label())
+                                    .label(tab.label())
+                                    .icon(tab.icon())
                                     .variant(ButtonVariant::Ghost)
                                     .selected(active)
                                     .full_width()
