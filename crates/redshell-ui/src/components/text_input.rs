@@ -71,17 +71,26 @@ impl TextInput {
         }
     }
 
-    /// Select-all and clipboard keys (Cmd on macOS, Ctrl elsewhere). They
+    /// Select-all and clipboard keys (Cmd on macOS, Ctrl elsewhere, plus the
+    /// Ctrl/Shift+Insert and Shift+Delete pairs on Windows and Linux). They
     /// are bound in the input's own context, so they win over app-wide
     /// bindings on the same keys; install them with the app's other bindings.
     pub fn key_bindings() -> Vec<KeyBinding> {
         let primary = if cfg!(target_os = "macos") { "cmd" } else { "ctrl" };
-        vec![
+        let mut bindings = vec![
             KeyBinding::new(&format!("{primary}-a"), SelectAll, Some(CONTEXT)),
             KeyBinding::new(&format!("{primary}-c"), Copy, Some(CONTEXT)),
             KeyBinding::new(&format!("{primary}-x"), Cut, Some(CONTEXT)),
             KeyBinding::new(&format!("{primary}-v"), Paste, Some(CONTEXT)),
-        ]
+        ];
+        if !cfg!(target_os = "macos") {
+            bindings.extend([
+                KeyBinding::new("ctrl-insert", Copy, Some(CONTEXT)),
+                KeyBinding::new("shift-insert", Paste, Some(CONTEXT)),
+                KeyBinding::new("shift-delete", Cut, Some(CONTEXT)),
+            ]);
+        }
+        bindings
     }
 
     pub fn placeholder(mut self, p: impl Into<SharedString>) -> Self {
