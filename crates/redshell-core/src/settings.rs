@@ -216,6 +216,14 @@ impl AppearanceSettings {
         width.clamp(Self::SIDEBAR_WIDTH.0, Self::SIDEBAR_WIDTH.1)
     }
 
+    /// Allowed terminal font sizes, in px.
+    pub const FONT_SIZE: (f32, f32) = (6.0, 72.0);
+
+    /// `size` clamped into [`Self::FONT_SIZE`].
+    pub fn clamp_font_size(size: f32) -> f32 {
+        size.clamp(Self::FONT_SIZE.0, Self::FONT_SIZE.1)
+    }
+
     /// Sections on screen right now: none while the sidebar is hidden.
     pub fn visible_sidebar_sections(&self) -> &[SidebarSection] {
         if self.show_sidebar { &self.sidebar_sections } else { &[] }
@@ -528,7 +536,8 @@ impl Settings {
         }
         let d = AppearanceSettings::default();
         let a = &mut self.appearance;
-        clamp(&mut a.font_size, 6.0, 72.0, d.font_size);
+        let (min, max) = AppearanceSettings::FONT_SIZE;
+        clamp(&mut a.font_size, min, max, d.font_size);
         clamp(&mut a.ui_font_size, 9.0, 24.0, d.ui_font_size);
         clamp(&mut a.line_height, 0.8, 3.0, d.line_height);
         clamp(&mut a.letter_spacing, -4.0, 32.0, d.letter_spacing);

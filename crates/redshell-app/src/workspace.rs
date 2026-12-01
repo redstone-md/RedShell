@@ -9,7 +9,7 @@ use gpui::{
     AnyElement, App, Context, DismissEvent, Entity, EntityId, FocusHandle, Focusable, MouseButton, ObjectFit,
     SharedString, Subscription, Task, Window, WindowAppearance, div, img, px,
 };
-use redshell_core::settings::{ConfirmPolicy, SidebarSection, TabBarPosition, WindowsMuxBackend};
+use redshell_core::settings::{AppearanceSettings, ConfirmPolicy, SidebarSection, TabBarPosition, WindowsMuxBackend};
 use redshell_core::{AppEvent, CommandSpec, LaunchKind, LaunchProfile, SessionId};
 use redshell_history::SessionRecord;
 use redshell_plugin::PluginAction;
@@ -119,6 +119,9 @@ pub struct Workspace {
     sidebar_fetched: Vec<SidebarSection>,
     /// Sidebar width while its edge is being dragged; saved on release.
     sidebar_drag: Option<f32>,
+    /// Px added to the configured font size in this window by Ctrl+= and
+    /// Ctrl+-, see [`Self::set_font_zoom`].
+    font_zoom: f32,
     appearance: WindowAppearance,
     view_subs: HashMap<EntityId, Subscription>,
     /// When each view was created: output right after that (a replayed
@@ -216,6 +219,7 @@ impl Workspace {
             // What is shown at startup was not just turned on by the user.
             sidebar_fetched: cx.global::<AppState>().settings.appearance.visible_sidebar_sections().to_vec(),
             sidebar_drag: None,
+            font_zoom: 0.0,
             appearance: window.appearance(),
             view_subs: HashMap::new(),
             born: HashMap::new(),
@@ -267,6 +271,7 @@ impl Workspace {
     ) -> Entity<TerminalView> {
         let sub = cx.subscribe_in(&view, window, Self::on_view_event);
         self.view_subs.insert(view.entity_id(), sub);
+        view.update(cx, |view, cx| view.set_font_zoom(self.font_zoom, cx));
         self.born.insert(view.entity_id(), Instant::now());
         let (session, profile, title) = {
             let v = view.read(cx);
@@ -1416,6 +1421,19 @@ impl Workspace {
         self.toasts.push_with_action(ToastKind::Error, title, Some(body), Some(edit));
     }
 
+    /// Sets this window's font size offset from Ctrl+= / Ctrl+-, kept within
+    /// the allowed font sizes. Like Windows Terminal, the zoom is never saved,
+    /// and resetting it returns to the configured size.
+    fn set_font_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
+        let base = cx.global::<AppState>().settings.appearance.font_size;
+        self.font_zoom = AppearanceSettings::clamp_font_size(base + zoom) - base;
+        for tab in &self.tabs {
+            for view in tab.views() {
+                view.update(cx, |view, cx| view.set_font_zoom(self.font_zoom, cx));
+            }
+        }
+    }
+
     /// A tab running the terminal editor from `$VISUAL` / `$EDITOR` on
     /// `path`. `None` when neither names one, or it names the system's own
     /// editor or opener: the file then opens through the OS rather than in
@@ -1866,11 +1884,9 @@ impl CommandTarget for Workspace {
                     }
                 }
             }
-            "view.zoom_in" => update_settings(cx, |s| s.appearance.font_size += 1.0),
-            "view.zoom_out" => update_settings(cx, |s| s.appearance.font_size -= 1.0),
-            "view.zoom_reset" => update_settings(cx, |s| {
-                s.appearance.font_size = redshell_core::settings::AppearanceSettings::default().font_size
-            }),
+            "view.zoom_in" => self.set_font_zoom(self.font_zoom + 1.0, cx),
+            "view.zoom_out" => self.set_font_zoom(self.font_zoom - 1.0, cx),
+            "view.zoom_reset" => self.set_font_zoom(0.0, cx),
             "view.toggle_sidebar" => update_settings(cx, |s| s.appearance.show_sidebar = !s.appearance.show_sidebar),
             "view.toggle_fullscreen" => window.toggle_fullscreen(),
             "settings.open" => {

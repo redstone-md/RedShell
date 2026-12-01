@@ -15,7 +15,7 @@ use gpui::{
     ScrollWheelEvent, SharedString, StrikethroughStyle, Subscription, Task, TextRun, UTF16Selection, UnderlineStyle,
     Window, canvas, div, fill, font, point, px, size,
 };
-use redshell_core::settings::CursorStyle;
+use redshell_core::settings::{AppearanceSettings, CursorStyle};
 use redshell_core::shell_integration::ShellIntegration;
 use redshell_core::{LaunchKind, LaunchProfile, SessionId};
 use redshell_terminal::{
@@ -155,6 +155,8 @@ pub struct TerminalView {
     autoscrolling: bool,
     scroll_accum: f32,
     pub active_in_tab: bool,
+    /// The window's zoom, px added to the configured font size.
+    font_zoom: f32,
     palette_theme: String,
     find: Option<(Entity<FindBar>, Subscription)>,
     /// Link under the mouse while the open-link modifier is held.
@@ -275,6 +277,7 @@ impl TerminalView {
             autoscrolling: false,
             scroll_accum: 0.0,
             active_in_tab: true,
+            font_zoom: 0.0,
             palette_theme: cx.theme().theme.id.clone(),
             find: None,
             hover_link: None,
@@ -426,6 +429,14 @@ impl TerminalView {
 
     pub fn focus(&self, window: &mut Window) {
         self.focus.focus(window);
+    }
+
+    /// Applies the window's zoom (px added to the configured font size).
+    pub fn set_font_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
+        if self.font_zoom != zoom {
+            self.font_zoom = zoom;
+            cx.notify();
+        }
     }
 
     pub fn send_text(&mut self, text: &str) {
@@ -882,7 +893,7 @@ impl TerminalView {
         let focused = self.focus.is_focused(window);
         PaintStyle {
             font: f,
-            font_size: px(a.font_size),
+            font_size: px(AppearanceSettings::clamp_font_size(a.font_size + self.font_zoom)),
             line_height_mul: a.line_height,
             letter_spacing: px(a.letter_spacing),
             padding: px(a.padding),
