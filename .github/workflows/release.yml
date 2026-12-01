@@ -13,15 +13,16 @@ on:
         type: boolean
         default: true
 
+# Only the publish job writes to the repository.
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
   TAG: ${{ github.event.inputs.tag || github.ref_name }}
   # Installers are built by cargo-packager from [package.metadata.packager] in
-  # crates/redshell-app/Cargo.toml.
+  # crates/redshell-app/Cargo.toml. Update the checksums in "Install cargo-packager" with it.
   CARGO_PACKAGER_VERSION: 0.11.8
 
 jobs:
@@ -84,11 +85,33 @@ jobs:
           key: ${{ matrix.name }}
       - if: runner.os == 'Linux'
         uses: ./.github/actions/linux-deps
-      - uses: cargo-bins/cargo-binstall@v1.29.0
       - name: Install cargo-packager
         shell: bash
-        # Prebuilt when available, otherwise compiled with --locked.
-        run: cargo binstall --no-confirm --locked "cargo-packager@$CARGO_PACKAGER_VERSION"
+        # cargo-quickinstall's prebuilt binary, pinned by checksum; compiled from crates.io
+        # when the download is unavailable.
+        run: |
+          set -euo pipefail
+          case "$RUNNER_OS" in
+            Linux) target=x86_64-unknown-linux-gnu sum=59be4a604184c61f31600f1d00e211947f8570f8927c16c7eddfd5fccd7f060e ;;
+            macOS) target=x86_64-apple-darwin sum=03d614d12680975fa1cf5c29c75c3b21ee8d0c6f1b76783d54ce383e56f5d62c ;;
+            Windows) target=x86_64-pc-windows-msvc sum=24e25795c002e357ffadf9c5e990ba289215537286bcbea652a5967400782a3b ;;
+          esac
+          name="cargo-packager-$CARGO_PACKAGER_VERSION"
+          # A relative path: tar reads "D:\..." as a remote host.
+          archive=cargo-packager.tar.gz
+          if curl -fsSL -o "$archive" \
+            "https://github.com/cargo-bins/cargo-quickinstall/releases/download/$name/$name-$target.tar.gz"; then
+            actual=$( (sha256sum "$archive" 2>/dev/null || shasum -a 256 "$archive") | cut -d' ' -f1)
+            if [ "$actual" != "$sum" ]; then
+              echo "::error::cargo-packager archive checksum mismatch: $actual"
+              exit 1
+            fi
+            tar -xzf "$archive" -C "$HOME/.cargo/bin"
+            rm "$archive"
+          else
+            cargo install --locked "cargo-packager@$CARGO_PACKAGER_VERSION"
+          fi
+          cargo packager --version
       - name: Build
         shell: bash
         run: |
@@ -183,6 +206,8 @@ jobs:
 
   publish:
     needs: [version, build]
+    permissions:
+      contents: write
     # Publish whatever built, so one stuck runner doesn't block a release; re-run
     # the workflow for the tag to add a missing platform (assets are replaced).
     # A manual run with `publish` off stops after the builds.
