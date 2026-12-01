@@ -130,11 +130,7 @@ pub struct Workspace {
 }
 
 fn needs_confirm(policy: ConfirmPolicy, running: bool) -> bool {
-    match policy {
-        ConfirmPolicy::Always => true,
-        ConfirmPolicy::Running => running,
-        ConfirmPolicy::Never => false,
-    }
+    policy.asks(running, 1)
 }
 
 impl Workspace {

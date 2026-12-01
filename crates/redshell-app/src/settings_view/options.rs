@@ -246,7 +246,7 @@ mod tests {
         reset_section(&mut s, "Terminal");
         assert!(s.appearance.cursor_blink);
         reset_section(&mut s, "Safety");
-        assert_eq!(s.safety.confirm_quit, ConfirmPolicy::Always);
+        assert_eq!(s.safety.confirm_quit, ConfirmPolicy::MultipleTabs);
         reset_section(&mut s, "Keybindings");
         assert!(s.keybindings.is_empty());
     }

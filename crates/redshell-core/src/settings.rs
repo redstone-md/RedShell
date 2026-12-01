@@ -269,6 +269,8 @@ pub struct TerminalSettings {
     /// Load RedShell's integration script into bash, zsh, fish and
     /// PowerShell automatically (see [`crate::shell_integration`]).
     pub shell_integration: bool,
+    /// Whether a pane closes by itself when its program exits.
+    pub close_on_exit: CloseOnExit,
 }
 
 impl Default for TerminalSettings {
@@ -283,20 +285,67 @@ impl Default for TerminalSettings {
             visual_bell: true,
             term: "xterm-256color".into(),
             shell_integration: true,
+            close_on_exit: CloseOnExit::Graceful,
         }
     }
 }
 
-/// When to ask before closing something.
+/// What happens to a pane when its program exits (Windows Terminal's
+/// `closeOnExit`). A pane that stays open shows how the program ended, with
+/// Restart and Close buttons.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
-pub enum ConfirmPolicy {
-    /// Always ask. RedShell is meant to be hard to close by accident.
+pub enum CloseOnExit {
+    /// Close when the program succeeded or the user stopped it with Ctrl+C;
+    /// keep a pane whose program failed, so its error can be read.
     #[default]
+    Graceful,
     Always,
-    /// Ask only when the session still has a running child process.
+    Never,
+}
+
+impl CloseOnExit {
+    /// Exit status of a Windows program ended by Ctrl+C (`STATUS_CONTROL_C_EXIT`).
+    const WINDOWS_CTRL_C: i32 = 0xC000_013A_u32 as i32;
+    /// Exit status a Unix shell reports for a program ended by Ctrl+C (128 + SIGINT).
+    const UNIX_CTRL_C: i32 = 130;
+
+    /// Whether a pane whose program exited with `code` closes. An unknown
+    /// status (`None`) counts as a failure.
+    pub fn closes(self, code: Option<i32>) -> bool {
+        match self {
+            Self::Always => true,
+            Self::Never => false,
+            Self::Graceful => matches!(code, Some(0 | Self::UNIX_CTRL_C | Self::WINDOWS_CTRL_C)),
+        }
+    }
+}
+
+/// When to ask before closing something. Tabs and panes whose programs have
+/// all exited close without asking, whatever the policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfirmPolicy {
+    Always,
+    /// Ask when more than one tab would close, or when a program other than
+    /// the idle shell is running. For a single tab this is `Running`.
+    MultipleTabs,
+    /// Ask only when a program other than the idle shell is running.
     Running,
     Never,
+}
+
+impl ConfirmPolicy {
+    /// Whether closing `tabs` open tabs asks first; `running` is true when a
+    /// program other than the idle shell runs in one of them.
+    pub fn asks(self, running: bool, tabs: usize) -> bool {
+        match self {
+            Self::Always => true,
+            Self::MultipleTabs => running || tabs > 1,
+            Self::Running => running,
+            Self::Never => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -315,9 +364,9 @@ pub struct SafetySettings {
 impl Default for SafetySettings {
     fn default() -> Self {
         Self {
-            confirm_close_tab: ConfirmPolicy::Always,
-            confirm_close_window: ConfirmPolicy::Always,
-            confirm_quit: ConfirmPolicy::Always,
+            confirm_close_tab: ConfirmPolicy::Running,
+            confirm_close_window: ConfirmPolicy::MultipleTabs,
+            confirm_quit: ConfirmPolicy::MultipleTabs,
             typed_confirmation: None,
             confirm_multiline_paste: true,
         }
@@ -328,7 +377,8 @@ impl Default for SafetySettings {
 #[serde(default)]
 pub struct HistorySettings {
     pub enabled: bool,
-    /// Delete sessions older than this; 0 keeps everything forever.
+    /// Delete recordings that ended more than this many days ago (pinned
+    /// sessions and open tabs are kept); 0 keeps everything forever.
     pub retain_days: u32,
     /// Raw output kept per session (older bytes are trimmed), in MiB.
     pub max_session_mib: u32,
@@ -340,7 +390,7 @@ pub struct HistorySettings {
 
 impl Default for HistorySettings {
     fn default() -> Self {
-        Self { enabled: true, retain_days: 0, max_session_mib: 64, restore_tabs: true, restore_scrollback: true }
+        Self { enabled: true, retain_days: 30, max_session_mib: 64, restore_tabs: true, restore_scrollback: true }
     }
 }
 
@@ -558,16 +608,17 @@ sidebar_sections = ["sessions", "hosts"]  # sessions | shells | agents | hosts |
 scrollback_lines = 20000
 copy_on_select = false
 shell_integration = true         # report folders and prompts from bash, zsh, fish and PowerShell
+close_on_exit = "graceful"       # graceful (close unless it failed) | always | never
 
 [safety]
-confirm_close_tab = "always"     # always | running | never
-confirm_close_window = "always"
-confirm_quit = "always"
+confirm_close_tab = "running"    # always | multiple_tabs | running | never
+confirm_close_window = "multiple_tabs"
+confirm_quit = "multiple_tabs"
 # typed_confirmation = "close"   # require typing a word before quitting
 
 [history]
 enabled = true
-retain_days = 0                  # 0 = keep forever
+retain_days = 30                 # 0 = keep forever; pinned sessions are always kept
 restore_tabs = true
 
 [multiplexer]
@@ -602,8 +653,59 @@ mod tests {
     #[test]
     fn template_parses_to_defaults() {
         let parsed = Settings::from_toml(DEFAULT_CONFIG_TEMPLATE).unwrap();
+        let d = Settings::default();
         assert_eq!(parsed.appearance.theme, "redshell-dark");
-        assert_eq!(parsed.safety.confirm_quit, ConfirmPolicy::Always);
+        assert_eq!(parsed.safety, d.safety);
+        assert_eq!(parsed.history, d.history);
+        assert_eq!(parsed.terminal, d.terminal);
+    }
+
+    #[test]
+    fn closing_asks_by_default_only_when_work_would_be_lost() {
+        let s = SafetySettings::default();
+        assert!(!s.confirm_close_tab.asks(false, 1), "an idle tab closes at once");
+        assert!(s.confirm_close_tab.asks(true, 1), "a running program asks");
+        assert!(!s.confirm_close_window.asks(false, 1));
+        assert!(s.confirm_close_window.asks(false, 2), "several tabs ask");
+        assert!(s.confirm_quit.asks(true, 1));
+        assert!(!s.confirm_quit.asks(false, 1));
+    }
+
+    #[test]
+    fn every_confirm_policy() {
+        use ConfirmPolicy::*;
+        let cases = [(false, 1), (true, 1), (false, 3), (true, 3)];
+        let asks = |p: ConfirmPolicy| cases.map(|(running, tabs)| p.asks(running, tabs));
+        assert_eq!(asks(Always), [true, true, true, true]);
+        assert_eq!(asks(MultipleTabs), [false, true, true, true]);
+        assert_eq!(asks(Running), [false, true, false, true]);
+        assert_eq!(asks(Never), [false, false, false, false]);
+        let s = Settings::from_toml("[safety]\nconfirm_quit = \"multiple_tabs\"\n").unwrap();
+        assert_eq!(s.safety.confirm_quit, MultipleTabs);
+    }
+
+    #[test]
+    fn close_on_exit_decides_by_exit_status() {
+        use CloseOnExit::*;
+        for (code, graceful) in [
+            (Some(0), true),
+            (Some(130), true),
+            (Some(0xC000_013A_u32 as i32), true),
+            (Some(1), false),
+            (Some(127), false),
+            (None, false),
+        ] {
+            assert_eq!(Graceful.closes(code), graceful, "{code:?}");
+            assert!(Always.closes(code));
+            assert!(!Never.closes(code));
+        }
+        assert_eq!(TerminalSettings::default().close_on_exit, Graceful);
+    }
+
+    #[test]
+    fn history_is_kept_for_a_month_by_default() {
+        let h = HistorySettings::default();
+        assert_eq!((h.retain_days, h.max_session_mib), (30, 64));
     }
 
     #[test]

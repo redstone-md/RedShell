@@ -87,6 +87,7 @@ fn opts<const N: usize>(items: [(&'static str, &'static str); N]) -> Vec<(Shared
 fn policy_str(p: ConfirmPolicy) -> &'static str {
     match p {
         ConfirmPolicy::Always => "always",
+        ConfirmPolicy::MultipleTabs => "multiple_tabs",
         ConfirmPolicy::Running => "running",
         ConfirmPolicy::Never => "never",
     }
@@ -94,6 +95,7 @@ fn policy_str(p: ConfirmPolicy) -> &'static str {
 
 fn parse_policy(s: &str) -> ConfirmPolicy {
     match s {
+        "multiple_tabs" => ConfirmPolicy::MultipleTabs,
         "running" => ConfirmPolicy::Running,
         "never" => ConfirmPolicy::Never,
         _ => ConfirmPolicy::Always,
