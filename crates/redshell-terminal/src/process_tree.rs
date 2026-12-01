@@ -15,16 +15,24 @@ pub(crate) struct ProcessEntry {
 /// Console hosts that belong to the console itself, not to the user.
 const CONSOLE_HOSTS: [&str; 2] = ["conhost.exe", "OpenConsole.exe"];
 
+/// Clients whose programs run elsewhere (the WSL VM, a remote host), so
+/// they never show up as Windows child processes.
+const OPAQUE_CLIENTS: [&str; 2] = ["wsl.exe", "ssh.exe"];
+
 /// `true` when the shell `shell` has a child program. A sole child with the
 /// shell's own executable name is the real shell behind a launcher (Git for
 /// Windows' `bin\bash.exe` starts `usr\bin\bash.exe`), so its children
-/// decide instead.
+/// decide instead. A shell run through an [`OPAQUE_CLIENTS`] entry cannot
+/// be inspected and counts as busy.
 pub(crate) fn has_child_program(shell: u32, processes: &[ProcessEntry]) -> bool {
     let mut pid = shell;
     // Each step goes one level down; the bound guards against cycles from
     // reused process ids.
     for _ in 0..=processes.len() {
         let exe = processes.iter().find(|p| p.pid == pid).map(|p| p.exe.as_str());
+        if exe.is_some_and(|e| OPAQUE_CLIENTS.iter().any(|c| c.eq_ignore_ascii_case(e))) {
+            return true;
+        }
         let mut children = processes.iter().filter(|p| {
             p.parent == pid && p.pid != pid && !CONSOLE_HOSTS.iter().any(|h| h.eq_ignore_ascii_case(&p.exe))
         });
@@ -104,6 +112,12 @@ mod tests {
         assert!(has_child_program(3, &busy));
         // A nested shell of another kind is a program in its own right.
         assert!(has_child_program(3, &[p(3, 1, "pwsh.exe"), p(4, 3, "cmd.exe")]));
+    }
+
+    #[test]
+    fn clients_of_other_machines_count_as_busy() {
+        assert!(has_child_program(3, &[p(3, 1, "wsl.exe"), p(4, 3, "conhost.exe")]));
+        assert!(has_child_program(3, &[p(3, 1, "SSH.EXE")]));
     }
 
     #[test]

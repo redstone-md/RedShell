@@ -743,8 +743,10 @@ impl Terminal {
 
     /// `true` when a program other than the shell runs: on Unix the PTY's
     /// foreground process group is not the shell's, on Windows the shell
-    /// has child processes. When the OS cannot tell, this reports `true` to
-    /// stay on the safe side.
+    /// has child processes. When that cannot be told, this reports `true` to
+    /// stay on the safe side: the OS gives no answer, or the shell is a
+    /// client whose programs run elsewhere (`wsl.exe`, `ssh.exe`), so a WSL
+    /// tab always counts as busy.
     pub fn has_foreground_job(&self) -> bool {
         if self.is_exited() {
             return false;
