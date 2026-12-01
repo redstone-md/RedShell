@@ -236,12 +236,15 @@ mod tests {
 
     #[test]
     fn split_sequences() {
+        // A path this platform accepts from OSC 7 (Windows only takes local drives).
+        let (url, cwd): (&[u8], &str) =
+            if cfg!(windows) { (b"file:///C:/u%20x", r"C:\u x") } else { (b"file://box/home/u%20x", "/home/u x") };
         let mut s = OscScanner::default();
         let mut out = Vec::new();
-        s.feed(b"hello\x1b]7;file://box/home/u%20x", &mut out);
+        s.feed(&[b"hello\x1b]7;", url].concat(), &mut out);
         assert!(out.is_empty());
         s.feed(b"\x07\x1b]133;D;2\x1b\\", &mut out);
-        assert_eq!(out, vec![(1, OscEvent::Cwd("/home/u x".into())), (12, OscEvent::CommandFinished(Some(2)))]);
+        assert_eq!(out, vec![(1, OscEvent::Cwd(cwd.into())), (12, OscEvent::CommandFinished(Some(2)))]);
     }
 
     #[test]
