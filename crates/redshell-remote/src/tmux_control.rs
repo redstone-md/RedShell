@@ -25,7 +25,7 @@ use anyhow::Context as _;
 use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
 use parking_lot::Mutex;
 
-use crate::mux::{MuxTarget, SEP};
+use crate::mux::{MuxTarget, SEP, exact_session};
 
 // ----- protocol ----------------------------------------------------------------
 
@@ -597,9 +597,10 @@ pub struct ControlClient {
 impl ControlClient {
     /// The argv that starts a control client for `session`.
     pub fn argv(session: &str, mode: AttachMode) -> Vec<String> {
+        let target = exact_session(session);
         let parts: &[&str] = match mode {
             AttachMode::AttachOrCreate => &["tmux", "-C", "new-session", "-A", "-s", session],
-            AttachMode::Attach => &["tmux", "-C", "attach-session", "-t", session],
+            AttachMode::Attach => &["tmux", "-C", "attach-session", "-t", &target],
         };
         parts.iter().map(|s| (*s).to_owned()).collect()
     }
@@ -1077,6 +1078,7 @@ parse error: unknown command: foo\n\
             ControlClient::argv("a b", AttachMode::AttachOrCreate),
             ["tmux", "-C", "new-session", "-A", "-s", "a b"]
         );
+        assert_eq!(ControlClient::argv("work", AttachMode::Attach), ["tmux", "-C", "attach-session", "-t", "=work"]);
     }
 
     #[test]
@@ -1093,6 +1095,24 @@ parse error: unknown command: foo\n\
         assert_eq!(PaneState::parse("3|:|4|:|24|:|0|:|1|:|1").map(|s| (s.x, s.y, s.app_cursor)), Some((3, 4, true)));
     }
 
+    /// Runs tmux against the server [`ControlClient`] uses (not the one of
+    /// an enclosing tmux).
+    #[cfg(unix)]
+    fn tmux(args: &[&str]) -> std::process::Output {
+        Command::new("tmux").args(args).env_remove("TMUX").output().unwrap()
+    }
+
+    /// Kills a test's tmux session when the test ends.
+    #[cfg(unix)]
+    struct Cleanup(String);
+
+    #[cfg(unix)]
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            tmux(&["kill-session", "-t", &exact_session(&self.0)]);
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn live_local_tmux_if_installed() {
@@ -1100,12 +1120,6 @@ parse error: unknown command: foo\n\
             return;
         }
         let name = format!("redshell-cc-test-{}", std::process::id());
-        struct Cleanup(String);
-        impl Drop for Cleanup {
-            fn drop(&mut self) {
-                let _ = Command::new("tmux").args(["kill-session", "-t", &self.0]).output();
-            }
-        }
         let _cleanup = Cleanup(name.clone());
 
         let client = ControlClient::connect(&MuxTarget::Local, &name, AttachMode::AttachOrCreate).unwrap();
@@ -1129,7 +1143,7 @@ parse error: unknown command: foo\n\
                 seen.extend(chunk);
             }
         }
-        let shown = Command::new("tmux").args(["capture-pane", "-p", "-t", &name]).output().unwrap();
+        let shown = tmux(&["capture-pane", "-p", "-t", &format!("={name}:")]);
         assert!(String::from_utf8_lossy(&shown.stdout).contains("native-42-ok"));
         let pane_info = client.list_panes().unwrap();
         assert_eq!((pane_info[0].width, pane_info[0].height), (90, 20));
@@ -1146,6 +1160,14 @@ parse error: unknown command: foo\n\
                 break;
             }
         }
+
+        // Attach-only must neither create a missing session nor fall back to
+        // tmux's prefix match (this name is a prefix of the live session).
+        let missing = &name[..name.len() - 1];
+        let _cleanup_missing = Cleanup(missing.to_owned());
+        let other = ControlClient::connect(&MuxTarget::Local, missing, AttachMode::Attach).unwrap();
+        assert!(other.list_windows().is_err(), "attached to a session that does not exist");
+        assert!(!tmux(&["has-session", "-t", &exact_session(missing)]).status.success(), "created {missing}");
 
         client.detach_pane(pane);
         drop(client);

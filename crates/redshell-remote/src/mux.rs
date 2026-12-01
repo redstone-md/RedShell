@@ -11,6 +11,7 @@ use std::process::Command;
 use redshell_core::settings::{MultiplexerKind, MultiplexerSettings, WindowsMuxBackend};
 use redshell_core::{CommandSpec, LaunchKind, LaunchProfile};
 
+use crate::session_ref::MuxRef;
 use crate::ssh::SshProfile;
 
 /// A multiplexer session.
@@ -40,6 +41,8 @@ pub trait Multiplexer: Send + Sync {
     fn list_sessions(&self) -> Vec<String>;
     fn parse_sessions(&self, stdout: &str) -> Vec<MuxSession>;
     fn attach_or_create(&self, session: &str) -> Vec<String>;
+    /// Attaches to an existing session; fails instead of creating one.
+    fn attach(&self, session: &str) -> Vec<String>;
     fn create_detached(&self, session: &str) -> Vec<String>;
     fn kill(&self, session: &str) -> Vec<String>;
     fn rename(&self, from: &str, to: &str) -> Vec<String>;
@@ -69,7 +72,7 @@ pub struct Tmux;
 
 /// Exact-match session target. A bare `-t name` makes tmux fall back to
 /// prefix and pattern matching, so killing `foo` would kill `foobar`.
-fn exact_session(session: &str) -> String {
+pub(crate) fn exact_session(session: &str) -> String {
     format!("={session}")
 }
 
@@ -113,6 +116,9 @@ impl Multiplexer for Tmux {
     }
     fn attach_or_create(&self, session: &str) -> Vec<String> {
         argv(&["tmux", "new-session", "-A", "-s", session])
+    }
+    fn attach(&self, session: &str) -> Vec<String> {
+        argv(&["tmux", "attach-session", "-t", &exact_session(session)])
     }
     fn create_detached(&self, session: &str) -> Vec<String> {
         argv(&["tmux", "new-session", "-d", "-s", session])
@@ -196,6 +202,11 @@ impl Multiplexer for Screen {
     fn attach_or_create(&self, session: &str) -> Vec<String> {
         // -x shares an attached session instead of stealing it; -RR creates if missing.
         argv(&["screen", "-xRR", "-S", session])
+    }
+    fn attach(&self, session: &str) -> Vec<String> {
+        // screen has no exact-match syntax: a missing `work` attaches to a
+        // single `work2` if one exists.
+        argv(&["screen", "-x", session])
     }
     fn create_detached(&self, session: &str) -> Vec<String> {
         argv(&["screen", "-dmS", session])
@@ -393,13 +404,24 @@ impl MuxClient {
 
     /// A tab profile that attaches to (or creates) `session`.
     pub fn attach_profile(&self, session: &str) -> LaunchProfile {
+        self.profile(session, self.mux.attach_or_create(session))
+    }
+
+    /// Like [`Self::attach_profile`], but the tab fails instead of creating
+    /// `session` when it no longer exists (restored tabs).
+    pub fn reattach_profile(&self, session: &str) -> LaunchProfile {
+        self.profile(session, self.mux.attach(session))
+    }
+
+    fn profile(&self, session: &str, argv: Vec<String>) -> LaunchProfile {
+        let id = MuxRef { target: self.target.id_part(), kind: self.mux.kind(), session: session.to_owned() };
         LaunchProfile {
-            id: format!("mux:{}:{}:{session}", self.target.id_part(), self.mux.program()),
+            id: id.to_string(),
             name: format!("{session} · {}", self.target.label()),
             kind: LaunchKind::Multiplexer,
             description: format!("{} session on {}", self.mux.program(), self.target.label()),
             available: true,
-            command: self.target.interactive(self.mux.attach_or_create(session)),
+            command: self.target.interactive(argv),
         }
     }
 }
@@ -446,6 +468,7 @@ mod tests {
         assert_eq!(Tmux.kill("foo"), ["tmux", "kill-session", "-t", "=foo"]);
         assert_eq!(Tmux.rename("a", "b"), ["tmux", "rename-session", "-t", "=a", "b"]);
         assert_eq!(Tmux.new_window("a").unwrap(), ["tmux", "new-window", "-t", "=a:"]);
+        assert_eq!(Tmux.attach("foo"), ["tmux", "attach-session", "-t", "=foo"]);
     }
 
     #[test]
