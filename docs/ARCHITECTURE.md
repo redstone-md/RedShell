@@ -67,8 +67,11 @@ request commits at once). Recorders never block the terminal's I/O thread: if mo
 of output is waiting for the writer (it indexes roughly 50 MiB/s), further chunks are left out
 of the history until it catches up, so memory stays bounded. On startup,
 sessions marked `open_tab` are reopened, and their recorded output (the last 4 MiB) is replayed
-before the new process starts, followed by a dim *restored* separator. Multiplexer tabs skip
-the replay because tmux and screen redraw themselves on attach.
+before the new process starts, followed by a dim *restored* separator. `restore::plan` decides
+per tab: multiplexer tabs skip the replay because tmux and screen redraw themselves on attach, a
+session the user picked is re-attached without being created (`attach-session -t =NAME`), and a
+native tmux session is attached once in control mode, which brings back all of its windows. The
+session a tab belongs to is read back from its profile id (`redshell_remote::session_ref`).
 
 ## Rendering
 

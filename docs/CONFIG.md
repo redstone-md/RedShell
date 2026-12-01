@@ -93,7 +93,7 @@ pressing Ctrl+Enter (⌘+Enter on macOS).
 | `enabled` | `true` | Records every session to `data/history.sqlite3`. |
 | `retain_days` | `0` | `0` keeps sessions forever. Pinned and open sessions are never pruned. |
 | `max_session_mib` | `64` | Raw bytes kept per session. When a session goes over, its oldest output is trimmed. |
-| `restore_tabs` | `true` | Reopens the tabs from the last run. |
+| `restore_tabs` | `true` | Reopens the tabs from the last run. Tabs attached to a tmux or screen session attach to it again; a session you picked is not created again if it is gone (the tab shows the error instead). A `tmux` started by hand inside a shell tab is not tracked: use `multiplexer.auto_attach_local` or attach from the sidebar. |
 | `restore_scrollback` | `true` | Replays the recorded output into restored tabs. |
 
 ## `[multiplexer]`
@@ -103,7 +103,7 @@ pressing Ctrl+Enter (⌘+Enter on macOS).
 | `preferred` | `"tmux"` | `tmux` or `screen`. |
 | `windows_backend` | `"auto"` | `auto` uses a native `tmux.exe` (MSYS2/Cygwin) and falls back to WSL. `native` or `wsl` force one. |
 | `wsl_distribution` | default distro | |
-| `auto_attach_local` | `false` | Runs every new local tab inside a multiplexer session, so tabs stay alive through restarts. |
+| `auto_attach_local` | `false` | Runs every new local tab inside a multiplexer session, so tabs stay alive through restarts. After a reboot (sessions gone) the tabs start fresh sessions in their last directory. |
 
 ### Native tmux (control mode)
 
@@ -118,8 +118,9 @@ each tmux window as a tab and each pane as a native pane. Bind it like any other
 ```
 
 Closing a native tab asks *Detach* (default, also used when `safety.confirm_close_tab = "never"`)
-or *Kill window*. Native tabs are not reopened on restart; attach again to get them back with their
-current content. Requirements: tmux 3.2 or newer on the target, and for SSH hosts authentication that
+or *Kill window*. Sessions attached natively at exit are attached again on the next start, with
+every window as a tab and their current content. A session that no longer exists is reported and
+not created again. Requirements: tmux 3.2 or newer on the target, and for SSH hosts authentication that
 works without a prompt (keys, agent, `ControlMaster`), because the control client has no terminal.
 
 ## `[ssh]`
