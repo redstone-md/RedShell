@@ -7,18 +7,23 @@ use gpui::{
     PathPromptOptions, SharedString, Subscription, Window, div, px,
 };
 use redshell_core::settings::{
-    ConfirmPolicy, CursorStyle, ImageFit, MultiplexerKind, Settings, SidebarSection, TabBarPosition, WindowBackground,
+    AppearanceSettings, ConfirmPolicy, CursorStyle, ImageFit, MultiplexerKind, Settings, SidebarSection,
+    TabBarPosition, WindowBackground,
 };
-use redshell_core::{LaunchKind, LaunchProfile};
 use redshell_theme::Theme;
 use redshell_ui::{
     Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, IconName, Kbd, Modal, Segmented, Select, SelectOption,
-    Stepper, Switch, ThemeExt, alpha, section_label, setting_row,
+    Stepper, StyledExt, Switch, ThemeExt, alpha, section_label, setting_row,
 };
 
 use crate::commands::{COMMANDS, key_for, keymap};
 use crate::picker::{Picker, PickerEvent, PickerItem, PickerKind};
 use crate::state::{AppState, update_settings};
+
+mod options;
+use options::{
+    FONT_WEIGHTS, follows_system, font_choices, pick_theme, reset_section, set_follow_system, shell_options,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsEvent {
@@ -62,127 +67,6 @@ pub struct SettingsView {
     font_picker: Option<(FontTarget, Entity<Picker>, Subscription)>,
     /// The section whose reset button was clicked once (a second click resets).
     reset_armed: Option<Tab>,
-}
-
-/// Whether a font family name looks monospaced (used to list likely
-/// terminal fonts first; any font can still be picked).
-pub fn looks_monospace(name: &str) -> bool {
-    const HINTS: &[&str] = &[
-        "mono",
-        "code",
-        "consol",
-        "courier",
-        "menlo",
-        "monaco",
-        "fixed",
-        "terminal",
-        "term",
-        "hack",
-        "iosevka",
-        "inconsolata",
-        "typewriter",
-        "nerd font",
-        "jetbrains",
-        "cascadia",
-        "fira",
-        "hasklig",
-        "victor",
-        "plex mono",
-    ];
-    let lower = name.to_lowercase();
-    HINTS.iter().any(|h| lower.contains(h))
-}
-
-/// De-duplicated, sorted font names; with `mono_first`, likely monospaced
-/// fonts come first. Returns (name, looks monospaced).
-pub fn font_choices(mut names: Vec<String>, mono_first: bool) -> Vec<(String, bool)> {
-    names.retain(|n| !n.trim().is_empty() && !n.starts_with('.'));
-    names.sort_by_key(|n| n.to_lowercase());
-    names.dedup();
-    let mut out: Vec<(String, bool)> = names.into_iter().map(|n| (n.clone(), looks_monospace(&n))).collect();
-    if mono_first {
-        out.sort_by_key(|(_, mono)| !*mono);
-    }
-    out
-}
-
-/// Choices for the Shell setting: the system default, then every local
-/// shell profile (the configured shell leads that list even when it is not
-/// on `PATH`). Values are programs; the system default is `""`.
-pub fn shell_options<'a>(profiles: impl IntoIterator<Item = &'a LaunchProfile>) -> Vec<SelectOption> {
-    let system = redshell_core::shell::default_shell();
-    let system_name = std::path::Path::new(&system).file_stem().map_or(system.clone(), |s| s.to_string_lossy().into());
-    let mut out = vec![SelectOption::new("", format!("System default ({system_name})"))];
-    for p in profiles.into_iter().filter(|p| p.kind == LaunchKind::Shell) {
-        let program = p.command.program.clone();
-        if !out.iter().any(|o| o.value.as_ref() == program) {
-            out.push(SelectOption::new(program.clone(), p.name.clone()).detail(program));
-        }
-    }
-    out
-}
-
-/// Font weights offered in Settings, by name.
-const FONT_WEIGHTS: [(u16, &str); 9] = [
-    (100, "Thin"),
-    (200, "Extra light"),
-    (300, "Light"),
-    (400, "Regular"),
-    (500, "Medium"),
-    (600, "Semibold"),
-    (700, "Bold"),
-    (800, "Extra bold"),
-    (900, "Black"),
-];
-
-/// Restores the defaults of the settings a tab shows (and only those: e.g.
-/// the theme and the shell are kept).
-pub fn reset_section(settings: &mut Settings, section: &str) {
-    let d = Settings::default();
-    let (a, da) = (&mut settings.appearance, &d.appearance);
-    match section {
-        "Appearance" => {
-            a.font_family = da.font_family.clone();
-            a.font_size = da.font_size;
-            a.line_height = da.line_height;
-            a.ui_font_family = da.ui_font_family.clone();
-            a.ui_font_size = da.ui_font_size;
-            a.background_opacity = da.background_opacity;
-            a.window_background = da.window_background;
-            a.background_image = da.background_image.clone();
-            a.background_image_opacity = da.background_image_opacity;
-            a.background_image_fit = da.background_image_fit;
-            a.padding = da.padding;
-            a.tab_bar = da.tab_bar;
-            a.show_sidebar = da.show_sidebar;
-            a.sidebar_width = da.sidebar_width;
-            a.sidebar_sections = da.sidebar_sections.clone();
-            a.show_status_bar = da.show_status_bar;
-        }
-        "Terminal" => {
-            a.cursor_style = da.cursor_style;
-            a.cursor_blink = da.cursor_blink;
-            a.bold_is_bright = da.bold_is_bright;
-            settings.terminal.copy_on_select = d.terminal.copy_on_select;
-            settings.terminal.visual_bell = d.terminal.visual_bell;
-            settings.terminal.scrollback_lines = d.terminal.scrollback_lines;
-        }
-        "Safety" => {
-            settings.safety = d.safety;
-            settings.updates = d.updates;
-        }
-        "Sessions" => {
-            let h = &mut settings.history;
-            h.enabled = d.history.enabled;
-            h.restore_tabs = d.history.restore_tabs;
-            h.restore_scrollback = d.history.restore_scrollback;
-            h.retain_days = d.history.retain_days;
-            settings.multiplexer.preferred = d.multiplexer.preferred;
-            settings.multiplexer.auto_attach_local = d.multiplexer.auto_attach_local;
-        }
-        "Keybindings" => settings.keybindings.clear(),
-        _ => {}
-    }
 }
 
 impl EventEmitter<SettingsEvent> for SettingsView {}
@@ -245,7 +129,7 @@ impl SettingsView {
             .into_iter()
             .map(|(name, mono)| PickerItem {
                 icon: Some(if mono { IconName::Terminal } else { IconName::Type }),
-                subtitle: if mono { "monospace".into() } else { String::new() },
+                subtitle: if mono { "Monospaced".into() } else { String::new() },
                 keywords: if mono { "mono".into() } else { String::new() },
                 title: name.clone(),
                 id: name,
@@ -253,7 +137,7 @@ impl SettingsView {
             })
             .collect();
         let title = match target {
-            FontTarget::Terminal => "Terminal font (monospaced fonts first)",
+            FontTarget::Terminal => "Terminal font",
             FontTarget::Ui => "Interface font",
         };
         let picker = cx.new(|cx| {
@@ -320,7 +204,7 @@ impl SettingsView {
                     .variant(if armed { ButtonVariant::Destructive } else { ButtonVariant::Ghost })
                     .tooltip(match tab {
                         Tab::Appearance => "Fonts, window and layout; the theme is kept",
-                        Tab::Keys => "Removes every [keybindings] override",
+                        Tab::Keys => "Restores every default shortcut",
                         _ => "Only the settings on this page",
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -357,7 +241,7 @@ impl SettingsView {
         let t = cx.theme().clone();
         let ui = *t.ui();
         let p = theme.ui;
-        let id = theme.id.clone();
+        let picked = theme.clone();
         let swatch = |c: redshell_theme::Rgba| {
             div().size(px(14.)).rounded_full().border_1().border_color(alpha(p.foreground, 0.15)).bg(c)
         };
@@ -373,10 +257,7 @@ impl SettingsView {
             .overflow_hidden()
             .cursor_pointer()
             .hover(|s| s.shadow_md())
-            .on_click(move |_, _w, cx| {
-                let id = id.clone();
-                update_settings(cx, |s| s.appearance.theme = id);
-            })
+            .on_click(move |_, _w, cx| update_settings(cx, |s| pick_theme(&mut s.appearance, &picked)))
             .child(
                 div()
                     .flex()
@@ -427,27 +308,55 @@ impl SettingsView {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .overflow_hidden()
                             .font_weight(FontWeight::MEDIUM)
-                            .whitespace_nowrap()
-                            .text_ellipsis()
+                            .truncate_line()
                             .child(theme.name.clone()),
                     ),
             )
     }
 
-    fn appearance(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
-        let s = &cx.global::<AppState>().settings;
-        let a = s.appearance.clone();
+    fn appearance(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let a = cx.global::<AppState>().settings.appearance.clone();
+        let mut out = Self::theme_section(&a, cx);
+        out.extend(Self::typography_section(&a, cx));
+        out.extend(Self::window_section(&a, cx));
+        out.extend(Self::layout_section(&a, cx));
+        out.extend(Self::sidebar_section(&a, cx));
+        out
+    }
+
+    fn theme_section(a: &AppearanceSettings, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let themes: Vec<Theme> = cx.global::<AppState>().themes.iter().cloned().collect();
-        let active = cx.theme().theme.id.clone();
-        let mut out = vec![
+        let current = cx.theme().theme.id.clone();
+        let following = follows_system(a);
+        let is_chosen = |id: &str| {
+            if following {
+                [&a.theme_light, &a.theme_dark].iter().any(|t| t.as_deref() == Some(id))
+            } else {
+                id == current
+            }
+        };
+        vec![
             section_label("Theme", cx).into_any_element(),
+            setting_row(
+                "Match system appearance",
+                Some(if following {
+                    "Pick one light and one dark theme"
+                } else {
+                    "Switch between a light and a dark theme with the system"
+                }),
+                Switch::new("follow-system", following).on_toggle(move |on, _w, cx| {
+                    let current = cx.theme().theme.clone();
+                    update_settings(cx, |s| set_follow_system(&mut s.appearance, on, &current))
+                }),
+                cx,
+            ),
             div()
                 .flex()
                 .flex_wrap()
                 .gap(px(10.))
-                .children(themes.iter().map(|th| Self::theme_card(th, th.id == active, cx)))
+                .pt(px(12.))
+                .children(themes.iter().map(|th| Self::theme_card(th, is_chosen(&th.id), cx)))
                 .into_any_element(),
             div()
                 .flex()
@@ -455,10 +364,11 @@ impl SettingsView {
                 .pt(px(10.))
                 .child(
                     Button::new("import-theme")
-                        .label("Import tweakcn theme from clipboard")
+                        .label("Import theme from clipboard")
                         .icon(IconName::ClipboardPaste)
                         .variant(ButtonVariant::Outline)
                         .size(ButtonSize::Sm)
+                        .tooltip("Copy a theme's CSS from tweakcn.com first")
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::ImportTheme))),
                 )
                 .child(
@@ -469,8 +379,11 @@ impl SettingsView {
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::RevealConfig))),
                 )
                 .into_any_element(),
-            section_label("Typography", cx).into_any_element(),
-        ];
+        ]
+    }
+
+    fn typography_section(a: &AppearanceSettings, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut out = vec![section_label("Typography", cx).into_any_element()];
         out.push(setting_row(
             "Terminal font",
             Some("Monospaced fonts are listed first"),
@@ -481,6 +394,21 @@ impl SettingsView {
             "Font size",
             None,
             stepper("font-size", format!("{:.0}", a.font_size), "px", |s, d| s.appearance.font_size += d as f32),
+            cx,
+        ));
+        out.push(setting_row(
+            "Font weight",
+            None,
+            Select::new(
+                "font-weight",
+                FONT_WEIGHTS.iter().map(|(w, name)| SelectOption::new(w.to_string(), *name)).collect(),
+                a.font_weight.to_string(),
+            )
+            .on_select(|weight, _w, cx| {
+                if let Ok(weight) = weight.parse() {
+                    update_settings(cx, |s| s.appearance.font_weight = weight)
+                }
+            }),
             cx,
         ));
         out.push(setting_row(
@@ -503,7 +431,11 @@ impl SettingsView {
             stepper("ui-size", format!("{:.0}", a.ui_font_size), "px", |s, d| s.appearance.ui_font_size += d as f32),
             cx,
         ));
-        out.push(section_label("Window", cx).into_any_element());
+        out
+    }
+
+    fn window_section(a: &AppearanceSettings, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut out = vec![section_label("Window", cx).into_any_element()];
         out.push(setting_row(
             "Window background",
             None,
@@ -603,6 +535,11 @@ impl SettingsView {
                 cx,
             ));
         }
+        out
+    }
+
+    fn layout_section(a: &AppearanceSettings, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut out = vec![section_label("Layout", cx).into_any_element()];
         out.push(setting_row(
             "Padding",
             None,
@@ -638,7 +575,19 @@ impl SettingsView {
             toggle("statusbar", a.show_status_bar, |s, v| s.appearance.show_status_bar = v),
             cx,
         ));
-        out.push(section_label("Sidebar", cx).into_any_element());
+        out.push(setting_row(
+            "Dim inactive panes",
+            Some("How much split panes without focus fade"),
+            stepper("pane-dim", format!("{:.0}", a.inactive_pane_dim * 100.0), "%", |s, d| {
+                s.appearance.inactive_pane_dim += d as f32 * 0.05
+            }),
+            cx,
+        ));
+        out
+    }
+
+    fn sidebar_section(a: &AppearanceSettings, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut out = vec![section_label("Sidebar", cx).into_any_element()];
         out.push(setting_row(
             "Show sidebar",
             None,
@@ -715,7 +664,7 @@ impl SettingsView {
             ),
             setting_row(
                 "Scrollback",
-                Some("Lines kept in memory per pane (history on disk is unlimited)"),
+                Some("Lines you can scroll back in each pane"),
                 stepper("scrollback", format!("{}k", s.terminal.scrollback_lines / 1000), "lines", |s, d| {
                     s.terminal.scrollback_lines =
                         (s.terminal.scrollback_lines as i64 + d as i64 * 5000).max(1000) as usize
@@ -760,7 +709,11 @@ impl SettingsView {
             section_label("Confirm before closing", cx).into_any_element(),
             setting_row(
                 "Closing a tab",
-                Some("Enter/Esc cancel; confirming needs a click or Ctrl+Enter"),
+                Some(if cfg!(target_os = "macos") {
+                    "Confirm with a click or Cmd+Enter; Enter and Esc cancel"
+                } else {
+                    "Confirm with a click or Ctrl+Enter; Enter and Esc cancel"
+                }),
                 policy("p-tab", s.confirm_close_tab, |s, p| s.safety.confirm_close_tab = p),
                 cx,
             ),
@@ -778,7 +731,7 @@ impl SettingsView {
             ),
             setting_row(
                 "Require typing “close” to quit",
-                Some("An extra speed bump for windows full of long-running sessions"),
+                Some("An extra check before closing everything at once"),
                 Switch::new("typed", s.typed_confirmation.is_some()).on_toggle(|on, _w, cx| {
                     update_settings(cx, |s| s.safety.typed_confirmation = on.then(|| "close".into()))
                 }),
@@ -786,7 +739,7 @@ impl SettingsView {
             ),
             setting_row(
                 "Confirm multi-line paste",
-                Some("Only when the shell has no bracketed-paste protection"),
+                Some("Asks before pasting several lines that would run right away"),
                 toggle("ml-paste", s.confirm_multiline_paste, |s, v| s.safety.confirm_multiline_paste = v),
                 cx,
             ),
@@ -806,7 +759,7 @@ impl SettingsView {
             section_label("History", cx).into_any_element(),
             setting_row(
                 "Record sessions",
-                Some("Every byte, searchable. Applies to new tabs after restart."),
+                Some("Keeps terminal output so you can search it later. Takes effect after a restart."),
                 toggle("hist", s.history.enabled, |s, v| s.history.enabled = v),
                 cx,
             ),
@@ -817,14 +770,14 @@ impl SettingsView {
                 cx,
             ),
             setting_row(
-                "Replay scrollback into restored tabs",
+                "Show earlier output in restored tabs",
                 None,
                 toggle("replay", s.history.restore_scrollback, |s, v| s.history.restore_scrollback = v),
                 cx,
             ),
             setting_row(
                 "Keep history for",
-                Some("0 = forever. Pinned and open sessions are never pruned."),
+                Some("∞ keeps everything. Pinned and open sessions are always kept."),
                 stepper(
                     "retain",
                     if s.history.retain_days == 0 { "∞".into() } else { format!("{}", s.history.retain_days) },
@@ -854,8 +807,8 @@ impl SettingsView {
                 cx,
             ),
             setting_row(
-                "Run new local tabs inside the multiplexer",
-                Some("Tabs then survive crashes and restarts and re-attach automatically"),
+                "Keep new tabs running in tmux or screen",
+                Some("Tabs survive crashes and restarts and reconnect on their own"),
                 toggle("auto-mux", s.multiplexer.auto_attach_local, |s, v| s.multiplexer.auto_attach_local = v),
                 cx,
             ),
@@ -881,11 +834,11 @@ impl SettingsView {
                         .min_w_0()
                         .text_size(t.text_xs())
                         .text_color(ui.muted_foreground)
-                        .child("Rebind keys under [keybindings] in config.toml, e.g. \"ctrl-shift-x\" = \"tab.new\". An empty command removes a default binding."),
+                        .child("You can change these shortcuts in the config file."),
                 )
                 .child(
                     Button::new("keys-edit")
-                        .label("Edit in config.toml")
+                        .label("Edit config file")
                         .icon(IconName::Pencil)
                         .variant(ButtonVariant::Outline)
                         .size(ButtonSize::Sm)
@@ -915,9 +868,8 @@ impl SettingsView {
                         .border_b_1()
                         .border_color(alpha(ui.border, 0.6))
                         .text_size(t.text_sm())
-                        .child(div().flex_1().min_w_0().whitespace_nowrap().text_ellipsis().child(c.title))
-                        .child(div().flex_none().text_size(t.text_xs()).text_color(ui.muted_foreground).child(c.id))
-                        .when(custom, |d| d.child(Badge::new("custom").variant(BadgeVariant::Primary)))
+                        .child(div().flex_1().min_w_0().truncate_line().child(c.title))
+                        .when(custom, |d| d.child(Badge::new("Changed").variant(BadgeVariant::Primary)))
                         .child(match key {
                             Some(k) => Kbd::new(k).into_any_element(),
                             None => div().text_color(ui.muted_foreground).child("—").into_any_element(),
@@ -1001,7 +953,7 @@ impl Render for SettingsView {
                             .child(div().flex_1())
                             .child(
                                 Button::new("edit-file")
-                                    .label("Edit config.toml")
+                                    .label("Edit config file")
                                     .icon(IconName::Pencil)
                                     .variant(ButtonVariant::Outline)
                                     .size(ButtonSize::Sm)
@@ -1033,69 +985,5 @@ impl Render for SettingsView {
             );
         // The font picker opens on top of the settings card.
         div().absolute().inset_0().child(modal).children(self.font_picker.as_ref().map(|(_, p, _)| p.clone()))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn monospace_names_are_detected() {
-        for name in ["JetBrains Mono", "Fira Code", "DejaVu Sans Mono", "Cascadia Code", "Iosevka Term", "Menlo"] {
-            assert!(looks_monospace(name), "{name}");
-        }
-        for name in ["DejaVu Sans", "Inter", "Noto Serif", "Helvetica Neue"] {
-            assert!(!looks_monospace(name), "{name}");
-        }
-    }
-
-    #[test]
-    fn font_choices_sort_dedup_and_put_mono_first() {
-        let names = ["Inter", "Fira Code", "inter", "Arial", "Fira Code", ".Hidden", "DejaVu Sans Mono", ""]
-            .map(String::from)
-            .to_vec();
-        let mono: Vec<_> = font_choices(names.clone(), true).into_iter().map(|(n, _)| n).collect();
-        assert_eq!(mono, ["DejaVu Sans Mono", "Fira Code", "Arial", "Inter", "inter"]);
-        let plain: Vec<_> = font_choices(names, false).into_iter().map(|(n, _)| n).collect();
-        assert_eq!(plain, ["Arial", "DejaVu Sans Mono", "Fira Code", "Inter", "inter"]);
-    }
-
-    #[test]
-    fn shell_options_list_the_default_then_each_shell_once() {
-        use redshell_core::settings::TerminalSettings;
-        use redshell_core::shell::local_shell_profile;
-        let shell = |program: &str| {
-            local_shell_profile(&TerminalSettings { shell: Some(program.into()), ..Default::default() })
-        };
-        let mut agent = shell("/usr/bin/claude");
-        agent.kind = LaunchKind::Agent;
-        let profiles = [shell("/opt/custom/zsh"), shell("/bin/bash"), shell("/opt/custom/zsh"), agent];
-        let options = shell_options(&profiles);
-        let values: Vec<&str> = options.iter().map(|o| o.value.as_ref()).collect();
-        assert_eq!(values, ["", "/opt/custom/zsh", "/bin/bash"]);
-        assert!(options[0].label.starts_with("System default ("));
-        assert_eq!(options[1].label.as_ref(), "zsh");
-    }
-
-    #[test]
-    fn reset_section_only_touches_that_section() {
-        let mut s = Settings::default();
-        s.appearance.theme = "nord".into();
-        s.appearance.font_size = 20.0;
-        s.appearance.cursor_blink = false;
-        s.safety.confirm_quit = ConfirmPolicy::Never;
-        s.keybindings.insert("ctrl-x".into(), "tab.new".into());
-        reset_section(&mut s, "Appearance");
-        assert_eq!(s.appearance.font_size, Settings::default().appearance.font_size);
-        assert_eq!(s.appearance.theme, "nord", "the theme is kept");
-        assert!(!s.appearance.cursor_blink, "cursor belongs to the Terminal page");
-        assert_eq!(s.safety.confirm_quit, ConfirmPolicy::Never);
-        reset_section(&mut s, "Terminal");
-        assert!(s.appearance.cursor_blink);
-        reset_section(&mut s, "Safety");
-        assert_eq!(s.safety.confirm_quit, ConfirmPolicy::Always);
-        reset_section(&mut s, "Keybindings");
-        assert!(s.keybindings.is_empty());
     }
 }

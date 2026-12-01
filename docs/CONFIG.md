@@ -16,8 +16,8 @@ the file, changes apply immediately. If the file is broken, RedShell starts with
 and shows the error in Settings.
 
 Most options can also be changed in the Settings panel (`Ctrl+,`), which writes the same file:
-fonts are picked from the installed families (monospaced ones first), the background image from
-a file dialog, and each page has a *Reset to defaults* button (click twice) that resets only the
+fonts are picked from the installed families (monospaced ones first), the shell from the shells
+found on this computer, the background image from a file dialog, and each page has a *Reset to defaults* button (click twice) that resets only the
 options on that page. The *Keybindings* page lists every command with its current key.
 
 ## `[appearance]`
