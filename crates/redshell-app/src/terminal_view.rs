@@ -453,7 +453,9 @@ impl TerminalView {
     pub fn handles_command(id: &str) -> bool {
         matches!(
             id,
-            "terminal.prev_prompt"
+            "terminal.copy"
+                | "terminal.copy_or_interrupt"
+                | "terminal.prev_prompt"
                 | "terminal.next_prompt"
                 | "terminal.find"
                 | "terminal.find_next"
@@ -464,6 +466,18 @@ impl TerminalView {
     pub fn run_command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(t) = self.terminal.clone() else { return };
         match id {
+            "terminal.copy" => {
+                self.copy_selection(cx);
+            }
+            // Windows Terminal's Ctrl+C: copying ends the selection, so the
+            // next press interrupts again.
+            "terminal.copy_or_interrupt" => {
+                if self.copy_selection(cx) {
+                    t.clear_selection();
+                } else {
+                    self.send_text("\x03");
+                }
+            }
             "terminal.find" => self.open_find(window, cx),
             "terminal.find_next" => self.find_step(SearchDirection::Older, window, cx),
             "terminal.find_prev" => self.find_step(SearchDirection::Newer, window, cx),

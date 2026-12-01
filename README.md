@@ -93,7 +93,8 @@ installs and testing.
 ## Default keys
 
 Linux and Windows use Ctrl+Shift so that plain Ctrl stays with the shell. On macOS, read
-`ctrl-shift` as `⌘`.
+`ctrl-shift` as `⌘`. Windows also follows Windows Terminal for the clipboard: `Ctrl+C` copies
+the selection, or interrupts the program when nothing is selected, and `Ctrl+V` pastes.
 
 | Action | Key |
 |---|---|
@@ -109,7 +110,7 @@ Linux and Windows use Ctrl+Shift so that plain Ctrl stays with the shell. On mac
 | Split right / down | `Ctrl+Shift+D` / `Ctrl+Shift+Alt+D` |
 | Next / previous pane | `Ctrl+Shift+]` / `Ctrl+Shift+[` |
 | Go to tab N | `Alt+1…9` |
-| Copy / paste | `Ctrl+Shift+C` / `Ctrl+Shift+V` |
+| Copy / paste | `Ctrl+Shift+C` / `Ctrl+Shift+V`, or `Ctrl+Insert` / `Shift+Insert` (Windows also `Ctrl+C` / `Ctrl+V`) |
 | Find in terminal | `Ctrl+Shift+G` (macOS `⌘F`); `Enter` / `Shift+Enter` older / newer match, `Alt+C` case, `Alt+R` regex, `Esc` close |
 | Open link (URL or OSC 8 hyperlink) | `Ctrl`+click, underlined while `Ctrl` is held (macOS `⌘`) |
 | Previous / next prompt | `Ctrl+Shift+Z` / `Ctrl+Shift+X` (macOS `⌘↑` / `⌘↓`) |

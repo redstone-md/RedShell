@@ -51,8 +51,11 @@ impl CommandDef {
     }
 }
 
-/// Windows defaults that differ from Linux, following Windows Terminal.
-const WINDOWS_KEYS: &[(&str, &[&str])] = &[];
+/// Windows defaults that differ from Linux, following Windows Terminal:
+/// plain Ctrl+C copies a selection (and interrupts without one) and plain
+/// Ctrl+V pastes. Linux leaves both to the shell.
+const WINDOWS_KEYS: &[(&str, &[&str])] =
+    &[("terminal.copy_or_interrupt", &["ctrl-c"]), ("terminal.paste", &["ctrl-v", "ctrl-shift-v", "shift-insert"])];
 
 /// Runs any command by id; used for plugin commands bound in `[keybindings]`.
 #[derive(Clone, PartialEq, Debug, Default, gpui::Action)]
@@ -127,8 +130,9 @@ commands! {
     ExportSession => "session.export", "History", "Export Session (asciicast)", &[], &[];
     RestartSession => "session.restart", "Terminal", "Restart Session", &[], &[];
     ClearScrollback => "terminal.clear", "Terminal", "Clear Scrollback", &["cmd-k"], &["ctrl-shift-k"];
-    Copy => "terminal.copy", "Terminal", "Copy", &["cmd-c"], &["ctrl-shift-c"];
-    Paste => "terminal.paste", "Terminal", "Paste", &["cmd-v"], &["ctrl-shift-v"];
+    Copy => "terminal.copy", "Terminal", "Copy", &["cmd-c"], &["ctrl-shift-c", "ctrl-insert"];
+    CopyOrInterrupt => "terminal.copy_or_interrupt", "Terminal", "Copy or Interrupt", &[], &[];
+    Paste => "terminal.paste", "Terminal", "Paste", &["cmd-v"], &["ctrl-shift-v", "shift-insert"];
     SelectAll => "terminal.select_all", "Terminal", "Select All", &["cmd-a"], &["ctrl-shift-a"];
     ScrollPageUp => "terminal.page_up", "Terminal", "Scroll Page Up", &["shift-pageup"], &["shift-pageup"];
     ScrollPageDown => "terminal.page_down", "Terminal", "Scroll Page Down", &["shift-pagedown"], &["shift-pagedown"];
@@ -200,7 +204,9 @@ fn key_for_on(platform: Platform, id: &str, keymap: &BTreeMap<String, String>) -
 /// the clipboard keys leave text fields such as the find bar to themselves.
 fn binding_context(id: &str) -> &'static str {
     match id {
-        "terminal.copy" | "terminal.paste" | "terminal.select_all" => "Workspace && !Overlay && !TextInput",
+        "terminal.copy" | "terminal.copy_or_interrupt" | "terminal.paste" | "terminal.select_all" => {
+            "Workspace && !Overlay && !TextInput"
+        }
         _ => "Workspace && !Overlay",
     }
 }
@@ -274,6 +280,21 @@ mod tests {
         for (id, _) in WINDOWS_KEYS {
             assert!(COMMANDS.iter().any(|c| c.id == *id), "unknown command {id}");
         }
+    }
+
+    #[test]
+    fn plain_ctrl_c_and_v_are_bound_only_on_windows() {
+        let windows = keymap_for(Platform::Windows, &BTreeMap::new());
+        let linux = keymap_for(Platform::Linux, &BTreeMap::new());
+        assert_eq!(windows.get("ctrl-c").map(String::as_str), Some("terminal.copy_or_interrupt"));
+        assert_eq!(windows.get("ctrl-v").map(String::as_str), Some("terminal.paste"));
+        assert!(!linux.contains_key("ctrl-c") && !linux.contains_key("ctrl-v"));
+        for map in [&windows, &linux] {
+            assert_eq!(map.get("ctrl-insert").map(String::as_str), Some("terminal.copy"));
+            assert_eq!(map.get("shift-insert").map(String::as_str), Some("terminal.paste"));
+        }
+        assert_eq!(key_for_on(Platform::Windows, "terminal.paste", &windows).as_deref(), Some("ctrl-v"));
+        assert_eq!(key_for_on(Platform::Linux, "terminal.copy", &linux).as_deref(), Some("ctrl-shift-c"));
     }
 
     #[test]

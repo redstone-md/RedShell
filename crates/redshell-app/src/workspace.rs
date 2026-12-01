@@ -1635,11 +1635,6 @@ impl CommandTarget for Workspace {
                     t.clear_scrollback();
                 }
             }
-            "terminal.copy" => {
-                if let Some(text) = active_view.and_then(|v| v.read(cx).terminal().and_then(|t| t.selection_text())) {
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-                }
-            }
             "terminal.paste" => {
                 let Some(v) = active_view else { return };
                 let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) else { return };
