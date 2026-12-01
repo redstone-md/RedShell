@@ -1112,8 +1112,10 @@ impl Workspace {
                 }
             }
             PickerEvent::Action { .. } => {}
+            // Closing puts back the theme from before any preview; a picked
+            // theme then applies through the settings (it may be the one
+            // already set, or not the one shown while following the system).
             PickerEvent::Confirmed { kind, id, strong } => {
-                self.preview_theme = None;
                 self.close_overlay(window, cx);
                 match kind {
                     PickerKind::Commands => self.run_command(&id, window, cx),
