@@ -17,5 +17,10 @@ __redshell_prompt() {
 }
 PROMPT_COMMAND="__redshell_prompt${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
 PS1="$PS1"'\[\e]133;B\a\]'
-# Marks the start of command output.
-trap 'printf "\e]133;C\a"' DEBUG
+# Marks the start of command output: PS0 on bash 4.4+, else a DEBUG trap
+# unless the user has one (bash-preexec and the like).
+if [ "${BASH_VERSINFO[0]}${BASH_VERSINFO[1]}" -ge 44 ]; then
+    PS0="$PS0"'\e]133;C\a'
+elif [ -z "$(trap -p DEBUG)" ]; then
+    trap 'printf "\e]133;C\a"' DEBUG
+fi
