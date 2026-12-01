@@ -272,6 +272,10 @@ struct PtyHandle {
     master: Box<dyn MasterPty + Send>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
     pid: Option<u32>,
+    /// The shell is a WSL launcher `bash.exe`, whose programs run in the WSL
+    /// VM where no process snapshot sees them.
+    #[cfg(windows)]
+    wsl_launcher: bool,
 }
 
 /// A terminal session. Dropping it kills the child process.
@@ -430,7 +434,13 @@ impl Terminal {
             term,
             shared,
             events,
-            pty: Some(PtyHandle { master: pair.master, killer: Mutex::new(killer), pid }),
+            pty: Some(PtyHandle {
+                master: pair.master,
+                killer: Mutex::new(killer),
+                pid,
+                #[cfg(windows)]
+                wsl_launcher: redshell_core::shell::is_wsl_launcher(&spec.program),
+            }),
             external: None,
             exited,
             feed_parser: Mutex::new(OutputParser::default()),
@@ -745,8 +755,8 @@ impl Terminal {
     /// foreground process group is not the shell's, on Windows the shell
     /// has child processes. When that cannot be told, this reports `true` to
     /// stay on the safe side: the OS gives no answer, or the shell is a
-    /// client whose programs run elsewhere (`wsl.exe`, `ssh.exe`), so a WSL
-    /// tab always counts as busy.
+    /// client whose programs run elsewhere (`wsl.exe`, the WSL launcher
+    /// `bash.exe`, `ssh.exe`), so a WSL tab always counts as busy.
     pub fn has_foreground_job(&self) -> bool {
         if self.is_exited() {
             return false;
@@ -762,6 +772,9 @@ impl Terminal {
         }
         #[cfg(windows)]
         {
+            if self.pty.as_ref().is_some_and(|p| p.wsl_launcher) {
+                return true;
+            }
             match (self.pid(), crate::process_tree::snapshot()) {
                 (Some(pid), Ok(processes)) => crate::process_tree::has_child_program(pid, &processes),
                 _ => true,

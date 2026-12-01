@@ -23,6 +23,16 @@ pub fn default_shell() -> String {
     }
 }
 
+/// `true` when `program` is a Windows `bash.exe` that starts bash inside
+/// WSL, like the ones in the system folder and in WindowsApps. Only Git for
+/// Windows, MSYS2 and Cygwin ship a Windows build of bash, so any other
+/// `bash.exe`, a bare name included, is taken for the launcher.
+pub fn is_wsl_launcher(program: &str) -> bool {
+    let path = program.replace('\\', "/").to_ascii_lowercase();
+    let name = path.rsplit('/').next().unwrap_or_default();
+    name == "bash.exe" && !["/git/", "/msys", "/cygwin"].iter().any(|d| path.contains(d))
+}
+
 /// The local shell described by the `[terminal]` settings.
 #[derive(Debug, Clone)]
 pub struct LocalShell {
@@ -74,4 +84,24 @@ impl Launchable for LocalShell {
 /// Convenience: the default local shell profile.
 pub fn local_shell_profile(settings: &TerminalSettings) -> LaunchProfile {
     LocalShell::from_settings(settings).to_profile()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tells_the_wsl_launcher_from_windows_builds_of_bash() {
+        for launcher in [
+            r"C:\Windows\System32\bash.exe",
+            r"c:\windows\SysWOW64\BASH.EXE",
+            r"C:\Users\me\AppData\Local\Microsoft\WindowsApps\bash.exe",
+            "bash.exe",
+        ] {
+            assert!(is_wsl_launcher(launcher), "{launcher}");
+        }
+        for other in [r"C:\Program Files\Git\bin\bash.exe", r"C:\msys64\usr\bin\bash.exe", "/bin/bash", "wsl.exe"] {
+            assert!(!is_wsl_launcher(other), "{other}");
+        }
+    }
 }

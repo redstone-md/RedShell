@@ -17,6 +17,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::launch::CommandSpec;
+use crate::shell::is_wsl_launcher;
 
 /// A shell RedShell can integrate with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,17 +46,14 @@ const FISH: Files = &[("redshell.fish", include_str!("../../../shell-integration
 const POWERSHELL: Files = &[("redshell.ps1", include_str!("../../../shell-integration/redshell.ps1"))];
 
 impl Shell {
-    /// Recognises a shell by its executable path. On Windows only Git Bash,
-    /// MSYS2 and Cygwin count as bash: the other `bash.exe` files (in the
-    /// system folder, in WindowsApps) launch WSL, whose bash cannot read a
+    /// Recognises a shell by its executable path. A WSL launcher
+    /// ([`is_wsl_launcher`]) does not count as bash: WSL's bash cannot read a
     /// Windows path and would silently lose the user's bashrc.
     fn detect(program: &str) -> Option<Self> {
         let normalized = program.replace('\\', "/").to_ascii_lowercase();
         let name = normalized.rsplit('/').next().unwrap_or_default();
-        let stem = name.strip_suffix(".exe").unwrap_or(name);
-        let windows_build = stem != name;
-        match stem {
-            "bash" if windows_build && !["/git/", "/msys", "/cygwin"].iter().any(|d| normalized.contains(d)) => None,
+        match name.strip_suffix(".exe").unwrap_or(name) {
+            "bash" if is_wsl_launcher(program) => None,
             "bash" => Some(Self::Bash),
             "zsh" => Some(Self::Zsh),
             "fish" => Some(Self::Fish),
