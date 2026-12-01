@@ -104,15 +104,15 @@ commands! {
     PrevTab => "tab.prev", "Tab", "Previous Tab", &["cmd-shift-["], &["ctrl-shift-tab"];
     MoveTabLeft => "tab.move_left", "Tab", "Move Tab Left", &[], &["ctrl-shift-pageup"];
     MoveTabRight => "tab.move_right", "Tab", "Move Tab Right", &[], &["ctrl-shift-pagedown"];
-    ActivateTab1 => "tab.activate_1", "Tab", "Go to Tab 1", &["cmd-1"], &["alt-1"];
-    ActivateTab2 => "tab.activate_2", "Tab", "Go to Tab 2", &["cmd-2"], &["alt-2"];
-    ActivateTab3 => "tab.activate_3", "Tab", "Go to Tab 3", &["cmd-3"], &["alt-3"];
-    ActivateTab4 => "tab.activate_4", "Tab", "Go to Tab 4", &["cmd-4"], &["alt-4"];
-    ActivateTab5 => "tab.activate_5", "Tab", "Go to Tab 5", &["cmd-5"], &["alt-5"];
-    ActivateTab6 => "tab.activate_6", "Tab", "Go to Tab 6", &["cmd-6"], &["alt-6"];
-    ActivateTab7 => "tab.activate_7", "Tab", "Go to Tab 7", &["cmd-7"], &["alt-7"];
-    ActivateTab8 => "tab.activate_8", "Tab", "Go to Tab 8", &["cmd-8"], &["alt-8"];
-    ActivateTab9 => "tab.activate_9", "Tab", "Go to Last Tab", &["cmd-9"], &["alt-9"];
+    ActivateTab1 => "tab.activate_1", "Tab", "Go to Tab 1", &["cmd-1"], &["ctrl-alt-1"];
+    ActivateTab2 => "tab.activate_2", "Tab", "Go to Tab 2", &["cmd-2"], &["ctrl-alt-2"];
+    ActivateTab3 => "tab.activate_3", "Tab", "Go to Tab 3", &["cmd-3"], &["ctrl-alt-3"];
+    ActivateTab4 => "tab.activate_4", "Tab", "Go to Tab 4", &["cmd-4"], &["ctrl-alt-4"];
+    ActivateTab5 => "tab.activate_5", "Tab", "Go to Tab 5", &["cmd-5"], &["ctrl-alt-5"];
+    ActivateTab6 => "tab.activate_6", "Tab", "Go to Tab 6", &["cmd-6"], &["ctrl-alt-6"];
+    ActivateTab7 => "tab.activate_7", "Tab", "Go to Tab 7", &["cmd-7"], &["ctrl-alt-7"];
+    ActivateTab8 => "tab.activate_8", "Tab", "Go to Tab 8", &["cmd-8"], &["ctrl-alt-8"];
+    ActivateTab9 => "tab.activate_9", "Tab", "Go to Last Tab", &["cmd-9"], &["ctrl-alt-9"];
     SplitRight => "pane.split_right", "Pane", "Split Right", &["cmd-d"], &["ctrl-shift-d"];
     SplitDown => "pane.split_down", "Pane", "Split Down", &["cmd-shift-d"], &["ctrl-shift-alt-d"];
     FocusNextPane => "pane.focus_next", "Pane", "Focus Next Pane", &["cmd-]"], &["ctrl-shift-]"];
@@ -279,6 +279,15 @@ mod tests {
     fn windows_keys_name_real_commands() {
         for (id, _) in WINDOWS_KEYS {
             assert!(COMMANDS.iter().any(|c| c.id == *id), "unknown command {id}");
+        }
+    }
+
+    #[test]
+    fn alt_digits_stay_with_the_shell() {
+        for platform in [Platform::Linux, Platform::Windows] {
+            let map = keymap_for(platform, &BTreeMap::new());
+            assert!((1..=9).all(|n| !map.contains_key(&format!("alt-{n}"))));
+            assert_eq!(map.get("ctrl-alt-1").map(String::as_str), Some("tab.activate_1"));
         }
     }
 

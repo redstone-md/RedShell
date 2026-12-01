@@ -109,7 +109,7 @@ the selection, or interrupts the program when nothing is selected, and `Ctrl+V` 
 | New / close tab | `Ctrl+Shift+T` / `Ctrl+Shift+W` |
 | Split right / down | `Ctrl+Shift+D` / `Ctrl+Shift+Alt+D` |
 | Next / previous pane | `Ctrl+Shift+]` / `Ctrl+Shift+[` |
-| Go to tab N | `Alt+1…9` |
+| Go to tab N | `Ctrl+Alt+1…9` (macOS `⌘1…9`); 9 is the last tab |
 | Copy / paste | `Ctrl+Shift+C` / `Ctrl+Shift+V`, or `Ctrl+Insert` / `Shift+Insert` (Windows also `Ctrl+C` / `Ctrl+V`) |
 | Find in terminal | `Ctrl+Shift+F` (macOS `⌘F`); `Enter` / `Shift+Enter` or `F3` / `Shift+F3` (macOS `⌘G` / `⌘⇧G`) older / newer match while the bar is open, `Alt+C` case, `Alt+R` regex, `Esc` close |
 | Open link (URL or OSC 8 hyperlink) | `Ctrl`+click, underlined while `Ctrl` is held (macOS `⌘`) |
