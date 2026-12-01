@@ -13,7 +13,7 @@ use redshell_core::display_path::PathDisplay;
 use redshell_core::settings::{AppearanceSettings, SidebarSection};
 use redshell_core::{LaunchKind, LaunchProfile, SessionId};
 use redshell_history::SessionRecord;
-use redshell_ui::{Button, ButtonSize, ButtonVariant, IconName, ListItem, ThemeExt, ToastKind, alpha};
+use redshell_ui::{Button, ButtonSize, ButtonVariant, IconName, ListItem, ThemeExt, alpha};
 
 use super::{DragGhost, PATH_LABEL_MAX_CHARS, Workspace};
 use crate::commands::CommandTarget;
@@ -331,15 +331,7 @@ fn hint_button(id: &'static str, label: &str, command: &'static str, cx: &mut Co
 
 /// Turns session recording on (it takes effect after a restart).
 fn enable_recording_button(cx: &mut Context<Workspace>) -> Button {
-    hint_button_base("hint-history", "Turn on").on_click(cx.listener(|this, _, _, cx| {
-        update_settings(cx, |s| s.history.enabled = true);
-        this.toasts.push(
-            ToastKind::Success,
-            "Recording turned on",
-            Some("New sessions are recorded after RedShell restarts.".into()),
-        );
-        cx.notify();
-    }))
+    hint_button_base("hint-history", "Turn on").on_click(cx.listener(|this, _, _, cx| this.turn_on_recording(cx)))
 }
 
 fn hint_button_base(id: &'static str, label: &str) -> Button {

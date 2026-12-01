@@ -1320,11 +1320,26 @@ impl Workspace {
 
     /// Toast shown when a history feature is used while recording is off.
     fn history_disabled_toast(&mut self, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        let turn_on = ToastAction::new("Turn on", move |_, cx| {
+            this.update(cx, |this, cx| this.turn_on_recording(cx)).ok();
+        });
         self.toasts.push_with_action(
             ToastKind::Info,
             "Session history is off",
             Some("Turn recording on to search and restore sessions (applies after a restart).".into()),
-            Some(ToastAction::new("Turn on", |_, cx| update_settings(cx, |s| s.history.enabled = true))),
+            Some(turn_on),
+        );
+        cx.notify();
+    }
+
+    /// Turns session recording on, which takes effect after a restart.
+    fn turn_on_recording(&mut self, cx: &mut Context<Self>) {
+        update_settings(cx, |s| s.history.enabled = true);
+        self.toasts.push(
+            ToastKind::Success,
+            "Recording turned on",
+            Some("New sessions are recorded after RedShell restarts.".into()),
         );
         cx.notify();
     }
