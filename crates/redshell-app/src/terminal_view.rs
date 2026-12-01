@@ -170,7 +170,8 @@ pub struct TerminalView {
     marked: Option<String>,
     /// Debounced search for the query being typed.
     find_task: Option<Task<()>>,
-    /// Paste Image copying the clipboard image to the pane's host.
+    /// Paste Image copying the clipboard image to the pane's host; cleared
+    /// when it finishes.
     image_upload: Option<Task<()>>,
     _tasks: Vec<Task<()>>,
 }
@@ -526,6 +527,8 @@ impl TerminalView {
             "terminal.find" => self.open_find(window, cx),
             "terminal.find_next" => self.find_step(SearchDirection::Older, cx),
             "terminal.find_prev" => self.find_step(SearchDirection::Newer, cx),
+            // One upload at a time: a second press while it runs is dropped.
+            "terminal.paste_image" if self.image_upload.is_some() => {}
             "terminal.paste_image" if self.is_alive() => match image_paste::start(&self.profile, cx) {
                 Some(upload) => self.image_upload = Some(upload),
                 None => return false,

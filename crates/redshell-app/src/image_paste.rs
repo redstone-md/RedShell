@@ -81,11 +81,17 @@ pub(super) fn start(profile: &LaunchProfile, cx: &mut Context<TerminalView>) -> 
                 upload.await
             }
         };
-        let _ = view.update(cx, |view, cx| match result {
-            Ok(path) => view.paste(&format!("{} ", shell_join(&[path]))),
-            Err(err) => {
-                let title = format!("Couldn't upload the image to {host}");
-                cx.emit(TerminalViewEvent::Toast(ToastKind::Error, title, Some(format!("{err:#}"))));
+        let _ = view.update(cx, |view, cx| {
+            // This task is finishing: detaching (rather than dropping) it does not cancel it.
+            if let Some(this_task) = view.image_upload.take() {
+                this_task.detach();
+            }
+            match result {
+                Ok(path) => view.paste(&format!("{} ", shell_join(&[path]))),
+                Err(err) => {
+                    let title = format!("Couldn't upload the image to {host}");
+                    cx.emit(TerminalViewEvent::Toast(ToastKind::Error, title, Some(format!("{err:#}"))));
+                }
             }
         });
     }))
