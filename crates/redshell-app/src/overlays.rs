@@ -139,6 +139,13 @@ impl Workspace {
         self.set_overlay(Overlay::Settings(view), Some(sub), cx);
     }
 
+    pub(super) fn open_plugin_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let view = cx.new(|cx| PluginList::new(window, cx));
+        let sub =
+            cx.subscribe_in(&view, window, |this, _, _: &DismissEvent, window, cx| this.close_overlay(window, cx));
+        self.set_overlay(Overlay::Plugins(view), Some(sub), cx);
+    }
+
     /// The tmux / screen session manager.
     pub(super) fn open_mux_manager(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.refresh_mux_sessions(true, cx);

@@ -15,8 +15,8 @@ use redshell_history::SessionRecord;
 use redshell_plugin::PluginAction;
 use redshell_remote::MuxSession;
 use redshell_ui::{
-    ActiveTheme, BadgeVariant, Button, ButtonSize, ButtonVariant, Icon, IconName, IconSize, InputEvent, ListItem, Menu,
-    Modal, TextInput, ThemeExt, ToastAction, ToastKind, Toasts, Tooltip, alpha, modal_header,
+    ActiveTheme, BadgeVariant, Button, ButtonSize, ButtonVariant, Icon, IconName, IconSize, InputEvent, Menu, Modal,
+    TextInput, ThemeExt, ToastAction, ToastKind, Toasts, Tooltip, alpha, modal_header,
 };
 
 use crate::commands::{COMMANDS, CommandTarget, key_for, keymap, register_actions};
@@ -25,6 +25,7 @@ use crate::editor::{self, is_shell};
 use crate::mux_view::{MuxEvent, MuxManager};
 use crate::panes::{Axis, PaneNode, divider_positions};
 use crate::picker::{ItemAction, Picker, PickerEvent, PickerItem, PickerKind};
+use crate::plugins_view::PluginList;
 use crate::restore::{self, RestoreStep};
 use crate::search::{SearchEvent, SessionSearch, human_bytes};
 use crate::settings_view::{SettingsEvent, SettingsView};
@@ -95,7 +96,7 @@ enum Overlay {
     Settings(Entity<SettingsView>),
     Mux(Entity<MuxManager>),
     Rename(Entity<TextInput>, usize),
-    Plugins,
+    Plugins(Entity<PluginList>),
 }
 
 pub struct Workspace {
@@ -377,7 +378,7 @@ impl Workspace {
             Some(Overlay::Settings(s)) => s.focus_handle(cx),
             Some(Overlay::Mux(m)) => m.focus_handle(cx),
             Some(Overlay::Rename(input, _)) => input.focus_handle(cx),
-            Some(Overlay::Plugins) => return,
+            Some(Overlay::Plugins(p)) => p.focus_handle(cx),
             None => match self.active_view() {
                 Some(v) => v.focus_handle(cx),
                 None => return,
@@ -1599,52 +1600,6 @@ impl Workspace {
             }
         }
     }
-
-    fn render_plugins(&self, cx: &mut Context<Self>) -> AnyElement {
-        let t = cx.theme().clone();
-        let ui = *t.ui();
-        let state = cx.global::<AppState>();
-        let plugins: Vec<_> = state.plugins.plugins().cloned().collect();
-        let dir = state.paths.plugins_dir().display().to_string();
-        let this = cx.entity().downgrade();
-        Modal::new("plugins")
-            .width(px(560.))
-            .on_backdrop_click(move |w, cx| {
-                this.update(cx, |this, cx| this.close_overlay(w, cx)).ok();
-            })
-            .child(modal_header("Plugins", Some(format!("To install a plugin, put its folder in {dir}").into()), cx))
-            .child(
-                div()
-                    .id("plugin-list")
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .p(px(12.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.))
-                    .children(plugins.into_iter().map(|p| {
-                        ListItem::new(
-                            SharedString::from(format!("plugin-{}", p.id)),
-                            format!("{} {}", p.name, p.version),
-                        )
-                        .icon(IconName::Puzzle)
-                        .subtitle(if p.description.is_empty() {
-                            p.id.clone()
-                        } else {
-                            p.description.clone()
-                        })
-                    })),
-            )
-            .child(
-                div()
-                    .px(px(24.))
-                    .pb(px(16.))
-                    .text_size(t.text_xs())
-                    .text_color(ui.muted_foreground)
-                    .child("Plugins can add commands, themes, snippets and things to open in a new tab."),
-            )
-            .into_any_element()
-    }
 }
 
 /// The install command from an unavailable agent's description
@@ -1804,7 +1759,7 @@ impl CommandTarget for Workspace {
             }
             "mux.manage" => self.open_mux_manager(window, cx),
             "mux.attach_native" => self.open_native_picker(window, cx),
-            "plugins.list" => self.set_overlay(Overlay::Plugins, None, cx),
+            "plugins.list" => self.open_plugin_list(window, cx),
             "app.new_window" => crate::open_window(Some(window), cx),
             "app.check_updates" => self.check_for_updates(cx),
             "app.quit" => self.request_quit(window, cx),
@@ -1887,7 +1842,7 @@ impl Render for Workspace {
             Some(Overlay::Confirm(c)) => Some(c.clone().into_any_element()),
             Some(Overlay::Settings(s)) => Some(s.clone().into_any_element()),
             Some(Overlay::Mux(m)) => Some(m.clone().into_any_element()),
-            Some(Overlay::Plugins) => Some(self.render_plugins(cx)),
+            Some(Overlay::Plugins(p)) => Some(p.clone().into_any_element()),
             Some(Overlay::Rename(input, _)) => {
                 let this = cx.entity().downgrade();
                 Some(
