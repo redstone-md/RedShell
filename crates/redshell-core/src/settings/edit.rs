@@ -79,19 +79,54 @@ fn patch_value(
     replace(item, new)
 }
 
-/// Edits `[[...]]` entries one by one, adding or dropping entries at the end.
+/// Edits `[[...]]` entries in place, so each keeps its comments and the keys
+/// RedShell doesn't know. Entries are matched by `name` when every entry has
+/// a distinct one (SSH hosts), so removing or reordering entries moves
+/// nothing onto a neighbour; otherwise they are matched by position.
 fn patch_array_of_tables(tables: &mut ArrayOfTables, old: &[Value], new: &[Value]) -> anyhow::Result<()> {
-    for (i, value) in new.iter().enumerate() {
-        match (tables.get_mut(i), old.get(i).and_then(Value::as_table), value.as_table()) {
-            (Some(table), Some(old), Some(new)) => patch_table(table, old, new, None)?,
-            (Some(table), _, _) => *table = to_table(value)?,
-            (None, _, _) => tables.push(to_table(value)?),
-        }
-    }
-    while tables.len() > new.len() {
-        tables.remove(tables.len() - 1);
+    let sources = match (distinct_names(old), distinct_names(new)) {
+        (Some(old_names), Some(new_names)) => sources_by_name(&old_names, &new_names),
+        _ => (0..new.len()).map(|i| (i < old.len()).then_some(i)).collect(),
+    };
+    let mut existing: Vec<Option<toml_edit::Table>> = std::mem::take(tables).into_iter().map(Some).collect();
+    // Entries print in the order of their positions in the document, so the
+    // kept ones get their positions handed out again in their new order.
+    let mut positions: Vec<isize> =
+        sources.iter().flatten().filter_map(|&i| existing[i].as_ref()?.position()).collect();
+    positions.sort_unstable();
+    let mut positions = positions.into_iter();
+    for (value, source) in new.iter().zip(sources) {
+        let kept = source.and_then(|i| Some((existing[i].take()?, old[i].as_table()?)));
+        let table = match (kept, value.as_table()) {
+            (Some((mut table, old)), Some(new)) => {
+                patch_table(&mut table, old, new, None)?;
+                table.set_position(positions.next());
+                table
+            }
+            _ => to_table(value)?,
+        };
+        tables.push(table);
     }
     Ok(())
+}
+
+/// For each new entry, the old entry it continues: the one with its name,
+/// else (a rename) the old entry at its position that no name claimed.
+fn sources_by_name(old: &[&str], new: &[&str]) -> Vec<Option<usize>> {
+    let mut sources: Vec<_> = new.iter().map(|name| old.iter().position(|o| o == name)).collect();
+    for i in 0..sources.len().min(old.len()) {
+        if sources[i].is_none() && !sources.contains(&Some(i)) {
+            sources[i] = Some(i);
+        }
+    }
+    sources
+}
+
+/// The `name` of every entry, or `None` unless all have a distinct one.
+fn distinct_names(entries: &[Value]) -> Option<Vec<&str>> {
+    let names: Vec<&str> = entries.iter().map(|e| e.get("name")?.as_str()).collect::<Option<_>>()?;
+    let distinct = names.iter().enumerate().all(|(i, name)| !names[..i].contains(name));
+    distinct.then_some(names)
 }
 
 /// Replaces a value, keeping the spacing and end-of-line comment around it.
@@ -272,6 +307,40 @@ mod tests {
         let out = edited(&out, |s| s.ssh.hosts.truncate(1));
         assert_eq!(out.matches("[[ssh.hosts]]").count(), 1);
         assert!(!out.contains("c.example"));
+    }
+
+    #[test]
+    fn ssh_hosts_keep_their_comments_by_name() {
+        let host =
+            |name: &str| format!("[[ssh.hosts]]\n# {name} notes\nname = \"{name}\"\nhost = \"{name}.example\"\n");
+        let text = [host("a"), host("b"), host("c")].join("\n");
+        let out = edited(&text, |s| {
+            s.ssh.hosts.remove(1);
+        });
+        assert_eq!(out, [host("a"), host("c")].join("\n"));
+        let out = edited(&text, |s| s.ssh.hosts.swap(0, 2));
+        let at = |name: &str| out.find(&host(name)).unwrap_or_else(|| panic!("{name} kept whole in {out}"));
+        assert!(at("c") < at("b") && at("b") < at("a"), "{out}");
+        let out = edited(&text, |s| {
+            s.ssh.hosts.insert(0, SshHost { name: "z".into(), host: "z.example".into(), ..Default::default() });
+        });
+        assert!(out.ends_with(&[host("a"), host("b"), host("c")].join("\n")), "{out}");
+    }
+
+    #[test]
+    fn ssh_hosts_without_distinct_names_are_matched_by_position() {
+        let text =
+            "[[ssh.hosts]]\n# one\nname = \"x\"\nhost = \"1\"\n\n[[ssh.hosts]]\n# two\nname = \"x\"\nhost = \"2\"\n";
+        let out = edited(text, |s| s.ssh.hosts[1].host = "3".into());
+        assert_eq!(out, text.replace("\"2\"", "\"3\""));
+    }
+
+    #[test]
+    fn a_renamed_ssh_host_keeps_its_comments() {
+        let text =
+            "[[ssh.hosts]]\n# one\nname = \"a\"\nhost = \"1\"\n\n[[ssh.hosts]]\n# two\nname = \"b\"\nhost = \"2\"\n";
+        let out = edited(text, |s| s.ssh.hosts[1].name = "c".into());
+        assert_eq!(out, text.replace("\"b\"", "\"c\""));
     }
 
     #[test]
