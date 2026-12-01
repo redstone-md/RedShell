@@ -72,9 +72,10 @@ impl TextInput {
     }
 
     /// Select-all and clipboard keys (Cmd on macOS, Ctrl elsewhere, plus the
-    /// Ctrl/Shift+Insert and Shift+Delete pairs on Windows and Linux). They
-    /// are bound in the input's own context, so they win over app-wide
-    /// bindings on the same keys; install them with the app's other bindings.
+    /// Ctrl/Shift+Insert and Shift+Delete pairs and the terminal's
+    /// Ctrl+Shift+C/V on Windows and Linux). They are bound in the input's
+    /// own context, so they win over app-wide bindings on the same keys;
+    /// install them with the app's other bindings.
     pub fn key_bindings() -> Vec<KeyBinding> {
         let primary = if cfg!(target_os = "macos") { "cmd" } else { "ctrl" };
         let mut bindings = vec![
@@ -88,6 +89,8 @@ impl TextInput {
                 KeyBinding::new("ctrl-insert", Copy, Some(CONTEXT)),
                 KeyBinding::new("shift-insert", Paste, Some(CONTEXT)),
                 KeyBinding::new("shift-delete", Cut, Some(CONTEXT)),
+                KeyBinding::new("ctrl-shift-c", Copy, Some(CONTEXT)),
+                KeyBinding::new("ctrl-shift-v", Paste, Some(CONTEXT)),
             ]);
         }
         bindings

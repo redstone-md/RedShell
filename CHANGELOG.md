@@ -43,7 +43,8 @@ other option; apart from these four, those values match the new defaults and can
   inactive panes dim.
 - Text fields behave like native ones: you can select with the mouse, a double-click or
   Shift with the arrows, delete whole words, and cut, copy and paste the selection, also with
-  `Ctrl+Insert` and `Shift+Insert`.
+  `Ctrl+Insert` and `Shift+Insert` and, on Windows and Linux, the terminal's `Ctrl+Shift+C` and
+  `Ctrl+Shift+V`.
 - New keys: `Ctrl+Shift+F` finds in the terminal and `F3` / `Shift+F3` step through the matches,
   `Ctrl+Alt+1`…`9` switch tabs on Windows and Linux, `Shift` with the wheel scrolls RedShell's
   own scrollback even while a program uses the mouse, and `Ctrl` with the wheel, `Ctrl++` or the
