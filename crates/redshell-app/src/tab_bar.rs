@@ -184,7 +184,7 @@ impl Workspace {
             .items_center()
             .gap(px(8.))
             .h(px(30.))
-            .flex_basis(TAB_MAX_WIDTH)
+            .w(TAB_MAX_WIDTH)
             .min_w(TAB_MIN_WIDTH)
             .pl(px(10.))
             .pr(px(6.))
