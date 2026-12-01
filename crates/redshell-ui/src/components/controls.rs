@@ -391,13 +391,14 @@ pub fn setting_row(
                 .flex()
                 .flex_col()
                 .flex_1()
+                .min_w_0()
                 .gap(px(2.))
                 .child(div().text_size(t.text_sm()).font_weight(FontWeight::MEDIUM).child(label.into()))
                 .children(description.map(|d| {
                     div().text_size(t.text_xs()).text_color(ui.muted_foreground).child(SharedString::from(d.to_owned()))
                 })),
         )
-        .child(control)
+        .child(div().flex_none().child(control))
         .into_any_element()
 }
 
