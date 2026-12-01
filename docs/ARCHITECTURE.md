@@ -32,6 +32,8 @@ redshell-app ──► redshell-ui ──► redshell-theme (feature "gpui")
   unit-testable without a GPU.
 * **`Multiplexer` × `MuxTarget`** (remote): *what* to run (tmux or screen argv) is kept separate
   from *where* to run it (locally, over SSH or through WSL). `MuxClient` combines them.
+  `MuxTarget::of_profile` reads where any tab's program runs from its profile; Paste Image
+  uploads clipboard images there (`upload`).
 * **`ControlClient`** (remote, `tmux_control`): a `tmux -C` client on any `MuxTarget`. It parses
   the control-mode stream, matches `%begin`/`%end` replies to commands, and routes `%output`
   straight from its reader thread into per-pane sinks, after replaying a `capture-pane` of the
