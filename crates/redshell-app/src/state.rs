@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use gpui::{App, BorrowAppContext, Global, Hsla, WindowAppearance};
+use gpui::{App, BorrowAppContext, Global, Hsla, WindowAppearance, WindowBackgroundAppearance};
 use redshell_agents::AgentRegistry;
 use redshell_core::settings::{AppearanceSettings, WindowBackground};
 use redshell_core::shell::local_shell_profile;
@@ -270,12 +270,36 @@ pub fn update_settings(cx: &mut App, f: impl FnOnce(&mut Settings)) {
     after_settings_change(cx);
 }
 
-/// Re-applies theme and keybindings, and repaints all windows.
+/// Re-applies theme, keybindings and the window background, and repaints all
+/// windows.
 pub fn after_settings_change(cx: &mut App) {
     apply_theme(cx);
     let keys = cx.global::<AppState>().settings.keybindings.clone();
     crate::commands::install_keybindings(cx, &keys);
+    apply_window_background(cx);
     cx.refresh_windows();
+}
+
+/// Applies `window_background` to every open window. Deferred, because a
+/// settings change usually comes from inside one of those windows' updates.
+fn apply_window_background(cx: &mut App) {
+    let background = window_background_appearance(cx.global::<AppState>().settings.appearance.window_background);
+    cx.defer(move |cx| {
+        for handle in cx.windows() {
+            if let Err(err) = handle.update(cx, |_, window, _| window.set_background_appearance(background)) {
+                log::warn!("cannot apply the window background: {err:#}");
+            }
+        }
+    });
+}
+
+/// The platform window background for a `window_background` setting.
+pub fn window_background_appearance(background: WindowBackground) -> WindowBackgroundAppearance {
+    match background {
+        WindowBackground::Opaque => WindowBackgroundAppearance::Opaque,
+        WindowBackground::Transparent => WindowBackgroundAppearance::Transparent,
+        WindowBackground::Blurred => WindowBackgroundAppearance::Blurred,
+    }
 }
 
 /// How opaque each surface of the window is painted: the one compositing
