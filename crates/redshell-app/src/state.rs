@@ -287,15 +287,19 @@ impl AppState {
     }
 
     /// Mutates the settings, sanitizes and saves them, and refreshes what
-    /// is derived from them.
-    pub fn update_settings(&mut self, f: impl FnOnce(&mut Settings)) {
+    /// is derived from them. Returns the settings from before.
+    pub fn update_settings(&mut self, f: impl FnOnce(&mut Settings)) -> Settings {
         let old = self.settings.clone();
         f(&mut self.settings);
         self.settings = std::mem::take(&mut self.settings).sanitized();
         if self.settings != old {
             self.save(&old);
         }
-        self.refresh_profiles();
+        // Only the shell settings change the profiles (searching PATH for shells).
+        if self.settings.terminal != old.terminal {
+            self.refresh_profiles();
+        }
+        old
     }
 
     /// Writes what changed since `old` into config.toml. While the file is
@@ -343,20 +347,63 @@ pub fn apply_theme(cx: &mut App) {
     cx.set_global(theme);
 }
 
-/// Mutates settings, saves them and re-applies everything that depends on them.
+/// Mutates settings, saves them and re-applies what depends on the parts
+/// that changed.
 pub fn update_settings(cx: &mut App, f: impl FnOnce(&mut Settings)) {
-    cx.update_global::<AppState, _>(|state, _| state.update_settings(f));
-    after_settings_change(cx);
+    let old = cx.update_global::<AppState, _>(|state, _| state.update_settings(f));
+    let changes = Reapply::between(&old, &cx.global::<AppState>().settings);
+    if changes != Reapply::NOTHING {
+        reapply(cx, changes);
+    }
 }
 
-/// Re-applies theme, keybindings, the window background and background
-/// update checks, and repaints all windows.
+/// Re-applies everything that depends on the settings: after loading or
+/// reloading them.
 pub fn after_settings_change(cx: &mut App) {
-    apply_theme(cx);
-    let keys = cx.global::<AppState>().settings.keybindings.clone();
-    crate::commands::install_keybindings(cx, &keys);
-    apply_window_background(cx);
-    crate::update::Updater::sync(cx);
+    reapply(cx, Reapply::EVERYTHING);
+}
+
+/// What a settings change has to apply again, beyond repainting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Reapply {
+    theme: bool,
+    keybindings: bool,
+    window_background: bool,
+    update_checks: bool,
+}
+
+impl Reapply {
+    const NOTHING: Self = Self { theme: false, keybindings: false, window_background: false, update_checks: false };
+    const EVERYTHING: Self = Self { theme: true, keybindings: true, window_background: true, update_checks: true };
+
+    fn between(old: &Settings, new: &Settings) -> Self {
+        if old == new {
+            return Self::NOTHING;
+        }
+        Self {
+            theme: old.appearance != new.appearance,
+            keybindings: old.keybindings != new.keybindings,
+            window_background: old.appearance.window_background != new.appearance.window_background,
+            update_checks: old.updates != new.updates,
+        }
+    }
+}
+
+/// Applies `changes` and repaints all windows.
+fn reapply(cx: &mut App, changes: Reapply) {
+    if changes.theme {
+        apply_theme(cx);
+    }
+    if changes.keybindings {
+        let keys = cx.global::<AppState>().settings.keybindings.clone();
+        crate::commands::install_keybindings(cx, &keys);
+    }
+    if changes.window_background {
+        apply_window_background(cx);
+    }
+    if changes.update_checks {
+        crate::update::Updater::sync(cx);
+    }
     cx.refresh_windows();
 }
 
@@ -540,6 +587,21 @@ mod tests {
         state.update_settings(|s| s.appearance.show_sidebar = false);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), format!("{mine}show_sidebar = false\n"));
         assert!(!state.poll_changes(), "our own write is not an outside edit");
+    }
+
+    #[test]
+    fn a_change_reapplies_only_what_depends_on_it() {
+        let old = Settings::default();
+        let mut new = old.clone();
+        assert_eq!(Reapply::between(&old, &new), Reapply::NOTHING);
+        new.terminal.copy_on_select = !new.terminal.copy_on_select;
+        assert_eq!(Reapply::between(&old, &new), Reapply::NOTHING);
+        new.appearance.font_size += 1.0;
+        assert_eq!(Reapply::between(&old, &new), Reapply { theme: true, ..Reapply::NOTHING });
+        new.appearance.window_background = WindowBackground::Blurred;
+        new.keybindings.insert("f2".into(), "tab.new".into());
+        let all_but_updates = Reapply { update_checks: false, ..Reapply::EVERYTHING };
+        assert_eq!(Reapply::between(&old, &new), all_but_updates);
     }
 
     #[test]
