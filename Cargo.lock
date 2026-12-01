@@ -4617,6 +4617,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "dirs 6.0.0",
+ "embed-resource",
  "env_logger",
  "futures",
  "gpui",
