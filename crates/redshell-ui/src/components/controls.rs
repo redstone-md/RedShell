@@ -5,11 +5,12 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClickEvent, ElementId, Entity, FontWeight, Pixels, SharedString, Window, anchored, deferred, div,
+    AnyElement, App, ClickEvent, DismissEvent, ElementId, Entity, FontWeight, Pixels, SharedString, Window, div, point,
     px,
 };
 
 use crate::components::icon::{Icon, IconName, IconSize};
+use crate::components::menu::{Menu, MenuEntry};
 use crate::styled::StyledExt;
 use crate::theme::{ThemeExt, alpha, space};
 
@@ -145,8 +146,7 @@ impl SelectOption {
 }
 
 /// Drop-down choice from a list too long for a [`Segmented`] control: a
-/// button showing the selected option that opens a menu of every option.
-/// A click outside the menu closes it.
+/// button showing the selected option that opens a [`Menu`] of every option.
 #[derive(IntoElement)]
 pub struct Select {
     id: ElementId,
@@ -166,60 +166,49 @@ impl Select {
         self
     }
 
-    fn set_open(open: &Entity<bool>, value: bool, cx: &mut App) {
-        open.update(cx, |o, cx| {
-            *o = value;
+    /// Opens the menu of `options` below the trigger and keeps it in `open`
+    /// until it is dismissed.
+    fn open_menu(
+        open: &Entity<Option<Entity<Menu>>>,
+        options: &[SelectOption],
+        selected: &SharedString,
+        handler: &Rc<Option<Handler<SharedString>>>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let menu = Menu::build(window, cx, |menu| {
+            options.iter().fold(menu.offset(point(px(0.), Self::TRIGGER_HEIGHT + space::S1)), |menu, option| {
+                let (handler, value) = (handler.clone(), option.value.clone());
+                menu.entry(
+                    MenuEntry::new(option.label.clone(), move |window, cx| {
+                        if let Some(h) = handler.as_ref() {
+                            h(value.clone(), window, cx)
+                        }
+                    })
+                    .detail(option.detail.clone())
+                    .checked(option.value == *selected),
+                )
+            })
+        });
+        let state = open.clone();
+        cx.subscribe(&menu, move |_, _: &DismissEvent, cx| {
+            state.update(cx, |open, cx| {
+                *open = None;
+                cx.notify();
+            })
+        })
+        .detach();
+        open.update(cx, |open, cx| {
+            *open = Some(menu);
             cx.notify();
         });
-    }
-
-    /// A menu row; picking it closes the menu and reports its value.
-    fn render_option(
-        ix: usize,
-        option: SelectOption,
-        active: bool,
-        open: Entity<bool>,
-        handler: Rc<Option<Handler<SharedString>>>,
-        cx: &App,
-    ) -> impl IntoElement + use<> {
-        let t = cx.theme();
-        let ui = *t.ui();
-        let value = option.value;
-        div()
-            .id(ix)
-            .flex()
-            .items_center()
-            .gap(space::S2)
-            .px(space::S2)
-            .py(space::S1_5)
-            .rounded(t.radius_sm())
-            .cursor_pointer()
-            .hover(move |s| s.bg(ui.accent).text_color(ui.accent_foreground))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .child(div().text_size(t.text_sm()).child(option.label))
-                    .children(option.detail.map(|d| {
-                        div().text_size(t.text_xs()).text_color(ui.muted_foreground).truncate_line().child(d)
-                    })),
-            )
-            .child(div().w(px(16.)).when(active, |d| d.child(Icon::new(IconName::Check).size(IconSize::Small))))
-            .on_click(move |_, window, cx| {
-                Self::set_open(&open, false, cx);
-                if let Some(h) = handler.as_ref() {
-                    h(value.clone(), window, cx)
-                }
-            })
     }
 }
 
 impl RenderOnce for Select {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let open = window.use_keyed_state(self.id.clone(), cx, |_, _| false);
-        let is_open = *open.read(cx);
+        let open = window.use_keyed_state(self.id.clone(), cx, |_, _| None::<Entity<Menu>>);
+        let menu = open.read(cx).clone();
         let t = cx.theme();
         let ui = *t.ui();
         let current =
@@ -239,44 +228,15 @@ impl RenderOnce for Select {
             .font_weight(FontWeight::MEDIUM)
             .cursor_pointer()
             .hover(move |s| s.bg(ui.accent).text_color(ui.accent_foreground))
-            .when(is_open, |d| d.bg(ui.accent))
+            .when(menu.is_some(), |d| d.bg(ui.accent))
             .child(div().max_w(px(240.)).truncate_line().child(current))
             .child(Icon::new(IconName::ChevronDown).size(IconSize::Small).color(ui.muted_foreground))
             // While the menu is open, a click anywhere (the trigger too) only closes it.
-            .when(!is_open, |d| {
-                let open = open.clone();
-                d.on_click(move |_, _, cx| Self::set_open(&open, true, cx))
+            .when(menu.is_none(), |d| {
+                let handler = Rc::new(self.handler);
+                let (options, selected) = (self.options, self.selected);
+                d.on_click(move |_, window, cx| Self::open_menu(&open, &options, &selected, &handler, window, cx))
             });
-        let menu = is_open.then(|| {
-            let handler = Rc::new(self.handler);
-            let items = self.options.into_iter().enumerate().map(|(ix, option)| {
-                let active = option.value == self.selected;
-                Self::render_option(ix, option, active, open.clone(), handler.clone(), cx)
-            });
-            let close = open.clone();
-            deferred(
-                anchored().snap_to_window_with_margin(px(8.)).child(
-                    div()
-                        .id("select-menu")
-                        .occlude()
-                        .mt(Self::TRIGGER_HEIGHT + px(4.))
-                        .min_w(px(220.))
-                        .max_w(px(420.))
-                        .max_h(px(320.))
-                        .overflow_y_scroll()
-                        .p(space::S1)
-                        .rounded(t.radius_md())
-                        .border_1()
-                        .border_color(ui.border)
-                        .bg(ui.popover)
-                        .text_color(ui.popover_foreground)
-                        .shadow_md()
-                        .on_mouse_down_out(move |_, _, cx| Self::set_open(&close, false, cx))
-                        .children(items),
-                ),
-            )
-            .with_priority(1)
-        });
         // The menu comes first so it lines up with the top of the trigger.
         div().id(self.id).flex().flex_col().items_end().children(menu).child(trigger)
     }
