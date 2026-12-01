@@ -185,9 +185,30 @@ impl Workspace {
     /// [`MuxTarget::poll_interval`]); `on_request` (the user just showed the
     /// section) also lists those never polled, such as WSL.
     pub(super) fn refresh_mux_sessions(&self, on_request: bool, cx: &mut Context<Self>) {
+        for (key, target, in_use) in self.mux_section_targets(cx) {
+            match target.poll_interval(in_use) {
+                _ if on_request => mux_listings::refresh(&key, cx),
+                Some(interval) => mux_listings::refresh_if_due(&key, interval, cx),
+                None => {}
+            }
+        }
+    }
+
+    /// Lists this computer's sessions now if the section shows them (WSL,
+    /// which the timer never lists, once as a window opens).
+    pub(super) fn list_local_mux_sessions(&self, cx: &mut Context<Self>) {
+        if self.mux_section_targets(cx).iter().any(|(key, ..)| key == "local") {
+            mux_listings::refresh("local", cx);
+        }
+    }
+
+    /// The targets the multiplexer section lists, as keys with their
+    /// target and whether they are in use: none while it is hidden, this
+    /// computer when its multiplexer is there, and the [`sidebar_hosts`].
+    fn mux_section_targets(&self, cx: &App) -> Vec<(String, MuxTarget, bool)> {
         let state = cx.global::<AppState>();
         if !state.settings.appearance.visible_sidebar_sections().contains(&SidebarSection::Multiplexer) {
-            return;
+            return Vec::new();
         }
         let local = state.local_mux();
         let local = local.locally_available().then(|| ("local".to_owned(), local.target, true));
@@ -195,14 +216,7 @@ impl Workspace {
             let key = host.key();
             Some((key.clone(), state.mux_client(&key)?.target, host.in_use))
         });
-        let targets: Vec<(String, MuxTarget, bool)> = local.into_iter().chain(hosts).collect();
-        for (key, target, in_use) in targets {
-            match target.poll_interval(in_use) {
-                _ if on_request => mux_listings::refresh(&key, cx),
-                Some(interval) => mux_listings::refresh_if_due(&key, interval, cx),
-                None => {}
-            }
-        }
+        local.into_iter().chain(hosts).collect()
     }
 
     /// The SSH hosts whose sessions the sidebar shows, see [`sidebar_hosts`].

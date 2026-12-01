@@ -201,7 +201,7 @@ impl Workspace {
         this.refresh_sidebar_data(cx);
         // A user who chose WSL for tmux gets its sessions listed once.
         if cfg!(windows) && cx.global::<AppState>().settings.multiplexer.windows_backend == WindowsMuxBackend::Wsl {
-            this.refresh_mux_sessions(true, cx);
+            this.list_local_mux_sessions(cx);
         }
         this
     }
