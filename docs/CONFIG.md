@@ -186,8 +186,9 @@ Releases are compared by version (`v0.0.10` is newer than `v0.0.9`). A pre-relea
 
 ## `[keybindings]`
 
-Keys use GPUI's syntax: `ctrl-shift-t`, `cmd-k cmd-t` for chords, `alt-1`, `f11`. The value is
-a command id, which the palette shows. An empty value removes a default binding.
+Keys use GPUI's syntax: `ctrl-shift-t`, `ctrl-alt-1`, `f11`, or `ctrl-k ctrl-t` for a chord. The value is
+a command id, which the palette shows. An empty value removes a default binding. A chord holds its
+first key back from the shell for up to a second, so the defaults use none.
 
 ```toml
 [keybindings]

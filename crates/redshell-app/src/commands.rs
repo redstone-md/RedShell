@@ -119,7 +119,7 @@ commands! {
     LaunchPalette => "palette.launch", "Launch", "Open Profile…", &["cmd-o"], &["ctrl-shift-o"];
     LaunchAgent => "agent.launch", "Launch", "Launch AI Agent…", &["cmd-shift-i"], &["ctrl-shift-i"];
     ConnectSsh => "ssh.connect", "Launch", "Connect to SSH Host…", &["cmd-shift-s"], &["ctrl-shift-s"];
-    SelectTheme => "theme.select", "Appearance", "Select Theme…", &["cmd-k cmd-t"], &["ctrl-k ctrl-t"];
+    SelectTheme => "theme.select", "Appearance", "Select Theme…", &[], &[];
     ImportTheme => "theme.import_clipboard", "Appearance", "Import tweakcn Theme from Clipboard", &[], &[];
     InsertSnippet => "snippet.insert", "Terminal", "Insert Snippet…", &["cmd-shift-e"], &["ctrl-shift-e"];
     SearchSessions => "session.search", "History", "Search All Sessions…", &["cmd-shift-f"], &["ctrl-shift-f"];
@@ -227,11 +227,14 @@ mod tests {
     const PLATFORMS: [Platform; 3] = [Platform::MacOs, Platform::Linux, Platform::Windows];
 
     #[test]
-    fn default_keys_never_collide() {
+    fn default_keys_are_single_keystrokes_that_never_collide() {
         for platform in PLATFORMS {
             let mut seen = BTreeMap::new();
             for c in COMMANDS {
                 for key in c.default_keys(platform) {
+                    // A chord would hold its first key back from the shell
+                    // until the chord times out.
+                    assert!(gpui::Keystroke::parse(key).is_ok(), "{platform:?}: `{key}` is not one keystroke");
                     if let Some(other) = seen.insert(*key, c.id) {
                         panic!("{platform:?}: `{key}` is bound to both {other} and {}", c.id);
                     }

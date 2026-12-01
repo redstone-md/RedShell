@@ -115,7 +115,7 @@ Linux and Windows use Ctrl+Shift so that plain Ctrl stays with the shell. On mac
 | Previous / next prompt | `Ctrl+Shift+Z` / `Ctrl+Shift+X` (macOS `⌘↑` / `⌘↓`) |
 | Zoom | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` |
 | Settings | `Ctrl+,` |
-| Theme picker | `Ctrl+K Ctrl+T` |
+| Theme picker | palette: *Select Theme…* (`theme.select`), or Settings → Appearance |
 | Quit | `Ctrl+Shift+Q` |
 
 You can rebind any key in `[keybindings]`. The palette lists every command id.
