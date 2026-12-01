@@ -1,56 +1,138 @@
+<div align="center">
+
+<img src="assets/icon/png/redshell-128.png" width="96" height="96" alt="RedShell icon">
+
 # RedShell
 
-A fast, modular terminal workspace written in Rust on [GPUI](https://www.gpui.rs/), the
-GPU-accelerated UI framework behind Zed.
+A fast terminal for Windows, Linux and macOS that remembers every session, brings your tabs back
+after a restart and keeps your SSH hosts, tmux sessions and AI coding agents a keystroke away.
 
-RedShell is a terminal emulator plus a session manager. It records every session so you can
-search and restore it later, opens SSH hosts and AI coding agents as tabs, manages tmux and
-screen sessions natively, and makes it hard to close something by accident.
+[![Release](https://img.shields.io/github/v/release/redstone-md/RedShell?include_prereleases&sort=semver)](https://github.com/redstone-md/RedShell/releases)
+[![CI](https://github.com/redstone-md/RedShell/actions/workflows/ci.yml/badge.svg)](https://github.com/redstone-md/RedShell/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/github/license/redstone-md/RedShell)](LICENSE)
 
-![RedShell main window: sidebar with sessions, shells, agents, SSH hosts and tmux, and a tab running git log and tests](docs/screenshots/main.png)
+</div>
 
-> **RU, коротко.** RedShell — лёгкий кроссплатформенный терминал на Rust + GPUI. Он побайтово
-> записывает каждую сессию в SQLite с полнотекстовым поиском и восстанавливает вкладки со
-> скроллбэком после перезапуска. Внутри — SSH-клиент (через системный OpenSSH и
-> `~/.ssh/config`), запуск AI-агентов (Claude Code, Codex, Gemini CLI, Aider и др.) и
-> нативное управление tmux/screen: локально, по SSH и через WSL на Windows. Есть плагины
-> (Rust, `plugin.toml` или хук-процесс на любом языке), темы shadcn/tweakcn (CSS вставляется
-> как есть) и защита от случайного закрытия: Enter и Esc в диалоге *отменяют*, подтверждение —
-> только кликом или Ctrl+Enter.
+![RedShell with three tabs in the title bar, a sidebar listing the open sessions, SSH hosts and tmux sessions, and a git log and a test run in ~/src/aurora](docs/screenshots/main.png)
 
----
+> **RU, коротко.** RedShell — быстрый кроссплатформенный терминал на Rust + GPUI. Он побайтово
+> записывает каждую сессию в SQLite с полнотекстовым поиском и после перезапуска возвращает
+> вкладки со скроллбэком, в том числе подключённые к tmux. Внутри — SSH (через системный OpenSSH
+> и `~/.ssh/config`), запуск AI-агентов (Claude Code, Codex, Gemini CLI, Aider и др.) и нативное
+> управление tmux/screen: локально, по SSH и через WSL на Windows. В Claude Code и Codex работает
+> выделение мышью, а скриншот из буфера обмена можно вставить агенту на SSH-сервере. Вкладки
+> живут в заголовке окна, боковая панель настраивается, `config.toml` правится на месте с
+> сохранением комментариев. Терминал спрашивает перед закрытием, только когда можно потерять
+> работу (Enter и Esc в диалоге *отменяют*), сам подхватывает интеграцию с bash, zsh, fish и
+> PowerShell и раз в день проверяет, не вышла ли новая версия. Есть плагины (Rust, `plugin.toml`
+> или хук-процесс на любом языке) и темы shadcn/tweakcn (CSS вставляется как есть).
 
-## Highlights
+## Why RedShell
 
-| | |
-|---|---|
-| **Fast, light** | GPU rendering through GPUI and alacritty's VT parser. PTY output coalesces into one repaint per frame. The release build uses LTO and is stripped. |
-| **History** | Every byte of output is stored with a timestamp in SQLite. Output, commands and titles are indexed with FTS5. You can view any past session read-only, restore it as a live tab with its scrollback, or export it as an [asciicast](https://docs.asciinema.org/manual/asciicast/v2/) file. Recordings are kept for 30 days by default; pinned sessions are kept until you delete them. |
-| **Restore** | Open tabs survive restarts, crashes and `kill -9`: they come back in the same directory with their scrollback replayed. Tabs attached to a tmux or screen session, natively or not, re-attach to it live. With `multiplexer.auto_attach_local`, every tab runs inside tmux. |
-| **Hard to close** | Closing a tab asks first while a program is running in it, and closing a window or quitting asks when more than one tab is open (all configurable). **Enter and Esc cancel.** You confirm only by clicking or pressing Ctrl/⌘+Enter, and you can also require typing a word. A pane closes when its program exits cleanly and stays open to show the error when it fails; closing the last tab closes the window, as in other terminals. |
-| **SSH** | Hosts come from `~/.ssh/config` and `[[ssh.hosts]]`. RedShell drives the system OpenSSH, so agent forwarding, FIDO keys, ProxyJump and ControlMaster all work. A host can auto-attach to a remote tmux or screen session. |
-| **tmux / screen** | A native manager lists, attaches, creates and kills sessions and shows tmux windows. It works locally, on any SSH host, and on Windows through a native tmux build or WSL. |
-| **Native tmux** | *Attach tmux Session Natively…* (or *Open as tabs* in the manager) drives tmux through control mode (`tmux -C`), like iTerm2: every tmux window becomes a RedShell tab and every pane a native pane with its own scrollback, search and history recording. Splits follow tmux's layout, and splitting a native pane splits it in tmux. Closing a tab asks whether to detach (the default, the window keeps running) or kill the tmux window; quitting RedShell or losing the connection only detaches. Needs tmux 3.2 or newer; over SSH it needs key or agent authentication. |
-| **AI agents** | Claude Code, Codex CLI, Gemini CLI, Copilot CLI, opencode, Aider, Cursor Agent, Qwen Code, Goose and Crush are detected on `PATH` and start in the current tab's folder. Add your own with `[[agents.custom]]`. |
-| **Plugins** | Rust `Plugin` trait, declarative `plugin.toml` (commands, profiles, themes, snippets), and hook processes in any language that speak JSON lines. |
-| **Themes** | The UI uses shadcn/ui tokens, so any [tweakcn](https://tweakcn.com) CSS export works as-is: drop the file into `themes/` or use *Import tweakcn Theme from Clipboard*. The theme picker previews live. Built in: RedShell (light and dark), Neutral, Nebula, Catppuccin Mocha, Tokyo Night, Nord, Gruvbox, Rosé Pine, Solarized Light. |
-| **Customisable** | Fonts, line height, padding, cursor, opacity, transparent or blurred window, background image, tab bar position, sidebar, status bar and every keybinding. `config.toml` hot-reloads. |
-| **Cross-platform** | Linux (X11 and Wayland), macOS, Windows (ConPTY). |
+Most terminals forget everything the moment you close a tab. RedShell records every session to a
+local database, so you can find what a command printed last week, replay it, or reopen it as a
+live tab with its scrollback, and the tabs you had open come back after a restart or a crash. It
+also gathers what you would otherwise juggle in separate windows: the SSH hosts from your
+`~/.ssh/config`, tmux and screen sessions on any machine, and AI coding agents such as Claude Code
+and Codex, which open as ordinary tabs in the folder you are working in. It is written in Rust on
+[GPUI](https://www.gpui.rs/), the GPU-accelerated UI framework behind Zed, on top of alacritty's
+VT parser, so it starts quickly and stays light.
 
-## Screenshots
+## Features
 
-| | |
-|---|---|
-| ![Split panes](docs/screenshots/splits.png) | ![Command palette](docs/screenshots/palette.png) |
-| **Split panes** | **Command palette** |
-| ![Theme grid in Settings](docs/screenshots/themes.png) | ![Full-text search across all recorded sessions](docs/screenshots/search.png) |
-| **Themes** | **Search across sessions** |
-| ![tmux session manager](docs/screenshots/mux.png) | ![In-pane find with highlighted matches](docs/screenshots/find.png) |
-| **tmux / screen manager** | **Find in terminal** |
-| ![RedShell Light theme with split panes](docs/screenshots/light.png) | |
-| **Light theme** | |
+### Every session, searchable
 
-Screenshots are taken headlessly with [`scripts/screenshot.sh`](scripts/screenshot.sh).
+Every byte a program prints is stored with a timestamp in SQLite, and the output, commands and tab
+titles are indexed for full-text search. *Search All Sessions* finds a line across everything you
+have run, and from a result you can view the recording read-only, restore it as a live tab with
+its scrollback, open it in a new window or export it as an
+[asciicast](https://docs.asciinema.org/manual/asciicast/v2/) file. Recordings are kept for 30
+days by default, and pinned sessions stay until you delete them.
+
+![Search across all recorded sessions for "deploy", with live and ended sessions and the commands and output that matched](docs/screenshots/search.png)
+
+### Tabs and panes that come back
+
+Tabs sit in the title bar and share its width like browser tabs, shrinking as you open more and
+showing short paths with `~` for your home folder. Split a tab into panes, drag the line between
+them to resize, and double-click it to make them equal again. Right-click a tab to rename,
+duplicate or split it, or to close it, the other tabs or the tabs to its right.
+
+Open tabs survive restarts, crashes and `kill -9`: they come back in the same folder with their
+scrollback replayed, and tabs attached to a tmux or screen session re-attach to it live. The
+window itself reopens with the size and position you left it at.
+
+![A tab split into three panes: a git log on the left, a test run on the right and a deploy below it](docs/screenshots/splits.png)
+
+<p>
+<img src="docs/screenshots/tab-menu.png" width="49%" alt="The right-click menu of a tab with Rename, Duplicate, Split Right, Split Down, Close, Close Other Tabs and Close Tabs to the Right">
+<img src="docs/screenshots/palette.png" width="49%" alt="The command palette filtered to the two split commands and their keys">
+</p>
+
+Every command, with its key, is in the command palette, and the sidebar lists your open sessions
+and SSH hosts. In Settings you can add shells, agents, tmux and screen sessions and recent history
+to the sidebar, and you can drag its edge to make it wider or hide it with the button in the title
+bar.
+
+### SSH, tmux and screen
+
+Hosts come from `~/.ssh/config` and `[[ssh.hosts]]`. RedShell drives the system OpenSSH, so agent
+forwarding, FIDO keys, ProxyJump and ControlMaster all work, and a host can drop you straight into
+a remote tmux or screen session. The session manager lists, attaches, creates and kills sessions
+on this computer, on any SSH host and, on Windows, through a native tmux build or WSL.
+
+*Attach tmux Session Natively…*, or *Open as tabs* in the manager, drives tmux through control
+mode (`tmux -C`) the way iTerm2 does: every tmux window becomes a RedShell tab and every pane a
+native pane with its own scrollback, search and history. Splits follow tmux's layout, splitting a
+native pane splits it in tmux, and closing a tab asks whether to detach (the default) or kill the
+tmux window. After a restart RedShell attaches to the same sessions again, and if one has ended
+in the meantime it tells you instead of creating a new one. Native attach needs tmux 3.2 or newer,
+and over SSH it needs key or agent authentication.
+
+![The tmux session manager with the local computer and three SSH hosts as targets, and three sessions with their windows](docs/screenshots/mux.png)
+
+### Made for AI coding agents
+
+Claude Code, Codex CLI, Gemini CLI, GitHub Copilot CLI, opencode, Aider, Cursor Agent, Qwen Code,
+Goose and Crush are found on `PATH` and start in the current tab's folder, and `[[agents.custom]]`
+adds your own. Selecting text works in them as you would expect: the selection stays put while the
+agent repaints its screen, and mouse drags reach agents that track the mouse themselves. When an
+agent runs on an SSH host, *Paste Image* uploads a screenshot from your clipboard and types its
+path into the prompt, [as described below](#pasting-images-into-remote-agents).
+
+### Asks before you lose work
+
+Closing a tab asks while a program is running in it, and closing a window or quitting asks when
+more than one tab is open or a program is running. In these dialogs **Enter and Esc cancel**: you
+confirm by clicking or with Ctrl+Enter (⌘+Enter on macOS), and you can also require typing a word.
+A pane closes by itself when its program exits successfully and stays open to show the error when
+it fails, and closing the last tab closes the window, as in other terminals. All of this can be
+changed in `[safety]` and `terminal.close_on_exit`.
+
+### Find in the terminal
+
+Find highlights every match in the pane's scrollback and steps through them, with switches for
+case and regular expressions.
+
+![Find in the terminal with "auth" highlighted seven times in a git log and a test run](docs/screenshots/find.png)
+
+### Themes and settings
+
+The interface uses shadcn/ui tokens, so any [tweakcn](https://tweakcn.com) CSS export works as it
+is: drop the file into `themes/` or use *Import tweakcn Theme from Clipboard*, and the theme picker
+previews it live. RedShell ships with RedShell (light and dark), Neutral (light and dark), Nebula,
+Catppuccin Mocha, Tokyo Night, Nord, Gruvbox, Rosé Pine and Solarized Light, and it can follow
+your system's light or dark mode with a theme for each.
+
+The Settings panel covers fonts, weight and letter spacing, line height, padding, the cursor, a
+transparent or blurred window, a background image, the tab bar and sidebar, the shell, safety,
+history and keybindings. It writes only the options you change into `config.toml`, keeping your
+comments and the order of your keys, and edits you make to the file by hand apply as soon as you
+save it. Zoom applies to the current window and leaves your configured font size alone.
+
+![The theme grid in Settings, with the option to match the system appearance](docs/screenshots/themes.png)
+
+![The RedShell Light theme with a tab split into two panes](docs/screenshots/light.png)
 
 ## Install
 
@@ -103,57 +185,67 @@ cargo run --release            # binary: target/release/redshell
 cargo test --workspace         # unit and integration tests (PTY, SQLite, tmux, plugins)
 ```
 
-macOS needs Xcode command-line tools. Windows needs the MSVC toolchain.
+macOS needs Xcode command-line tools. Windows needs the MSVC toolchain. The Rust version is pinned
+in [`rust-toolchain.toml`](rust-toolchain.toml).
 
 `REDSHELL_HOME=/some/dir` keeps config and data in one folder, which is useful for portable
 installs and testing.
 
-## Default keys
+## Keyboard shortcuts
 
-Linux and Windows use Ctrl+Shift so that plain Ctrl stays with the shell. On macOS, read
-`ctrl-shift` as `⌘`. Windows also follows Windows Terminal for the clipboard: `Ctrl+C` copies
-the selection, or interrupts the program when nothing is selected, and `Ctrl+V` pastes.
+On Windows and Linux RedShell's own keys use Ctrl+Shift or Ctrl+Alt, so that plain Ctrl and Alt
+keys such as Ctrl+K, Ctrl+R and Alt+1 stay with the shell. Windows follows Windows Terminal for the
+clipboard: Ctrl+C copies when text is selected and interrupts the program otherwise, and Ctrl+V
+pastes.
 
-| Action | Key |
-|---|---|
-| Command palette | `Ctrl+Shift+P` |
-| Open profile (shell, agent, SSH, plugin) | `Ctrl+Shift+O` |
-| Launch AI agent / connect SSH | `Ctrl+Shift+I` / `Ctrl+Shift+S` |
-| Search all sessions | `Ctrl+Shift+Alt+F` (macOS `⌘⇧F`) |
-| Session history | `Ctrl+Shift+H` |
-| In history / search: pin, open in new window, delete | `Alt+P` / `Alt+Enter` / `Shift+Delete` |
-| tmux / screen manager | `Ctrl+Shift+M` |
-| Attach tmux natively | palette: *Attach tmux Session Natively…* (`mux.attach_native`) |
-| New / close tab | `Ctrl+Shift+T` / `Ctrl+Shift+W` |
-| Split right / down | `Ctrl+Shift+D` / `Ctrl+Shift+Alt+D` |
-| Next / previous pane | `Ctrl+Shift+]` / `Ctrl+Shift+[` |
-| Go to tab N | `Ctrl+Alt+1…9` (macOS `⌘1…9`); 9 is the last tab |
-| Copy / paste | `Ctrl+Shift+C` / `Ctrl+Shift+V`, or `Ctrl+Insert` / `Shift+Insert` (Windows also `Ctrl+C` / `Ctrl+V`) |
-| Paste image into an agent on an SSH host | `Ctrl+V` (Windows `Alt+V`), see [below](#pasting-images-into-remote-agents) |
-| Find in terminal | `Ctrl+Shift+F` (macOS `⌘F`); `Enter` / `Shift+Enter` or `F3` / `Shift+F3` (macOS `⌘G` / `⌘⇧G`) older / newer match while the bar is open, `Alt+C` case, `Alt+R` regex, `Esc` close |
-| Open link (URL or OSC 8 hyperlink) | `Ctrl`+click, underlined while `Ctrl` is held (macOS `⌘`) |
-| Previous / next prompt | `Ctrl+Shift+Z` / `Ctrl+Shift+X` (macOS `⌘↑` / `⌘↓`) |
-| Zoom | `Ctrl+=` (also `Ctrl++` and numpad `+`) / `Ctrl+-` / `Ctrl+0`, or `Ctrl`+wheel |
-| Settings | `Ctrl+,` |
-| Theme picker | palette: *Select Theme…* (`theme.select`), or Settings → Appearance |
-| Quit | `Ctrl+Shift+Q` |
+| Action | Windows | Linux | macOS |
+|---|---|---|---|
+| Command palette | `Ctrl+Shift+P` | `Ctrl+Shift+P` | `⌘⇧P` |
+| Open a profile (shell, agent, SSH host, plugin) | `Ctrl+Shift+O` | `Ctrl+Shift+O` | `⌘O` |
+| Launch an AI agent | `Ctrl+Shift+I` | `Ctrl+Shift+I` | `⌘⇧I` |
+| Connect to an SSH host | `Ctrl+Shift+S` | `Ctrl+Shift+S` | `⌘⇧S` |
+| tmux / screen sessions | `Ctrl+Shift+M` | `Ctrl+Shift+M` | `⌘⇧M` |
+| New tab / close tab | `Ctrl+Shift+T` / `Ctrl+Shift+W` | `Ctrl+Shift+T` / `Ctrl+Shift+W` | `⌘T` / `⌘W` |
+| Rename tab | `Ctrl+Shift+R` | `Ctrl+Shift+R` | `⌘⇧R` |
+| Next / previous tab | `Ctrl+Tab` / `Ctrl+Shift+Tab` | `Ctrl+Tab` / `Ctrl+Shift+Tab` | `⌘⇧]` / `⌘⇧[` |
+| Go to tab 1…8 / last tab | `Ctrl+Alt+1…8` / `Ctrl+Alt+9` | `Ctrl+Alt+1…8` / `Ctrl+Alt+9` | `⌘1…8` / `⌘9` |
+| Move tab left / right | `Ctrl+Shift+PgUp` / `PgDn` | `Ctrl+Shift+PgUp` / `PgDn` | none |
+| Split right / down | `Ctrl+Shift+D` / `Ctrl+Shift+Alt+D` | `Ctrl+Shift+D` / `Ctrl+Shift+Alt+D` | `⌘D` / `⌘⇧D` |
+| Next / previous pane | `Ctrl+Shift+]` / `Ctrl+Shift+[` | `Ctrl+Shift+]` / `Ctrl+Shift+[` | `⌘]` / `⌘[` |
+| Close pane | `Ctrl+Shift+Alt+W` | `Ctrl+Shift+Alt+W` | `⌘⌥W` |
+| Copy | `Ctrl+C` with a selection, `Ctrl+Shift+C`, `Ctrl+Insert` | `Ctrl+Shift+C`, `Ctrl+Insert` | `⌘C` |
+| Paste | `Ctrl+V`, `Ctrl+Shift+V`, `Shift+Insert` | `Ctrl+Shift+V`, `Shift+Insert` | `⌘V` |
+| Paste an image into an agent on an SSH host | `Alt+V` | `Ctrl+V` | `Ctrl+V` |
+| Select all | `Ctrl+Shift+A` | `Ctrl+Shift+A` | `⌘A` |
+| Find in the terminal | `Ctrl+Shift+F` | `Ctrl+Shift+F` | `⌘F` |
+| Older / newer match | `F3` / `Shift+F3` | `F3` / `Shift+F3` | `⌘G` / `⌘⇧G` |
+| Search all sessions | `Ctrl+Shift+Alt+F` | `Ctrl+Shift+Alt+F` | `⌘⇧F` |
+| Session history | `Ctrl+Shift+H` | `Ctrl+Shift+H` | `⌘⇧H` |
+| Insert a snippet | `Ctrl+Shift+E` | `Ctrl+Shift+E` | `⌘⇧E` |
+| Previous / next prompt | `Ctrl+Shift+Z` / `Ctrl+Shift+X` | `Ctrl+Shift+Z` / `Ctrl+Shift+X` | `⌘↑` / `⌘↓` |
+| Clear scrollback | `Ctrl+Shift+K` | `Ctrl+Shift+K` | `⌘K` |
+| Scroll a page up / down | `Shift+PgUp` / `Shift+PgDn` | `Shift+PgUp` / `Shift+PgDn` | `⇧PgUp` / `⇧PgDn` |
+| Scroll to the top / bottom | `Ctrl+Shift+Home` / `End` | `Ctrl+Shift+Home` / `End` | `⌘Home` / `⌘End` |
+| Zoom in / out / reset | `Ctrl+=` or `Ctrl++` / `Ctrl+-` / `Ctrl+0` | `Ctrl+=` or `Ctrl++` / `Ctrl+-` / `Ctrl+0` | `⌘=` / `⌘-` / `⌘0` |
+| Toggle the sidebar | `Ctrl+Shift+B` | `Ctrl+Shift+B` | `⌘B` |
+| Full screen | `F11` | `F11` | `⌃⌘F` |
+| Settings | `Ctrl+,` | `Ctrl+,` | `⌘,` |
+| New window | `Ctrl+Shift+N` | `Ctrl+Shift+N` | `⌘N` |
+| Quit | `Ctrl+Shift+Q` | `Ctrl+Shift+Q` | `⌘Q` |
 
-You can rebind any key in `[keybindings]`. The palette lists every command id.
+Zooming also works with `Ctrl` (`⌘` on macOS) and the numpad `+` and `-` keys. In the find bar, `Enter`
+and `Shift+Enter` step to the older and newer match, `Alt+C` toggles case, `Alt+R` regular
+expressions and `Esc` closes it. In session history and search, `Alt+P` pins a session,
+`Alt+Enter` opens it in a new window, `Shift+Delete` deletes it and `Ctrl+Enter` (`⌘Enter`)
+restores it as a live tab. Commands without a default key, such as *Select Theme…* and *Attach
+tmux Session Natively…*, are in the palette, and you can rebind any command in `[keybindings]`;
+the palette shows every command id.
 
-With the mouse, drag the line between split panes to resize them; double-click it to make the
-panes equal again. Drag tabs to reorder them, hover a tab for its full title and folder, and
-middle-click a tab to close it (with the usual confirmation). Right-click a tab to rename,
-duplicate or split it, or to close it, the other tabs or the tabs to its right; closing several
-tabs asks once.
-
-RedShell opens where you left it: the size, position and maximised or full-screen state of the
-last window you closed are kept in `data/window.json`, and a new window opens slightly offset
-from the one you opened it from.
-
-In the terminal, drag to select text (double-click selects a word, triple-click a line), right-click
-to copy the selection or paste when there is none, and middle-click to paste. The selection stays
-put while programs redraw and clears when you click or type. Programs that use the mouse
-themselves, such as Claude Code, vim or htop, receive left clicks, drags and the wheel instead; hold
+With the mouse, drag tabs to reorder them, hover a tab for its full title and folder, double-click
+it to rename it and middle-click it to close it (with the usual confirmation). In the terminal,
+drag to select text (double-click selects a word, triple-click a line), right-click to copy the
+selection or paste when there is none, and middle-click to paste. Programs that use the mouse
+themselves, such as Claude Code, vim or htop, receive clicks, drags and the wheel instead; hold
 `Shift` (on macOS also `Option`) to select text in them as usual, and `Shift` with the wheel to
 scroll RedShell's own scrollback. `Ctrl` with the wheel changes the font size.
 
@@ -194,19 +286,28 @@ When a shell starts with arguments of your own (say `bash --norc`), source the s
 [ -n "$REDSHELL_SESSION" ] && source ~/RedShell/shell-integration/redshell.bash
 ```
 
-## Documentation
+## Configuration
 
-* [Configuration reference](docs/CONFIG.md)
-* [Writing plugins](docs/PLUGINS.md), with a full example in [`examples/plugins/hello`](examples/plugins/hello)
-* [Architecture](docs/ARCHITECTURE.md)
+RedShell reads `config.toml` from `~/.config/redshell` on Linux,
+`~/Library/Application Support/redshell` on macOS and `%APPDATA%\redshell` on Windows, and writes
+a commented template there on first start. Every key is optional. The [configuration reference](docs/CONFIG.md)
+describes each section, from fonts and the sidebar to safety, history, SSH hosts, agents, update
+checks and keybindings, along with how to write your own themes.
 
-## Workspace layout
+## Plugins
+
+Plugins add commands, launch profiles, themes and snippets. They can be written against the Rust
+`Plugin` trait, declared in a `plugin.toml` file, or run as a hook process in any language that
+speaks JSON lines. [Writing plugins](docs/PLUGINS.md) walks through all three, with a full example
+in [`examples/plugins/hello`](examples/plugins/hello).
+
+## Project layout
 
 ```
 crates/
   redshell-core      settings, Launchable/LaunchProfile, commands, events, fuzzy matcher
   redshell-theme     shadcn token model, tweakcn CSS importer (oklch/hsl/hex), registry
-  redshell-terminal  PTY + VT engine, input/mouse encoding, render snapshots, OSC 7/133
+  redshell-terminal  PTY + VT engine, input/mouse encoding, render snapshots, OSC 7/9;9/133
   redshell-history   SQLite + FTS5 recorder, search, restore, asciicast export
   redshell-remote    SSH profiles, ~/.ssh/config, tmux/screen over local/SSH/WSL
   redshell-agents    AI agent detection and launch profiles
@@ -214,6 +315,9 @@ crates/
   redshell-ui        shadcn-style GPUI components (Button, Input, Modal, Toast, …) and Lucide icons
   redshell-app       the application (workspace, terminal view, palette, settings)
 ```
+
+[Architecture](docs/ARCHITECTURE.md) explains how the crates fit together. Screenshots are taken
+headlessly with [`scripts/screenshot.sh`](scripts/screenshot.sh).
 
 ## License
 
