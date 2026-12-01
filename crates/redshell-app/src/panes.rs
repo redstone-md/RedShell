@@ -3,9 +3,15 @@
 //! The tree is generic over its leaf so the layout logic (splitting,
 //! closing, resizing) is plain data and unit-tested without a window.
 //! Every split keeps one size ratio per child; ratios sum to 1.
+//!
+//! A tree of session ids is what is saved at exit to bring a tab's layout
+//! back (see `restore`), so the tree serialises with serde.
+
+use serde::{Deserialize, Serialize};
 
 /// Direction children of a split are laid out in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Axis {
     /// Side by side (a vertical divider between children).
     Horizontal,
@@ -16,10 +22,77 @@ pub enum Axis {
 /// Smallest share a pane can be dragged down to.
 pub const MIN_RATIO: f32 = 0.05;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PaneNode<L> {
     Leaf(L),
     Split { axis: Axis, children: Vec<PaneNode<L>>, ratios: Vec<f32> },
+}
+
+impl<L> PaneNode<L> {
+    /// The same layout with every leaf turned into `f(leaf)`, in reading order.
+    pub fn map<M>(self, mut f: impl FnMut(L) -> M) -> PaneNode<M> {
+        self.map_with(&mut f)
+    }
+
+    fn map_with<M>(self, f: &mut dyn FnMut(L) -> M) -> PaneNode<M> {
+        match self {
+            PaneNode::Leaf(l) => PaneNode::Leaf(f(l)),
+            PaneNode::Split { axis, children, ratios } => {
+                PaneNode::Split { axis, children: children.into_iter().map(|c| c.map_with(f)).collect(), ratios }
+            }
+        }
+    }
+
+    /// The layout with every leaf turned into `f(leaf)`, without the leaves
+    /// it gives `None` for. The rest of a split share a dropped pane's space
+    /// in proportion, and a split left with one pane becomes that pane.
+    /// `None` when no leaf is left.
+    pub fn filter_map<M>(self, mut f: impl FnMut(L) -> Option<M>) -> Option<PaneNode<M>> {
+        self.filter_map_with(&mut f)
+    }
+
+    fn filter_map_with<M>(self, f: &mut dyn FnMut(L) -> Option<M>) -> Option<PaneNode<M>> {
+        let (axis, children, ratios) = match self {
+            PaneNode::Leaf(l) => return f(l).map(PaneNode::Leaf),
+            PaneNode::Split { axis, children, ratios } => (axis, children, ratios),
+        };
+        let (mut kept, mut shares) = (Vec::new(), Vec::new());
+        for (child, share) in children.into_iter().zip(ratios) {
+            match child.filter_map_with(f) {
+                None => {}
+                // A collapsed child with this split's axis merges into it.
+                Some(PaneNode::Split { axis: inner, children, ratios }) if inner == axis => {
+                    kept.extend(children);
+                    shares.extend(ratios.into_iter().map(|r| r * share));
+                }
+                Some(child) => {
+                    kept.push(child);
+                    shares.push(share);
+                }
+            }
+        }
+        if kept.len() < 2 {
+            return kept.pop();
+        }
+        let total: f32 = shares.iter().sum();
+        Some(PaneNode::Split { axis, children: kept, ratios: shares.into_iter().map(|r| r / total).collect() })
+    }
+
+    /// Whether every split has two or more children, each with a finite,
+    /// positive share: what the layout code relies on. A tree read back from
+    /// disk is checked before it is used.
+    pub fn is_sound(&self) -> bool {
+        match self {
+            PaneNode::Leaf(_) => true,
+            PaneNode::Split { children, ratios, .. } => {
+                children.len() >= 2
+                    && ratios.len() == children.len()
+                    && ratios.iter().all(|r| r.is_finite() && *r > 0.0)
+                    && children.iter().all(Self::is_sound)
+            }
+        }
+    }
 }
 
 impl<L: Clone + PartialEq> PaneNode<L> {
@@ -310,6 +383,83 @@ mod tests {
         assert!(n.replace(&2, 7));
         assert_eq!(n.leaves(), vec![1, 7]);
         assert!(close(&ratios(&n), &[0.3, 0.7]));
+    }
+
+    /// H[1, V[2, 3]] with the vertical split dragged to 0.8 / 0.2.
+    fn three_panes() -> Node {
+        let mut n = Node::Leaf(1);
+        n.split(&1, 2, Axis::Horizontal);
+        n.split(&2, 3, Axis::Vertical);
+        n.move_divider(&[1], 0, 0.8);
+        n
+    }
+
+    #[test]
+    fn layout_round_trips_through_json() {
+        let n = three_panes();
+        let json = serde_json::to_string(&n).unwrap();
+        let back: Node = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, n);
+        assert!(back.is_sound());
+    }
+
+    #[test]
+    fn map_keeps_the_layout() {
+        let n = three_panes().map(|l| l * 10);
+        assert_eq!(n.leaves(), vec![10, 20, 30]);
+        assert_eq!(n.map(|l| l / 10), three_panes());
+    }
+
+    /// Keeps the leaves `keep` accepts.
+    fn keep(n: Node, keep: impl Fn(u32) -> bool) -> Option<Node> {
+        n.filter_map(|l| keep(l).then_some(l))
+    }
+
+    #[test]
+    fn filter_map_drops_leaves_and_collapses() {
+        // 2 goes and V[3] collapses into H[1, 3]; 3 keeps the whole half.
+        let n = keep(three_panes(), |l| l != 2).unwrap();
+        assert_eq!(n.leaves(), vec![1, 3]);
+        assert!(matches!(&n, PaneNode::Split { axis: Axis::Horizontal, .. }));
+        assert!(close(&ratios(&n), &[0.5, 0.5]));
+        assert!(n.is_sound());
+
+        // 1 goes and the vertical split is all that is left, sizes intact.
+        let n = keep(three_panes(), |l| l != 1).unwrap();
+        assert!(matches!(&n, PaneNode::Split { axis: Axis::Vertical, .. }));
+        assert!(close(&ratios(&n), &[0.8, 0.2]));
+
+        assert_eq!(keep(three_panes(), |l| l == 3), Some(Node::Leaf(3)));
+        assert_eq!(keep(three_panes(), |_| true), Some(three_panes()));
+        assert_eq!(keep(three_panes(), |_| false), None);
+        assert_eq!(three_panes().filter_map(|l| (l != 2).then(|| l * 10)).unwrap().leaves(), vec![10, 30]);
+    }
+
+    #[test]
+    fn filter_map_shares_space_in_proportion_and_merges_same_axis_splits() {
+        // H[1, V[2, H[3, 4]]]: without 2, H[3, 4] joins the outer split.
+        let mut n = Node::Leaf(1);
+        n.split(&1, 2, Axis::Horizontal);
+        n.split(&2, 3, Axis::Vertical);
+        n.split(&3, 4, Axis::Horizontal);
+        let n = keep(n, |l| l != 2).unwrap();
+        assert_eq!(n.leaves(), vec![1, 3, 4]);
+        assert!(close(&ratios(&n), &[0.5, 0.25, 0.25]));
+
+        let mut n = Node::Leaf(1);
+        n.split(&1, 2, Axis::Horizontal);
+        n.split(&2, 3, Axis::Horizontal);
+        let n = keep(n, |l| l != 3).unwrap();
+        assert!(close(&ratios(&n), &[2.0 / 3.0, 1.0 / 3.0]));
+    }
+
+    #[test]
+    fn unsound_layouts_are_recognised() {
+        let split = |children: Vec<Node>, ratios: Vec<f32>| Node::Split { axis: Axis::Vertical, children, ratios };
+        assert!(!split(vec![Node::Leaf(1), Node::Leaf(2)], vec![1.0]).is_sound());
+        assert!(!split(vec![Node::Leaf(1)], vec![1.0]).is_sound());
+        assert!(!split(vec![Node::Leaf(1), Node::Leaf(2)], vec![0.5, f32::NAN]).is_sound());
+        assert!(!split(vec![Node::Leaf(1), split(vec![], vec![])], vec![0.5, 0.5]).is_sound());
     }
 
     #[test]
