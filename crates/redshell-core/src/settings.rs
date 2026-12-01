@@ -110,6 +110,7 @@ impl SidebarSection {
 
 /// Reads `sidebar_sections` leniently: names this version doesn't know (say,
 /// from a newer config) and repeats are dropped instead of failing the file.
+/// Saving a change keeps the unknown names in the file.
 fn sidebar_sections<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<SidebarSection>, D::Error> {
     let mut out = Vec::new();
     for name in Vec::<String>::deserialize(d)? {

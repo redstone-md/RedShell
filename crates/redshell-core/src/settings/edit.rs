@@ -76,6 +76,10 @@ fn patch_value(
     {
         return patch_array_of_tables(tables, old, new);
     }
+    if let (Some(array), Some(Value::Array(old)), Value::Array(new)) = (item.as_array(), old, new) {
+        let kept = with_unknown_names(array, old, new);
+        return replace(item, &Value::Array(kept));
+    }
     replace(item, new)
 }
 
@@ -127,6 +131,23 @@ fn distinct_names(entries: &[Value]) -> Option<Vec<&str>> {
     let names: Vec<&str> = entries.iter().map(|e| e.get("name")?.as_str()).collect::<Option<_>>()?;
     let distinct = names.iter().enumerate().all(|(i, name)| !names[..i].contains(name));
     distinct.then_some(names)
+}
+
+/// `new` plus the strings of the file's list that the loaded settings lack:
+/// names only a newer version knows, dropped on load (an unknown sidebar
+/// section). Each stays after the element it followed in the file.
+fn with_unknown_names(file: &toml_edit::Array, old: &[Value], new: &[Value]) -> Vec<Value> {
+    let mut out = new.to_vec();
+    let mut insert_at = 0;
+    for name in file.iter().filter_map(|v| v.as_str()).map(|s| Value::String(s.to_owned())) {
+        if let Some(i) = out.iter().position(|v| *v == name) {
+            insert_at = i + 1;
+        } else if !old.contains(&name) {
+            out.insert(insert_at, name);
+            insert_at += 1;
+        }
+    }
+    out
 }
 
 /// Replaces a value, keeping the spacing and end-of-line comment around it.
@@ -341,6 +362,20 @@ mod tests {
             "[[ssh.hosts]]\n# one\nname = \"a\"\nhost = \"1\"\n\n[[ssh.hosts]]\n# two\nname = \"b\"\nhost = \"2\"\n";
         let out = edited(text, |s| s.ssh.hosts[1].name = "c".into());
         assert_eq!(out, text.replace("\"b\"", "\"c\""));
+    }
+
+    #[test]
+    fn list_names_unknown_to_this_version_survive_a_change() {
+        let text = "[appearance]\nsidebar_sections = [\"sessions\", \"widgets\", \"hosts\"]\n";
+        let out = edited(text, |s| s.appearance.set_sidebar_section(SidebarSection::Recent, true));
+        assert_eq!(out, "[appearance]\nsidebar_sections = [\"sessions\", \"widgets\", \"hosts\", \"recent\"]\n");
+        let out = edited(&out, |s| s.appearance.set_sidebar_section(SidebarSection::Sessions, false));
+        assert_eq!(out, "[appearance]\nsidebar_sections = [\"widgets\", \"hosts\", \"recent\"]\n");
+        // Names this version knows still go when removed.
+        let out = edited("[appearance]\nfont_fallbacks = [\"A\", \"B\"]\n", |s| {
+            s.appearance.font_fallbacks.retain(|f| f != "A")
+        });
+        assert_eq!(out, "[appearance]\nfont_fallbacks = [\"B\"]\n");
     }
 
     #[test]
