@@ -85,6 +85,15 @@ other option; apart from these four, those values match the new defaults and can
 - On Windows, RedShell no longer polls tmux through WSL in the background, which kept the WSL
   virtual machine running; WSL sessions are listed when you open the session manager or show
   them in the sidebar.
+- The session manager lists an SSH host's sessions and windows over a single connection instead
+  of one per session, which on Windows took a full SSH handshake each. It shows the sessions it
+  found last time right away while it checks again, and keeps them on screen with the error when
+  the host can't be reached. Its name field has the keyboard when it opens.
+- The sidebar's tmux section also lists the sessions on SSH hosts you have a tab open on, and on
+  hosts set up with `attach_session`, each under its host's name. Hosts with an open tab are
+  checked about once a minute without ever prompting for a password; one that can't be reached
+  says why in one line and is tried again after five minutes.
+- The sidebar's edge can be grabbed on the border line itself and just beside it.
 - The settings panel and dialogs fit into small windows and scroll, the Keybindings page reads
   as plain command names and keys, and messages throughout the app are written in plain words.
 
@@ -139,6 +148,8 @@ other option; apart from these four, those values match the new defaults and can
   never lost.
 - Several keys bound to the same command in `[keybindings]` all work.
 - Closing the last window notifies plugins and saves history the same way quitting does.
+- A host where tmux has never run lists no sessions instead of an "error connecting" message, and
+  listing or killing sessions over SSH gives up after 30 seconds when the host stops answering.
 
 ### Security
 - On Windows, a working directory reported by a program is only used when it is a local drive

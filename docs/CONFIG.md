@@ -50,7 +50,7 @@ options on that page. The *Keybindings* page lists every command with its curren
 | `tab_bar` | `"top"` | `top` (in the title bar), `bottom` or `hidden`. The title bar with the sidebar toggle and window controls always stays at the top. |
 | `show_sidebar` | `true` | |
 | `sidebar_width` | `264` | In px, 160 to 640. Drag the sidebar's right edge to change it; double-click the edge to reset it. |
-| `sidebar_sections` | `["sessions", "hosts"]` | Sidebar sections, shown in this order: `sessions` (open tabs), `shells`, `agents`, `hosts` (SSH), `multiplexer` (local tmux/screen sessions) and `recent` (closed recorded sessions). Unknown names are ignored. |
+| `sidebar_sections` | `["sessions", "hosts"]` | Sidebar sections, shown in this order: `sessions` (open tabs), `shells`, `agents`, `hosts` (SSH), `multiplexer` (tmux/screen sessions on this computer and on the SSH hosts you have tabs on or that set `attach_session`) and `recent` (closed recorded sessions). Unknown names are ignored. |
 | `show_status_bar` | `true` | |
 | `inactive_pane_dim` | `0.35` | How much unfocused split panes are dimmed. |
 
