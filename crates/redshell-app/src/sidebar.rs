@@ -1,29 +1,38 @@
 //! The sidebar next to the panes: the sections listed in
-//! `appearance.sidebar_sections`, in that order.
+//! `appearance.sidebar_sections`, in that order, and a handle on its right
+//! edge that resizes it.
 
 use std::collections::HashSet;
 
 use gpui::prelude::*;
-use gpui::{AnyElement, App, Context, FontWeight, SharedString, div, px};
-use redshell_core::settings::SidebarSection;
+use gpui::{
+    AnyElement, App, ClickEvent, Context, DragMoveEvent, FontWeight, MouseButton, MouseUpEvent, SharedString, Window,
+    div, px,
+};
+use redshell_core::settings::{AppearanceSettings, SidebarSection};
 use redshell_core::{LaunchKind, LaunchProfile, SessionId};
 use redshell_history::SessionRecord;
-use redshell_ui::{Button, ButtonSize, ButtonVariant, IconName, ListItem, ThemeExt, ToastKind};
+use redshell_ui::{Button, ButtonSize, ButtonVariant, IconName, ListItem, ThemeExt, ToastKind, alpha};
 
-use super::Workspace;
+use super::{DragGhost, Workspace};
 use crate::commands::CommandTarget;
 use crate::state::{AppState, update_settings};
+
+/// Drag payload of the sidebar's resize handle.
+#[derive(Clone)]
+struct SidebarResize;
 
 impl Workspace {
     pub(super) fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = cx.theme().clone();
         let ui = *t.ui();
         let appearance = &cx.global::<AppState>().settings.appearance;
-        let width = px(appearance.sidebar_width);
+        let width = px(self.sidebar_drag.unwrap_or(appearance.sidebar_width));
         let sections = appearance.sidebar_sections.clone();
         let body: Vec<AnyElement> = sections.into_iter().map(|s| self.render_sidebar_section(s, cx)).collect();
 
         div()
+            .relative()
             .flex()
             .flex_col()
             .flex_none()
@@ -48,6 +57,46 @@ impl Workspace {
                     .child(command_button("side-settings", IconName::Settings, "Settings", "settings.open", cx)),
             )
             .child(div().id("sidebar-scroll").flex_1().overflow_y_scroll().px(px(6.)).pb(px(12.)).children(body))
+            .child(
+                div()
+                    .id("sidebar-resize")
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right_0()
+                    .w(px(5.))
+                    .occlude()
+                    .cursor_col_resize()
+                    .hover(|s| s.bg(alpha(ui.ring, 0.35)))
+                    .on_drag(SidebarResize, |_, _, _, cx| cx.new(|_| DragGhost))
+                    .on_click(cx.listener(|_, ev: &ClickEvent, _, cx| {
+                        if ev.click_count() >= 2 {
+                            let default = AppearanceSettings::default().sidebar_width;
+                            update_settings(cx, |s| s.appearance.sidebar_width = default);
+                        }
+                    })),
+            )
+            // Drag moves reach this listener wherever the pointer is; the
+            // release is caught over the sidebar or anywhere else.
+            .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<SidebarResize>, _, cx| {
+                let width = AppearanceSettings::clamp_sidebar_width(
+                    f32::from(ev.event.position.x - ev.bounds.origin.x).round(),
+                );
+                if this.sidebar_drag != Some(width) {
+                    this.sidebar_drag = Some(width);
+                    cx.notify();
+                }
+            }))
+            .capture_any_mouse_up(cx.listener(Self::finish_sidebar_resize))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::finish_sidebar_resize))
+    }
+
+    /// Saves the width a drag of the sidebar edge left behind: once, on
+    /// release, rather than on every move.
+    fn finish_sidebar_resize(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(width) = self.sidebar_drag.take() {
+            update_settings(cx, |s| s.appearance.sidebar_width = width);
+        }
     }
 
     /// One section: its header, then its rows, or a short hint when it has none.

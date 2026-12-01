@@ -44,7 +44,7 @@ options on that page. The *Keybindings* page lists every command with its curren
 | `background_image_fit` | `"cover"` | `cover`, `contain`, `fill` or `none`. |
 | `tab_bar` | `"top"` | `top`, `bottom` or `hidden`. |
 | `show_sidebar` | `true` | |
-| `sidebar_width` | `264` | In px, 160 to 640. |
+| `sidebar_width` | `264` | In px, 160 to 640. Drag the sidebar's right edge to change it; double-click the edge to reset it. |
 | `sidebar_sections` | `["sessions", "hosts"]` | Sidebar sections, shown in this order: `sessions` (open tabs), `shells`, `agents`, `hosts` (SSH), `multiplexer` (local tmux/screen sessions) and `recent` (closed recorded sessions). Unknown names are ignored. |
 | `show_status_bar` | `true` | |
 | `inactive_pane_dim` | `0.35` | How much unfocused split panes are dimmed. |

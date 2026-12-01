@@ -112,6 +112,8 @@ pub struct Workspace {
     /// Visible sidebar sections when `mux_cache` and `recent` were last
     /// refreshed; a change refreshes them right away.
     sidebar_fetched: Vec<SidebarSection>,
+    /// Sidebar width while its edge is being dragged; saved on release.
+    sidebar_drag: Option<f32>,
     appearance: WindowAppearance,
     view_subs: HashMap<EntityId, Subscription>,
     /// When each view was created: output right after that (a replayed
@@ -162,6 +164,7 @@ impl Workspace {
             mux_cache: Vec::new(),
             recent: Vec::new(),
             sidebar_fetched: Vec::new(),
+            sidebar_drag: None,
             appearance: window.appearance(),
             view_subs: HashMap::new(),
             born: HashMap::new(),
