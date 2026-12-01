@@ -15,6 +15,7 @@
 //!   prompt positions are kept in the grid for prompt-to-prompt navigation.
 
 pub mod engine;
+mod exit_status;
 pub mod input;
 pub mod links;
 pub mod mouse;

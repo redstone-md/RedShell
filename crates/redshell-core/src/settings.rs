@@ -328,8 +328,10 @@ impl CloseOnExit {
     /// Exit status a Unix shell reports for a program ended by Ctrl+C (128 + SIGINT).
     const UNIX_CTRL_C: i32 = 130;
 
-    /// Whether a pane whose program exited with `code` closes. An unknown
-    /// status (`None`) counts as a failure.
+    /// Whether a pane whose program exited with `code` closes. A program
+    /// killed by a signal reports 128 + the signal number, so only SIGINT
+    /// (130) closes a graceful pane; SIGTERM (143), SIGHUP (129) and an
+    /// unknown status (`None`) count as failures.
     pub fn closes(self, code: Option<i32>) -> bool {
         match self {
             Self::Always => true,

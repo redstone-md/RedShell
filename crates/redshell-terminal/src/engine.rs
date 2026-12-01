@@ -419,7 +419,7 @@ impl Terminal {
             let exited = exited.clone();
             std::thread::Builder::new().name("redshell-pty".into()).spawn(move || {
                 io_loop(reader, &term, &shared);
-                let code = child.wait().ok().map(|s| s.exit_code() as i32);
+                let code = child.wait().ok().map(|s| crate::exit_status::exit_code(&s));
                 exited.store(true, Ordering::Release);
                 shared.observe(|o| o.on_exit(code));
                 let _ = shared.events.send(TerminalEvent::Exited(code));
@@ -1149,6 +1149,20 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "child did not exit");
         }
         assert!(t.plain_text().contains("hi-from-pty"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn interrupted_program_exits_like_in_a_shell() {
+        let t = Terminal::spawn(&CommandSpec::new("/bin/sh").arg("-c").arg("kill -INT $$"), opts()).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if let Ok(TerminalEvent::Exited(code)) = t.events().recv_timeout(std::time::Duration::from_millis(100)) {
+                assert_eq!(code, Some(130));
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "child did not exit");
+        }
     }
 
     #[cfg(unix)]
