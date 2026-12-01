@@ -2,8 +2,8 @@
 //! buttons). The strip sits in the title bar, or in its own bar under the
 //! panes when `appearance.tab_bar = "bottom"`.
 
-use gpui::{Hsla, Pixels};
-use redshell_ui::{StyledExt, TitleBar, pretty_keys};
+use gpui::{Hsla, MouseDownEvent, Pixels, Point, WeakEntity};
+use redshell_ui::{Menu, MenuEntry, StyledExt, TitleBar, pretty_keys};
 
 use super::*;
 
@@ -199,7 +199,8 @@ impl Workspace {
                     .text_color(ui.muted_foreground)
                     .hover(|s| s.bg(alpha(ui.accent, 0.6)).text_color(ui.foreground))
             })
-            .tooltip(tooltip)
+            // The tooltip would cover a menu opened over the tab.
+            .when(self.menu.is_none(), |d| d.tooltip(tooltip))
             .on_drag(dragged, |tab, _, _, cx| cx.new(|_| tab.clone()))
             .drag_over::<DraggedTab>(move |s, _, _, _| s.bg(alpha(ui.primary, 0.12)).border_color(ui.ring))
             .on_drop(
@@ -213,6 +214,14 @@ impl Workspace {
                     this.run_command("tab.rename", window, cx);
                 }
             }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                    // Keep the root from taking focus away from the menu.
+                    window.prevent_default();
+                    this.open_tab_menu(tab_id, ev.position, window, cx);
+                }),
+            )
             .on_mouse_down(
                 MouseButton::Middle,
                 cx.listener(move |this, _, window, cx| {
@@ -291,6 +300,138 @@ impl Workspace {
                     }))
                     .child(Icon::new(IconName::Close).size(IconSize::XSmall)),
             )
+    }
+
+    /// The right-click menu of tab `tab_id`, opened at `position`. Entries
+    /// act on that tab, whichever tab is active.
+    fn open_tab_menu(&mut self, tab_id: usize, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let ids: Vec<usize> = self.tabs.iter().map(|t| t.id).collect();
+        let keys = keymap(&cx.global::<AppState>().settings.keybindings);
+        let ws = cx.entity().downgrade();
+        // A command of the tab's own, run with the tab active.
+        let command = |label: &'static str, icon: IconName, id: &'static str| {
+            MenuEntry::new(
+                label,
+                on_workspace(&ws, move |this, window, cx| {
+                    this.activate_tab_id(tab_id, window, cx);
+                    this.run_command(id, window, cx);
+                }),
+            )
+            .icon(icon)
+            .keys(key_for(id, &keys))
+        };
+        let close = MenuEntry::new(
+            "Close",
+            on_workspace(&ws, move |this, window, cx| {
+                if let Some(i) = this.tab_index(tab_id) {
+                    this.request_close_tab(i, window, cx);
+                }
+            }),
+        )
+        .icon(IconName::Close)
+        .keys(key_for("tab.close", &keys));
+        let close_many = |label: &'static str, scope: CloseScope| {
+            MenuEntry::new(
+                label,
+                on_workspace(&ws, move |this, window, cx| this.close_from_menu(tab_id, scope, window, cx)),
+            )
+            .disabled(scope.select(&ids, tab_id).is_empty())
+        };
+        let menu = Menu::build(window, cx, |menu| {
+            menu.at(position)
+                .entry(command("Rename…", IconName::Pencil, "tab.rename"))
+                .entry(command("Duplicate", IconName::Copy, "tab.duplicate"))
+                .separator()
+                .entry(command("Split Right", IconName::Columns2, "pane.split_right"))
+                .entry(command("Split Down", IconName::Rows2, "pane.split_down"))
+                .separator()
+                .entry(close)
+                .entry(close_many("Close Other Tabs", CloseScope::Others))
+                .entry(close_many("Close Tabs to the Right", CloseScope::ToTheRight))
+        });
+        self.open_menu(menu, cx);
+    }
+
+    /// Closes the tabs `scope` picks around tab `tab_id`, which stays open
+    /// and active.
+    fn close_from_menu(&mut self, tab_id: usize, scope: CloseScope, window: &mut Window, cx: &mut Context<Self>) {
+        let ids: Vec<usize> = self.tabs.iter().map(|t| t.id).collect();
+        let doomed = scope.select(&ids, tab_id);
+        if doomed.is_empty() {
+            return;
+        }
+        self.activate_tab_id(tab_id, window, cx);
+        self.request_close_tabs(doomed, window, cx);
+    }
+
+    /// Closes several tabs, asking once when any of them would ask on its own
+    /// (see [`Self::request_close_tab`]).
+    fn request_close_tabs(&mut self, ids: Vec<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        let policy = cx.global::<AppState>().settings.safety.confirm_close_tab;
+        let (mut running, mut ask) = (0, false);
+        for tab in self.tabs.iter().filter(|t| ids.contains(&t.id)) {
+            let views = tab.views();
+            let busy = views.iter().any(|v| v.read(cx).has_running_job());
+            let alive = views.iter().any(|v| v.read(cx).is_alive());
+            running += usize::from(busy);
+            ask |= needs_confirm(policy, busy) && (alive || policy == ConfirmPolicy::Always);
+        }
+        if !ask {
+            return self.close_tabs(&ids, window, cx);
+        }
+        let body = format!(
+            "{} The recordings stay in your history and can be restored.",
+            match running {
+                0 => "Their shell sessions will end.".to_owned(),
+                1 => "A program is still running in one of them and will be terminated.".to_owned(),
+                n => format!("Programs are still running in {n} of them and will be terminated."),
+            }
+        );
+        let title = format!("Close {} tabs?", ids.len());
+        self.confirm(title, body, "Close tabs", ConfirmAction::CloseTabs(ids), None, window, cx);
+    }
+
+    /// Closes the tabs `ids` without asking. Natively attached tmux windows
+    /// are detached, so they keep running in tmux.
+    pub(super) fn close_tabs(&mut self, ids: &[usize], window: &mut Window, cx: &mut Context<Self>) {
+        for &id in ids {
+            // Removes the tab if it shows a native tmux window; no-op otherwise.
+            self.native_close(id, false, window, cx);
+            if let Some(i) = self.tab_index(id) {
+                self.remove_tab(i, window, cx);
+            }
+        }
+    }
+}
+
+/// Which tabs a bulk close from a tab's menu affects.
+#[derive(Debug, Clone, Copy)]
+enum CloseScope {
+    /// Every tab but the clicked one.
+    Others,
+    /// The tabs after the clicked one.
+    ToTheRight,
+}
+
+impl CloseScope {
+    /// Ids picked from `ids` (in strip order) around the tab `target`.
+    fn select(self, ids: &[usize], target: usize) -> Vec<usize> {
+        let Some(at) = ids.iter().position(|&id| id == target) else { return Vec::new() };
+        match self {
+            Self::Others => ids.iter().copied().filter(|&id| id != target).collect(),
+            Self::ToTheRight => ids[at + 1..].to_vec(),
+        }
+    }
+}
+
+/// A menu callback that runs `f` on the workspace, if it is still open.
+fn on_workspace(
+    ws: &WeakEntity<Workspace>,
+    f: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
+) -> impl Fn(&mut Window, &mut App) + 'static {
+    let ws = ws.clone();
+    move |window, cx| {
+        ws.update(cx, |this, cx| f(this, window, cx)).ok();
     }
 }
 
@@ -404,6 +545,24 @@ mod tests {
         assert_eq!(tab_label("/srv/an-extremely-long-directory-name", None), "…/an-extremely-long-directory-name");
         assert_eq!(tab_label("/an-extremely-long-directory-name", None), "/an-extremely-long-directory-name");
         assert_eq!(tab_label(r"C:\an-extremely-long-directory-name", None), r"…\an-extremely-long-directory-name");
+    }
+
+    #[test]
+    fn close_others_keeps_only_the_clicked_tab() {
+        assert_eq!(CloseScope::Others.select(&[4, 7, 2, 9], 2), [4, 7, 9]);
+        assert!(CloseScope::Others.select(&[4], 4).is_empty());
+    }
+
+    #[test]
+    fn close_to_the_right_takes_the_later_tabs() {
+        assert_eq!(CloseScope::ToTheRight.select(&[4, 7, 2, 9], 7), [2, 9]);
+        assert!(CloseScope::ToTheRight.select(&[4, 7, 2, 9], 9).is_empty());
+    }
+
+    #[test]
+    fn a_closed_tab_selects_nothing() {
+        assert!(CloseScope::Others.select(&[4, 7], 5).is_empty());
+        assert!(CloseScope::ToTheRight.select(&[4, 7], 5).is_empty());
     }
 
     #[test]

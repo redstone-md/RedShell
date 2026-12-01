@@ -15,6 +15,8 @@ use redshell_ui::{
 #[derive(Debug, Clone, PartialEq)]
 pub enum ConfirmAction {
     CloseTab(usize),
+    /// Close several tabs at once (by tab id).
+    CloseTabs(Vec<usize>),
     ClosePane(gpui::EntityId),
     CloseWindow,
     Quit,

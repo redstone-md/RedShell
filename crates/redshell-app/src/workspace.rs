@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Context, Entity, EntityId, FocusHandle, Focusable, MouseButton, ObjectFit, SharedString,
-    Subscription, Task, Window, WindowAppearance, div, img, px,
+    AnyElement, App, Context, DismissEvent, Entity, EntityId, FocusHandle, Focusable, MouseButton, ObjectFit,
+    SharedString, Subscription, Task, Window, WindowAppearance, div, img, px,
 };
 use redshell_core::settings::{ConfirmPolicy, SidebarSection, TabBarPosition, WindowsMuxBackend};
 use redshell_core::{AppEvent, CommandSpec, LaunchKind, LaunchProfile, SessionId};
@@ -15,7 +15,7 @@ use redshell_history::SessionRecord;
 use redshell_plugin::PluginAction;
 use redshell_remote::MuxSession;
 use redshell_ui::{
-    ActiveTheme, BadgeVariant, Button, ButtonSize, ButtonVariant, Icon, IconName, IconSize, InputEvent, ListItem,
+    ActiveTheme, BadgeVariant, Button, ButtonSize, ButtonVariant, Icon, IconName, IconSize, InputEvent, ListItem, Menu,
     Modal, TextInput, ThemeExt, ToastAction, ToastKind, Toasts, Tooltip, alpha, modal_header,
 };
 
@@ -101,6 +101,8 @@ pub struct Workspace {
     next_tab_id: usize,
     overlay: Option<Overlay>,
     overlay_sub: Option<Subscription>,
+    /// The open context menu (one at a time) and its dismiss subscription.
+    menu: Option<(Entity<Menu>, Subscription)>,
     preview_theme: Option<String>,
     toasts: Toasts,
     allow_close: bool,
@@ -158,6 +160,7 @@ impl Workspace {
             next_tab_id: 1,
             overlay: None,
             overlay_sub: None,
+            menu: None,
             preview_theme: None,
             toasts: Toasts::default(),
             allow_close: false,
@@ -637,6 +640,7 @@ impl Workspace {
                     self.remove_tab(i, window, cx);
                 }
             }
+            ConfirmAction::CloseTabs(ids) => self.close_tabs(&ids, window, cx),
             ConfirmAction::ClosePane(id) => self.remove_view(id, window, cx),
             ConfirmAction::CloseWindow => {
                 self.allow_close = true;
@@ -962,6 +966,18 @@ impl Workspace {
             cx.refresh_windows();
         }
         self.activate(self.active, window, cx);
+    }
+
+    /// Shows `menu`, replacing any open one, until it is dismissed.
+    fn open_menu(&mut self, menu: Entity<Menu>, cx: &mut Context<Self>) {
+        let sub = cx.subscribe(&menu, |this, menu, _: &DismissEvent, cx| {
+            if this.menu.as_ref().is_some_and(|(open, _)| *open == menu) {
+                this.menu = None;
+                cx.notify();
+            }
+        });
+        self.menu = Some((menu, sub));
+        cx.notify();
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1903,9 +1919,9 @@ impl Render for Workspace {
 
         let root = div()
             .id("workspace")
-            // `Overlay` switches the app's key bindings off while a modal is
-            // open, wherever focus is (see `commands::binding_context`).
-            .key_context(if self.overlay.is_some() { "Workspace Overlay" } else { "Workspace" })
+            // `Overlay` switches the app's key bindings off while a modal or
+            // a menu is open, wherever focus is (see `commands::binding_context`).
+            .key_context(if self.overlay.is_some() || self.menu.is_some() { "Workspace Overlay" } else { "Workspace" })
             .track_focus(&self.focus)
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_root_mouse_up))
             .on_mouse_up(MouseButton::Middle, cx.listener(Self::on_root_mouse_up))
@@ -1939,7 +1955,8 @@ impl Render for Workspace {
                     .when(a.show_status_bar, |d| d.child(self.render_status_bar(window, cx)))
                     .children(overlay)
                     .when(!self.toasts.is_empty(), |d| d.child(self.toasts.render(cx))),
-            );
+            )
+            .children(self.menu.as_ref().map(|(menu, _)| menu.clone()));
         register_actions(root, cx)
     }
 }

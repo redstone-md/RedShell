@@ -123,7 +123,9 @@ You can rebind any key in `[keybindings]`. The palette lists every command id.
 
 With the mouse, drag the line between split panes to resize them; double-click it to make the
 panes equal again. Drag tabs to reorder them, hover a tab for its full title and folder, and
-middle-click a tab to close it (with the usual confirmation).
+middle-click a tab to close it (with the usual confirmation). Right-click a tab to rename,
+duplicate or split it, or to close it, the other tabs or the tabs to its right; closing several
+tabs asks once.
 
 In the terminal, drag to select text (double-click selects a word, triple-click a line), right-click
 to copy the selection or paste when there is none, and middle-click to paste. The selection stays
