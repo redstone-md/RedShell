@@ -101,7 +101,7 @@ the selection, or interrupts the program when nothing is selected, and `Ctrl+V` 
 | Command palette | `Ctrl+Shift+P` |
 | Open profile (shell, agent, SSH, plugin) | `Ctrl+Shift+O` |
 | Launch AI agent / connect SSH | `Ctrl+Shift+I` / `Ctrl+Shift+S` |
-| Search all sessions | `Ctrl+Shift+F` |
+| Search all sessions | `Ctrl+Shift+Alt+F` (macOS `⌘⇧F`) |
 | Session history | `Ctrl+Shift+H` |
 | In history / search: pin, open in new window, delete | `Alt+P` / `Alt+Enter` / `Shift+Delete` |
 | tmux / screen manager | `Ctrl+Shift+M` |
@@ -111,7 +111,7 @@ the selection, or interrupts the program when nothing is selected, and `Ctrl+V` 
 | Next / previous pane | `Ctrl+Shift+]` / `Ctrl+Shift+[` |
 | Go to tab N | `Alt+1…9` |
 | Copy / paste | `Ctrl+Shift+C` / `Ctrl+Shift+V`, or `Ctrl+Insert` / `Shift+Insert` (Windows also `Ctrl+C` / `Ctrl+V`) |
-| Find in terminal | `Ctrl+Shift+G` (macOS `⌘F`); `Enter` / `Shift+Enter` older / newer match, `Alt+C` case, `Alt+R` regex, `Esc` close |
+| Find in terminal | `Ctrl+Shift+F` (macOS `⌘F`); `Enter` / `Shift+Enter` or `F3` / `Shift+F3` (macOS `⌘G` / `⌘⇧G`) older / newer match while the bar is open, `Alt+C` case, `Alt+R` regex, `Esc` close |
 | Open link (URL or OSC 8 hyperlink) | `Ctrl`+click, underlined while `Ctrl` is held (macOS `⌘`) |
 | Previous / next prompt | `Ctrl+Shift+Z` / `Ctrl+Shift+X` (macOS `⌘↑` / `⌘↓`) |
 | Zoom | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` |

@@ -1666,8 +1666,10 @@ impl CommandTarget for Workspace {
                 }
             }
             id if TerminalView::handles_command(id) => {
-                if let Some(v) = active_view {
-                    v.update(cx, |v, cx| v.run_command(id, window, cx));
+                let handled = active_view.is_some_and(|v| v.update(cx, |v, cx| v.run_command(id, window, cx)));
+                if !handled {
+                    // Lets the key that was bound to the command reach the program.
+                    cx.propagate();
                 }
             }
             "terminal.select_all" => {

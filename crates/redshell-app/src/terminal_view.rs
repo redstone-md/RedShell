@@ -466,9 +466,13 @@ impl TerminalView {
         )
     }
 
-    pub fn run_command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(t) = self.terminal.clone() else { return };
+    /// Runs a pane command. Returns false when it declines, so the key that
+    /// triggered it goes on to the program: Find Next/Previous (F3) only act
+    /// while the find bar is open, leaving F3 to mc or htop otherwise.
+    pub fn run_command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(t) = self.terminal.clone() else { return false };
         match id {
+            "terminal.find_next" | "terminal.find_prev" if self.find.is_none() => return false,
             "terminal.copy" => {
                 self.copy_selection(cx);
             }
@@ -482,17 +486,18 @@ impl TerminalView {
                 }
             }
             "terminal.find" => self.open_find(window, cx),
-            "terminal.find_next" => self.find_step(SearchDirection::Older, window, cx),
-            "terminal.find_prev" => self.find_step(SearchDirection::Newer, window, cx),
+            "terminal.find_next" => self.find_step(SearchDirection::Older, cx),
+            "terminal.find_prev" => self.find_step(SearchDirection::Newer, cx),
             "terminal.prev_prompt" => {
                 t.jump_to_prompt(true);
             }
             "terminal.next_prompt" => {
                 t.jump_to_prompt(false);
             }
-            _ => return,
+            _ => return false,
         }
         cx.notify();
+        true
     }
 
     // ----- find ----------------------------------------------------------------
@@ -507,7 +512,7 @@ impl TerminalView {
                 let bar = cx.new(|cx| FindBar::new(window, cx));
                 let sub = cx.subscribe_in(&bar, window, |this, _, ev: &FindEvent, window, cx| match ev {
                     FindEvent::Query(q) => this.schedule_search(q.clone(), cx),
-                    FindEvent::Step(dir) => this.find_step(*dir, window, cx),
+                    FindEvent::Step(dir) => this.find_step(*dir, cx),
                     FindEvent::Close => this.close_find(window, cx),
                 });
                 self.find = Some((bar.clone(), sub));
@@ -551,10 +556,8 @@ impl TerminalView {
         cx.notify();
     }
 
-    fn find_step(&mut self, dir: SearchDirection, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((bar, _)) = &self.find else {
-            return self.open_find(window, cx);
-        };
+    fn find_step(&mut self, dir: SearchDirection, cx: &mut Context<Self>) {
+        let Some((bar, _)) = &self.find else { return };
         if self.find_task.is_some() {
             // The typed query has not been applied yet.
             let query = bar.read(cx).query(cx);

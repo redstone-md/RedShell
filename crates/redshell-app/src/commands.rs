@@ -125,7 +125,7 @@ commands! {
     SelectTheme => "theme.select", "Appearance", "Select Theme…", &[], &[];
     ImportTheme => "theme.import_clipboard", "Appearance", "Import tweakcn Theme from Clipboard", &[], &[];
     InsertSnippet => "snippet.insert", "Terminal", "Insert Snippet…", &["cmd-shift-e"], &["ctrl-shift-e"];
-    SearchSessions => "session.search", "History", "Search All Sessions…", &["cmd-shift-f"], &["ctrl-shift-f"];
+    SearchSessions => "session.search", "History", "Search All Sessions…", &["cmd-shift-f"], &["ctrl-shift-alt-f"];
     BrowseHistory => "session.history", "History", "Browse Session History…", &["cmd-shift-h"], &["ctrl-shift-h"];
     ExportSession => "session.export", "History", "Export Session (asciicast)", &[], &[];
     RestartSession => "session.restart", "Terminal", "Restart Session", &[], &[];
@@ -138,9 +138,9 @@ commands! {
     ScrollPageDown => "terminal.page_down", "Terminal", "Scroll Page Down", &["shift-pagedown"], &["shift-pagedown"];
     ScrollToTop => "terminal.scroll_top", "Terminal", "Scroll to Top", &["cmd-home"], &["ctrl-shift-home"];
     ScrollToBottom => "terminal.scroll_bottom", "Terminal", "Scroll to Bottom", &["cmd-end"], &["ctrl-shift-end"];
-    Find => "terminal.find", "Terminal", "Find in Terminal…", &["cmd-f"], &["ctrl-shift-g"];
-    FindNext => "terminal.find_next", "Terminal", "Find Next (Older)", &["cmd-g"], &[];
-    FindPrev => "terminal.find_prev", "Terminal", "Find Previous (Newer)", &["cmd-shift-g"], &[];
+    Find => "terminal.find", "Terminal", "Find in Terminal…", &["cmd-f"], &["ctrl-shift-f"];
+    FindNext => "terminal.find_next", "Terminal", "Find Next (Older)", &["cmd-g"], &["f3"];
+    FindPrev => "terminal.find_prev", "Terminal", "Find Previous (Newer)", &["cmd-shift-g"], &["shift-f3"];
     PrevPrompt => "terminal.prev_prompt", "Terminal", "Jump to Previous Prompt", &["cmd-up"], &["ctrl-shift-z"];
     NextPrompt => "terminal.next_prompt", "Terminal", "Jump to Next Prompt", &["cmd-down"], &["ctrl-shift-x"];
     ZoomIn => "view.zoom_in", "View", "Increase Font Size", &["cmd-="], &["ctrl-="];
