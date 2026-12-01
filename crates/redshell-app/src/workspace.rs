@@ -32,6 +32,8 @@ use crate::terminal_view::{LaunchRequest, TerminalView, TerminalViewEvent};
 use crate::update::{self, Updater};
 use crate::window_state;
 
+#[path = "overlays.rs"]
+mod overlays;
 #[path = "sidebar.rs"]
 mod sidebar;
 #[path = "status_bar.rs"]
@@ -449,6 +451,16 @@ impl Workspace {
         tab.active = view;
         self.activate(self.active, window, cx);
         self.persist(window, cx);
+    }
+
+    /// Opens a new tab running what `view` runs; a shell starts in its
+    /// directory.
+    fn duplicate(&mut self, view: &Entity<TerminalView>, window: &mut Window, cx: &mut Context<Self>) {
+        let mut p = view.read(cx).profile.clone();
+        if p.kind == LaunchKind::Shell {
+            p.command.cwd = view.read(cx).current_dir();
+        }
+        self.open(LaunchRequest::new(p), window, cx);
     }
 
     fn focus_pane(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
@@ -1298,6 +1310,21 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Saves the recording of `view` as an asciicast file in the exports folder.
+    fn export_session(&mut self, view: &Entity<TerminalView>, cx: &mut Context<Self>) {
+        let state = cx.global::<AppState>();
+        let Some(h) = state.history.clone() else { return };
+        let (id, title) = (view.read(cx).session, view.read(cx).title());
+        let safe: String = title.chars().map(|c| if c.is_alphanumeric() || c == '-' { c } else { '_' }).collect();
+        let path =
+            state.paths.exports_dir().join(format!("{safe}-{}.cast", chrono::Local::now().format("%Y%m%d-%H%M%S")));
+        h.flush();
+        match h.export_asciicast(id, &path) {
+            Ok(()) => self.toasts.push(ToastKind::Success, "Session exported", Some(path.display().to_string())),
+            Err(err) => self.toasts.push(ToastKind::Error, "Export failed", Some(format!("{err:#}"))),
+        }
+    }
+
     /// Reopens the history list a confirmation came from.
     fn reopen_history(
         &mut self,
@@ -1432,6 +1459,18 @@ impl Workspace {
             for view in tab.views() {
                 view.update(cx, |view, cx| view.set_font_zoom(self.font_zoom, cx));
             }
+        }
+    }
+
+    /// Opens config.toml in the terminal editor from `$VISUAL` / `$EDITOR`,
+    /// or else with the system's handler for the file.
+    fn edit_config_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let path = cx.global::<AppState>().paths.settings_file();
+        let editor =
+            ["VISUAL", "EDITOR"].into_iter().find_map(|key| std::env::var(key).ok().filter(|v| !v.trim().is_empty()));
+        match Self::editor_profile(editor.as_deref(), &path) {
+            Some(profile) => self.open(LaunchRequest::new(profile), window, cx),
+            None => cx.open_with_system(&path),
         }
     }
 
@@ -1669,47 +1708,10 @@ impl CommandTarget for Workspace {
             "tab.close" => self.request_close_tab(self.active, window, cx),
             "tab.duplicate" => {
                 if let Some(v) = active_view {
-                    let mut p = v.read(cx).profile.clone();
-                    if p.kind == LaunchKind::Shell {
-                        p.command.cwd = v.read(cx).current_dir();
-                    }
-                    self.open(LaunchRequest::new(p), window, cx);
+                    self.duplicate(&v, window, cx);
                 }
             }
-            "tab.rename" => {
-                let Some(tab) = self.tabs.get(self.active) else { return };
-                let tab_id = tab.id;
-                let current = tab.active.read(cx).title();
-                let input = cx.new(|cx| {
-                    let mut i = TextInput::new(cx).placeholder("Tab title (empty = automatic)");
-                    i.set_value(current, cx);
-                    i.select_all(cx);
-                    i
-                });
-                input.read(cx).focus(window);
-                let sub = cx.subscribe_in(&input, window, |this, input, ev: &InputEvent, window, cx| match ev {
-                    InputEvent::Submit => {
-                        let title = input.read(cx).value().trim().to_owned();
-                        if let Some(Overlay::Rename(_, tab_id)) = &this.overlay {
-                            let tab_id = *tab_id;
-                            if let Some(tab) = this.tabs.iter().find(|t| t.id == tab_id) {
-                                let view = tab.active.clone();
-                                let session = view.read(cx).session;
-                                view.update(cx, |v, _| v.custom_title = (!title.is_empty()).then(|| title.clone()));
-                                if let Some(h) = &cx.global::<AppState>().history
-                                    && !title.is_empty()
-                                {
-                                    let _ = h.rename(session, &title);
-                                }
-                            }
-                        }
-                        this.close_overlay(window, cx);
-                    }
-                    InputEvent::Cancel => this.close_overlay(window, cx),
-                    _ => {}
-                });
-                self.set_overlay(Overlay::Rename(input, tab_id), Some(sub), cx);
-            }
+            "tab.rename" => self.open_rename(window, cx),
             "tab.next" => self.activate((self.active + 1) % self.tabs.len().max(1), window, cx),
             "tab.prev" => {
                 self.activate((self.active + self.tabs.len().max(1) - 1) % self.tabs.len().max(1), window, cx)
@@ -1743,113 +1745,26 @@ impl CommandTarget for Workspace {
                     self.request_close_pane(view, window, cx);
                 }
             }
-            "palette.commands" => {
-                let items = self.command_items(cx);
-                self.open_picker(PickerKind::Commands, "Commands", "Type a command…", items, None, window, cx);
-            }
+            "palette.commands" => self.open_command_palette(window, cx),
             "palette.launch" => {
-                let items = Self::profile_items(cx.global::<AppState>().all_profiles().to_vec());
-                self.open_picker(
-                    PickerKind::Launch,
-                    "Open",
-                    "Shells, agents, SSH hosts, plugin profiles…",
-                    items,
-                    None,
-                    window,
-                    cx,
-                );
+                self.open_profile_picker(None, "Open", "Shells, agents, SSH hosts, plugin profiles…", window, cx)
             }
-            "agent.launch" => {
-                let items =
-                    Self::profile_items(cx.global::<AppState>().profiles_of(LaunchKind::Agent).cloned().collect());
-                self.open_picker(
-                    PickerKind::Launch,
-                    "AI agents",
-                    "Claude Code, Codex, Gemini…",
-                    items,
-                    None,
-                    window,
-                    cx,
-                );
-            }
-            "ssh.connect" => {
-                let items =
-                    Self::profile_items(cx.global::<AppState>().profiles_of(LaunchKind::Ssh).cloned().collect());
-                self.open_picker(PickerKind::Launch, "SSH hosts", "Connect to…", items, None, window, cx);
-            }
-            "theme.select" => {
-                let items = cx
-                    .global::<AppState>()
-                    .themes
-                    .iter()
-                    .map(|th| PickerItem {
-                        id: th.id.clone(),
-                        icon: Some(if th.is_dark() { IconName::Moon } else { IconName::Sun }),
-                        title: th.name.clone(),
-                        subtitle: format!("{} · {}", if th.is_dark() { "dark" } else { "light" }, th.source),
-                        ..Default::default()
-                    })
-                    .collect();
-                let current = cx.theme().theme.id.clone();
-                self.open_picker(
-                    PickerKind::Themes,
-                    "Themes (live preview)",
-                    "Search themes…",
-                    items,
-                    Some(current),
-                    window,
-                    cx,
-                );
-            }
+            "agent.launch" => self.open_profile_picker(
+                Some(LaunchKind::Agent),
+                "AI agents",
+                "Claude Code, Codex, Gemini…",
+                window,
+                cx,
+            ),
+            "ssh.connect" => self.open_profile_picker(Some(LaunchKind::Ssh), "SSH hosts", "Connect to…", window, cx),
+            "theme.select" => self.open_theme_picker(window, cx),
             "theme.import_clipboard" => self.import_theme_from_clipboard(cx),
-            "snippet.insert" => {
-                let items = cx
-                    .global::<AppState>()
-                    .plugins
-                    .contributions()
-                    .snippets
-                    .iter()
-                    .map(|s| PickerItem {
-                        id: s.name.clone(),
-                        icon: Some(IconName::Scissors),
-                        title: s.name.clone(),
-                        subtitle: s.text.clone(),
-                        ..Default::default()
-                    })
-                    .collect();
-                self.open_picker(
-                    PickerKind::Snippets,
-                    "Snippets",
-                    "Insert into the terminal…",
-                    items,
-                    None,
-                    window,
-                    cx,
-                );
-            }
+            "snippet.insert" => self.open_snippet_picker(window, cx),
             "session.search" => self.open_search("", window, cx),
-            "session.history" if cx.global::<AppState>().history.is_none() => self.history_disabled_toast(cx),
-            "session.history" => {
-                let items = self.history_items(cx);
-                self.open_picker(PickerKind::History, "Session history", "Filter sessions…", items, None, window, cx);
-            }
+            "session.history" => self.open_history_browser(window, cx),
             "session.export" => {
-                let state = cx.global::<AppState>();
-                if let (Some(h), Some(v)) = (state.history.clone(), active_view) {
-                    let (id, title) = (v.read(cx).session, v.read(cx).title());
-                    let safe: String =
-                        title.chars().map(|c| if c.is_alphanumeric() || c == '-' { c } else { '_' }).collect();
-                    let path = state
-                        .paths
-                        .exports_dir()
-                        .join(format!("{safe}-{}.cast", chrono::Local::now().format("%Y%m%d-%H%M%S")));
-                    h.flush();
-                    match h.export_asciicast(id, &path) {
-                        Ok(()) => {
-                            self.toasts.push(ToastKind::Success, "Session exported", Some(path.display().to_string()))
-                        }
-                        Err(err) => self.toasts.push(ToastKind::Error, "Export failed", Some(format!("{err:#}"))),
-                    }
+                if let Some(v) = active_view {
+                    self.export_session(&v, cx);
                 }
             }
             "session.restart" => self.restart_active(window, cx),
@@ -1890,62 +1805,14 @@ impl CommandTarget for Workspace {
             "view.zoom_reset" => self.set_font_zoom(0.0, cx),
             "view.toggle_sidebar" => update_settings(cx, |s| s.appearance.show_sidebar = !s.appearance.show_sidebar),
             "view.toggle_fullscreen" => window.toggle_fullscreen(),
-            "settings.open" => {
-                let view = cx.new(|cx| SettingsView::new(window, cx));
-                let sub = cx.subscribe_in(&view, window, |this, _, ev: &SettingsEvent, window, cx| match ev {
-                    SettingsEvent::Close => this.close_overlay(window, cx),
-                    SettingsEvent::EditFile => {
-                        this.close_overlay(window, cx);
-                        this.run_command("settings.edit_file", window, cx);
-                    }
-                    SettingsEvent::ImportTheme => this.import_theme_from_clipboard(cx),
-                    SettingsEvent::RevealConfig => this.run_command("settings.reveal", window, cx),
-                });
-                self.set_overlay(Overlay::Settings(view), Some(sub), cx);
-            }
-            "settings.edit_file" => {
-                let path = cx.global::<AppState>().paths.settings_file();
-                let editor = ["VISUAL", "EDITOR"]
-                    .into_iter()
-                    .find_map(|key| std::env::var(key).ok().filter(|v| !v.trim().is_empty()));
-                match Self::editor_profile(editor.as_deref(), &path) {
-                    Some(profile) => self.open(LaunchRequest::new(profile), window, cx),
-                    None => cx.open_with_system(&path),
-                }
-            }
+            "settings.open" => self.open_settings(window, cx),
+            "settings.edit_file" => self.edit_config_file(window, cx),
             "settings.reload" => self.reload_config(cx),
             "settings.reveal" => {
                 let dir = cx.global::<AppState>().paths.config_dir.clone();
                 cx.reveal_path(&dir);
             }
-            "mux.manage" => {
-                self.refresh_mux_sessions(true, cx);
-                let view = cx.new(|cx| MuxManager::new(window, cx));
-                let sub = cx.subscribe_in(&view, window, |this, _, ev: &MuxEvent, window, cx| match ev {
-                    MuxEvent::Attach(profile) => {
-                        this.close_overlay(window, cx);
-                        this.open_profile(profile.clone(), window, cx);
-                    }
-                    MuxEvent::RequestKill { target, session } => {
-                        this.close_overlay(window, cx);
-                        this.confirm(
-                            format!("Kill session “{session}”?"),
-                            "Every program running inside it is terminated. This cannot be undone.",
-                            "Kill session",
-                            ConfirmAction::KillMux { target: target.clone(), session: session.clone() },
-                            None,
-                            window,
-                            cx,
-                        );
-                    }
-                    MuxEvent::AttachNative { target, session } => {
-                        this.close_overlay(window, cx);
-                        this.attach_native(target, session, window, cx);
-                    }
-                    MuxEvent::Close => this.close_overlay(window, cx),
-                });
-                self.set_overlay(Overlay::Mux(view), Some(sub), cx);
-            }
+            "mux.manage" => self.open_mux_manager(window, cx),
             "mux.attach_native" => self.open_native_picker(window, cx),
             "plugins.list" => self.set_overlay(Overlay::Plugins, None, cx),
             "app.new_window" => crate::open_window(Some(window), cx),
