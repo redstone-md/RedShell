@@ -54,21 +54,39 @@ Screenshots are taken headlessly with [`scripts/screenshot.sh`](scripts/screensh
 
 ## Install
 
-Download an archive for your platform from
-[Releases](https://github.com/redstone-md/RedShell/releases), unpack it and run `redshell`
-(`redshell.exe` on Windows). Each archive has a `.sha256` checksum next to it.
+Every [release](https://github.com/redstone-md/RedShell/releases) has an installer and a
+portable archive for each platform, each with a `.sha256` checksum next to it. To update, install
+the newer release the same way; your settings and history are kept.
 
-Linux builds need the runtime libraries GPUI uses (Vulkan loader, xkbcommon, Wayland/X11,
-fontconfig), which desktop distributions already ship. To get a launcher entry and the window
-icon, copy the binary onto your `PATH` and the bundled `share` folder into `~/.local`:
+**Windows.** Run `redshell-<version>-windows-x86_64-setup.exe`. It installs for your user only,
+without an administrator prompt, adds RedShell to the Start menu and the desktop (untick the
+desktop shortcut on the last page if you don't want it), and registers an uninstaller under
+Apps & Features. Uninstalling leaves your settings and history in `%APPDATA%\redshell`.
+Builds are not code-signed yet, so SmartScreen warns on the first run: choose *More info*, then
+*Run anyway*. The portable `windows-x86_64.zip` holds `redshell.exe`, which runs from any folder.
+
+**Linux.** On Debian, Ubuntu and their derivatives, install the `.deb`, which pulls in the
+libraries RedShell needs (Vulkan loader and driver, xkbcommon, Wayland, X11):
+
+```sh
+sudo apt install ./redshell-<version>-linux-x86_64.deb
+```
+
+On other distributions, use the AppImage: make it executable with
+`chmod +x redshell-<version>-linux-x86_64.AppImage` and run it. The `.tar.gz` holds the bare
+binary plus a desktop entry and icons; to get the launcher entry, copy the binary onto your
+`PATH` and the bundled `share` folder into `~/.local`:
 
 ```sh
 install -Dm755 redshell ~/.local/bin/redshell
 cp -r share ~/.local/
 ```
 
-Pre-1.0 builds are not code-signed, so macOS Gatekeeper and Windows SmartScreen will ask before
-the first start.
+**macOS.** Open `redshell-<version>-macos-universal.dmg` and drag RedShell into Applications.
+The app runs natively on Apple silicon and Intel Macs with macOS 10.15.7 or newer. It is not
+notarized yet, so the first time, right-click RedShell in Applications, choose *Open*, then
+*Open* again in the dialog; after that it starts normally. On recent macOS versions where that
+dialog only offers *Done*, allow it under *System Settings → Privacy & Security → Open Anyway*.
 
 RedShell checks GitHub for a newer release once a day and tells you when there is one; you
 download and install it yourself. Turn this off with `updates.check = false` (see
