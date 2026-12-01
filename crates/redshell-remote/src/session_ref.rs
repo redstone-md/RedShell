@@ -4,8 +4,12 @@
 //! profile id, so a restored tab can find the same session again. Both id
 //! formats are built and parsed here and nowhere else.
 //!
-//! Targets are `local`, `wsl` or `ssh:<host>`; a host alias containing `:`
-//! cannot be told apart from the session name and is not supported.
+//! Targets are `local`, `wsl`, `wsl:<distribution>` or `ssh:<host>`; a host
+//! alias containing `:` cannot be told apart from the session name and is not
+//! supported. Bare `wsl` (the default distribution, and every WSL id written
+//! by 0.0.1) runs in the distribution set in `multiplexer.wsl_distribution`;
+//! a bare-`wsl` screen session named `tmux:…` or `screen:…` would read as a
+//! distribution and is not supported either (tmux names cannot hold `:`).
 
 use std::fmt;
 
@@ -28,10 +32,27 @@ fn split_target(s: &str) -> Option<(&str, &str)> {
     Some((&s[..end], &s[end + 1..])).filter(|(target, _)| target.len() > skip)
 }
 
+/// Splits `wsl:<distribution>:<program>:<session>` after the distribution;
+/// `None` for every other form, including bare `wsl:<program>:<session>`.
+fn split_wsl_distribution(s: &str) -> Option<(&str, &str)> {
+    let (distribution, rest) = s.strip_prefix("wsl:")?.split_once(':')?;
+    kind_of(rest.split_once(':')?.0)?;
+    (!distribution.is_empty()).then(|| (&s[.."wsl:".len() + distribution.len()], rest))
+}
+
+/// The multiplexer named `program` in an id.
+fn kind_of(program: &str) -> Option<MultiplexerKind> {
+    match program {
+        "tmux" => Some(MultiplexerKind::Tmux),
+        "screen" => Some(MultiplexerKind::Screen),
+        _ => None,
+    }
+}
+
 /// A session attached through a terminal client (`mux:<target>:<program>:<session>`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MuxRef {
-    /// `local`, `wsl` or `ssh:<host>`.
+    /// `local`, `wsl`, `wsl:<distribution>` or `ssh:<host>`.
     pub target: String,
     pub kind: MultiplexerKind,
     pub session: String,
@@ -39,13 +60,10 @@ pub struct MuxRef {
 
 impl MuxRef {
     pub fn parse(id: &str) -> Option<Self> {
-        let (target, rest) = split_target(id.strip_prefix(MUX_PREFIX)?)?;
+        let body = id.strip_prefix(MUX_PREFIX)?;
+        let (target, rest) = split_wsl_distribution(body).or_else(|| split_target(body))?;
         let (program, session) = rest.split_once(':')?;
-        let kind = match program {
-            "tmux" => MultiplexerKind::Tmux,
-            "screen" => MultiplexerKind::Screen,
-            _ => return None,
-        };
+        let kind = kind_of(program)?;
         (!session.is_empty()).then(|| Self { target: target.to_owned(), kind, session: session.to_owned() })
     }
 
@@ -107,6 +125,8 @@ mod tests {
         for r in [
             mux("local", MultiplexerKind::Tmux, "work"),
             mux("wsl", MultiplexerKind::Screen, "a b"),
+            mux("wsl:Ubuntu-22.04", MultiplexerKind::Tmux, "main"),
+            mux("wsl:tmux", MultiplexerKind::Tmux, "x:y"),
             mux("ssh:prod box", MultiplexerKind::Tmux, "main"),
             mux("ssh:box", MultiplexerKind::Screen, "x:y:z"),
         ] {

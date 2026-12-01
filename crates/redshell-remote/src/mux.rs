@@ -297,20 +297,25 @@ impl MuxTarget {
         }
     }
 
-    /// The target named by a profile id part (`local`, `wsl` or
-    /// `ssh:<host>`), or `None` when its SSH host is no longer configured.
+    /// The target named by a profile id part (`local`, `wsl`,
+    /// `wsl:<distribution>` or `ssh:<host>`), or `None` when its SSH host is
+    /// no longer configured. Bare `wsl` uses the configured distribution.
     pub(crate) fn from_id_part(part: &str, settings: &MultiplexerSettings, ssh: &SshProvider) -> Option<Self> {
         Some(match part {
             "local" => Self::Local,
             "wsl" => Self::Wsl { distribution: settings.wsl_distribution.clone() },
-            other => Self::Remote(Box::new(ssh.find(other.strip_prefix("ssh:")?)?.clone())),
+            other => match other.strip_prefix("wsl:") {
+                Some(distribution) => Self::Wsl { distribution: Some(distribution.to_owned()) },
+                None => Self::Remote(Box::new(ssh.find(other.strip_prefix("ssh:")?)?.clone())),
+            },
         })
     }
 
     fn id_part(&self) -> String {
         match self {
             Self::Local => "local".into(),
-            Self::Wsl { .. } => "wsl".into(),
+            Self::Wsl { distribution: Some(d) } => format!("wsl:{d}"),
+            Self::Wsl { distribution: None } => "wsl".into(),
             Self::Remote(p) => format!("ssh:{}", p.host.name),
         }
     }
@@ -522,6 +527,23 @@ mod tests {
         assert_eq!(shell_join(&Tmux.attach("vim")), "tmux attach-session -t '=vim'");
         assert_eq!(shell_join(&Tmux.new_window("a").unwrap()), "tmux new-window -t '=a:'");
         assert_eq!(shell_join(&["a=b".to_owned()]), "a=b");
+    }
+
+    #[test]
+    fn wsl_targets_keep_their_distribution() {
+        let ssh = SshProvider::new(&Default::default());
+        let settings = MultiplexerSettings { wsl_distribution: Some("Debian".into()), ..Default::default() };
+        let restore = |target: MuxTarget| {
+            let id = MuxClient::new(target, MultiplexerKind::Tmux).reattach_profile("main").id;
+            let part = MuxRef::parse(&id).unwrap().target;
+            match MuxTarget::from_id_part(&part, &settings, &ssh) {
+                Some(MuxTarget::Wsl { distribution }) => distribution,
+                other => panic!("{id}: {other:?}"),
+            }
+        };
+        assert_eq!(restore(MuxTarget::Wsl { distribution: Some("Ubuntu".into()) }).as_deref(), Some("Ubuntu"));
+        // Ids without a distribution follow the current setting.
+        assert_eq!(restore(MuxTarget::Wsl { distribution: None }).as_deref(), Some("Debian"));
     }
 
     #[test]
