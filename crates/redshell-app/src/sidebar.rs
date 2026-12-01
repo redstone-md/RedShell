@@ -13,10 +13,12 @@ use redshell_core::display_path::PathDisplay;
 use redshell_core::settings::{AppearanceSettings, SidebarSection};
 use redshell_core::{LaunchKind, LaunchProfile, SessionId};
 use redshell_history::SessionRecord;
+use redshell_remote::MuxSession;
 use redshell_ui::{Button, ButtonSize, ButtonVariant, IconName, ListItem, ThemeExt, alpha};
 
 use super::{DragGhost, PATH_LABEL_MAX_CHARS, Workspace};
 use crate::commands::CommandTarget;
+use crate::mux_listings;
 use crate::state::{AppState, Surfaces, update_settings};
 
 /// Drag payload of the sidebar's resize handle.
@@ -167,8 +169,31 @@ impl Workspace {
             .collect()
     }
 
+    /// Lists the sessions the multiplexer section shows, while it is
+    /// visible. The timer lists a target only when it is due (see
+    /// [`redshell_remote::MuxTarget::poll_interval`]); `on_request` (the user just showed the
+    /// section) also lists one that is never polled, such as WSL.
+    pub(super) fn refresh_mux_sessions(&self, on_request: bool, cx: &mut Context<Self>) {
+        let state = cx.global::<AppState>();
+        if !state.settings.appearance.visible_sidebar_sections().contains(&SidebarSection::Multiplexer) {
+            return;
+        }
+        let local = state.local_mux();
+        if !local.locally_available() {
+            return;
+        }
+        match local.target.poll_interval(true) {
+            _ if on_request => mux_listings::refresh("local", cx),
+            Some(interval) => mux_listings::refresh_if_due("local", interval, cx),
+            None => {}
+        }
+    }
+
     fn mux_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        self.mux_cache
+        let listing = cx.global::<AppState>().mux_listings.get("local");
+        let sessions: Vec<MuxSession> =
+            listing.and_then(|l| l.sessions.as_ref()).into_iter().flatten().map(|l| l.session.clone()).collect();
+        sessions
             .iter()
             .map(|s| {
                 let name = s.name.clone();
@@ -247,7 +272,7 @@ fn empty_hint(section: SidebarSection, cx: &mut Context<Workspace>) -> Option<An
             ("No SSH hosts yet.", Some(hint_button("hint-ssh", "Add a host", "settings.edit_file", cx)))
         }
         // WSL is not polled; its sessions are listed when the manager opens.
-        SidebarSection::Multiplexer if !cx.global::<AppState>().local_mux().target.suits_polling() => (
+        SidebarSection::Multiplexer if cx.global::<AppState>().local_mux().target.poll_interval(true).is_none() => (
             "Sessions are listed when you open the manager.",
             Some(hint_button("hint-mux", "Manage sessions", "mux.manage", cx)),
         ),

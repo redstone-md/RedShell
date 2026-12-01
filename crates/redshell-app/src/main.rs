@@ -8,6 +8,7 @@ mod commands;
 mod confirm;
 mod editor;
 mod find_bar;
+mod mux_listings;
 mod mux_view;
 mod panes;
 mod picker;

@@ -21,7 +21,8 @@ use futures::StreamExt as _;
 use parking_lot::Mutex;
 use redshell_core::settings::MultiplexerKind;
 use redshell_remote::{
-    AttachMode, ControlClient, ControlEvent, ControlWindow, GENERATED_SESSION_PREFIX, Layout, LayoutContent, NativeRef,
+    AttachMode, ControlClient, ControlEvent, ControlWindow, GENERATED_SESSION_PREFIX, Layout, LayoutContent,
+    MuxSession, NativeRef,
 };
 use redshell_terminal::{ExternalIo, GridSize};
 

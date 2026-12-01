@@ -17,6 +17,8 @@ use redshell_remote::{GENERATED_SESSION_PREFIX, MuxClient, MuxTarget, SshProvide
 use redshell_theme::{Rgba, Theme, ThemeRegistry};
 use redshell_ui::ActiveTheme;
 
+use crate::mux_listings::MuxListings;
+
 pub struct AppState {
     pub paths: AppPaths,
     pub settings: Settings,
@@ -29,6 +31,8 @@ pub struct AppState {
     /// A recording the next new window opens instead of a fresh shell
     /// ("open in new window" from the history lists).
     pub pending_recording: Option<redshell_core::SessionId>,
+    /// Last known tmux / screen sessions of each target.
+    pub mux_listings: MuxListings,
     /// Every launchable profile, see [`AppState::all_profiles`].
     profiles: Vec<LaunchProfile>,
     settings_file: SettingsFile,
@@ -142,6 +146,7 @@ impl AppState {
             agents,
             ssh,
             pending_recording: None,
+            mux_listings: MuxListings::default(),
             profiles: Vec::new(),
             settings_file,
             save_failure: None,

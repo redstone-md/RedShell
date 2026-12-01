@@ -146,9 +146,9 @@ impl Workspace {
         self.set_overlay(Overlay::Plugins(view), Some(sub), cx);
     }
 
-    /// The tmux / screen session manager.
+    /// The tmux / screen session manager. It lists the local sessions as it
+    /// opens, for the sidebar too.
     pub(super) fn open_mux_manager(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.refresh_mux_sessions(true, cx);
         let view = cx.new(|cx| MuxManager::new(window, cx));
         let sub = cx.subscribe_in(&view, window, |this, _, ev: &MuxEvent, window, cx| match ev {
             MuxEvent::Attach(profile) => {

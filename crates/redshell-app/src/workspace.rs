@@ -14,7 +14,6 @@ use redshell_core::settings::{AppearanceSettings, ConfirmPolicy, SidebarSection,
 use redshell_core::{AppEvent, CommandSpec, LaunchKind, LaunchProfile, SessionId};
 use redshell_history::SessionRecord;
 use redshell_plugin::PluginAction;
-use redshell_remote::MuxSession;
 use redshell_ui::{
     ActiveTheme, BadgeVariant, Button, ButtonSize, ButtonVariant, Icon, IconName, IconSize, InputEvent, Menu, Modal,
     TextInput, ThemeExt, ToastAction, ToastKind, Toasts, Tooltip, alpha, modal_header,
@@ -24,6 +23,7 @@ use crate::closing::{KILL_STOPS_PROGRAMS, Kept, Work};
 use crate::commands::{COMMANDS, CommandTarget, key_for, keymap, register_actions};
 use crate::confirm::{ConfirmAction, ConfirmDialog, ConfirmEvent, HistoryList};
 use crate::editor::{self, is_shell};
+use crate::mux_listings;
 use crate::mux_view::{MuxEvent, MuxManager};
 use crate::panes::{Axis, PaneNode, divider_positions};
 use crate::picker::{ItemAction, Picker, PickerEvent, PickerItem, PickerKind};
@@ -122,10 +122,9 @@ pub struct Workspace {
     restoring: bool,
     /// Id of the tab shown last time [`Self::activate`] ran.
     shown_tab: Option<usize>,
-    mux_cache: Vec<MuxSession>,
     recent: Vec<SessionRecord>,
-    /// Visible sidebar sections when `mux_cache` and `recent` were last
-    /// refreshed; a change refreshes them right away.
+    /// Visible sidebar sections when `recent` and the multiplexer sessions
+    /// were last refreshed; a change refreshes them right away.
     sidebar_fetched: Vec<SidebarSection>,
     /// Sidebar width while its edge is being dragged; saved on release.
     sidebar_drag: Option<f32>,
@@ -172,7 +171,6 @@ impl Workspace {
             allow_close: false,
             restoring: false,
             shown_tab: None,
-            mux_cache: Vec::new(),
             recent: Vec::new(),
             // What is shown at startup was not just turned on by the user.
             sidebar_fetched: cx.global::<AppState>().settings.appearance.visible_sidebar_sections().to_vec(),
@@ -775,7 +773,7 @@ impl Workspace {
                         }
                     }
                 }
-                self.refresh_mux_sessions(true, cx);
+                mux_listings::refresh(&target, cx);
             }
         }
     }
@@ -966,6 +964,7 @@ impl Workspace {
                 apply_theme(cx);
                 cx.refresh_windows();
             }
+            self.refresh_mux_sessions(false, cx);
         }
         let visible = cx.global::<AppState>().settings.appearance.visible_sidebar_sections();
         if self.ticks.is_multiple_of(40) || self.sidebar_fetched != visible {
@@ -988,40 +987,6 @@ impl Workspace {
             _ => Vec::new(),
         };
         self.refresh_mux_sessions(mux_shown, cx);
-    }
-
-    /// Lists the local multiplexer's sessions for the sidebar. A target that
-    /// is costly to list (WSL) is listed only `on_request` (the user showed
-    /// the section or opened the session manager), never from the timer,
-    /// so RedShell does not keep the WSL VM running.
-    fn refresh_mux_sessions(&mut self, on_request: bool, cx: &mut Context<Self>) {
-        let state = cx.global::<AppState>();
-        let client = state
-            .settings
-            .appearance
-            .visible_sidebar_sections()
-            .contains(&SidebarSection::Multiplexer)
-            .then(|| state.local_mux())
-            .filter(|client| client.locally_available());
-        let Some(client) = client else {
-            self.mux_cache.clear();
-            return;
-        };
-        if !on_request && !client.target.suits_polling() {
-            return;
-        }
-        let task = cx.background_executor().spawn(async move { client.sessions().unwrap_or_default() });
-        cx.spawn(async move |this, cx| {
-            let sessions = task.await;
-            this.update(cx, |this, cx| {
-                if this.mux_cache != sessions {
-                    this.mux_cache = sessions;
-                    cx.notify();
-                }
-            })
-            .ok();
-        })
-        .detach();
     }
 
     fn apply_plugin_action(&mut self, plugin: &str, action: PluginAction, window: &mut Window, cx: &mut Context<Self>) {

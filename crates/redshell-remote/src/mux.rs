@@ -314,12 +314,18 @@ impl MuxTarget {
         }
     }
 
-    /// Whether listing sessions is cheap enough to repeat from a background
-    /// timer. Only local listings are: every `wsl.exe` call starts the WSL
-    /// VM or keeps it from shutting down, and every SSH call opens a
-    /// connection, so those targets are listed on the user's request.
-    pub fn suits_polling(&self) -> bool {
-        matches!(self, Self::Local)
+    /// How often a background timer may list this target's sessions, or
+    /// `None` when they are listed only on the user's request. Local
+    /// listings are cheap. Each listing on an SSH host opens a connection,
+    /// so a host is polled rarely and only while it is `in_use` (a tab is
+    /// open on it). WSL is never polled: every `wsl.exe` call starts the
+    /// WSL VM or keeps it from shutting down.
+    pub fn poll_interval(&self, in_use: bool) -> Option<Duration> {
+        match self {
+            Self::Local => Some(Duration::from_secs(10)),
+            Self::Remote(_) => in_use.then_some(Duration::from_secs(60)),
+            Self::Wsl { .. } => None,
+        }
     }
 
     pub fn label(&self) -> String {
@@ -522,12 +528,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_local_targets_are_polled() {
-        assert!(MuxTarget::Local.suits_polling());
-        assert!(!MuxTarget::Wsl { distribution: None }.suits_polling());
+    fn hosts_are_polled_only_while_in_use_and_wsl_never() {
+        assert_eq!(MuxTarget::Local.poll_interval(false), Some(Duration::from_secs(10)));
+        assert_eq!(MuxTarget::Wsl { distribution: None }.poll_interval(true), None);
         let ssh =
             SshProfile { host: Default::default(), program: "ssh".into(), keep_alive_secs: 0, from_config: false };
-        assert!(!MuxTarget::Remote(Box::new(ssh)).suits_polling());
+        let remote = MuxTarget::Remote(Box::new(ssh));
+        assert_eq!(remote.poll_interval(true), Some(Duration::from_secs(60)));
+        assert_eq!(remote.poll_interval(false), None);
     }
 
     #[test]
