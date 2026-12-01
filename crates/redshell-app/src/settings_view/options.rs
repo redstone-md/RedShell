@@ -112,6 +112,22 @@ pub fn pick_theme(a: &mut AppearanceSettings, theme: &Theme) {
     }
 }
 
+/// The history lengths the Settings stepper offers, shortest first; 0
+/// (forever) comes last.
+const RETENTION_DAYS: [u32; 7] = [7, 14, 30, 90, 180, 365, 0];
+
+/// Moves `days` to the next longer (`delta > 0`) or shorter choice of
+/// [`RETENTION_DAYS`]. A value typed into the file steps to its neighbours.
+pub fn step_retention(days: u32, delta: i32) -> u32 {
+    let length = |d: u32| if d == 0 { u32::MAX } else { d };
+    let next = if delta > 0 {
+        RETENTION_DAYS.into_iter().find(|&d| length(d) > length(days))
+    } else {
+        RETENTION_DAYS.into_iter().rev().find(|&d| length(d) < length(days))
+    };
+    next.unwrap_or(days)
+}
+
 /// Restores the defaults of the settings a tab shows (and only those: e.g.
 /// the theme and the shell are kept).
 pub fn reset_section(settings: &mut Settings, section: &str) {
@@ -146,6 +162,7 @@ pub fn reset_section(settings: &mut Settings, section: &str) {
             settings.terminal.copy_on_select = d.terminal.copy_on_select;
             settings.terminal.visual_bell = d.terminal.visual_bell;
             settings.terminal.shell_integration = d.terminal.shell_integration;
+            settings.terminal.close_on_exit = d.terminal.close_on_exit;
             settings.terminal.scrollback_lines = d.terminal.scrollback_lines;
         }
         "Safety" => {
@@ -228,6 +245,18 @@ mod tests {
         assert_eq!(a.theme, "redshell-light", "the theme on screen stays");
         pick_theme(&mut a, &nord);
         assert_eq!(a.theme, "nord");
+    }
+
+    #[test]
+    fn retention_steps_through_the_choices() {
+        assert_eq!(step_retention(30, 1), 90);
+        assert_eq!(step_retention(30, -1), 14);
+        assert_eq!(step_retention(365, 1), 0, "after a year comes forever");
+        assert_eq!(step_retention(0, 1), 0);
+        assert_eq!(step_retention(0, -1), 365);
+        assert_eq!(step_retention(7, -1), 7);
+        assert_eq!(step_retention(45, 1), 90, "a typed value steps to a neighbour");
+        assert_eq!(step_retention(45, -1), 30);
     }
 
     #[test]

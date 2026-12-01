@@ -7,7 +7,7 @@ use gpui::{
     PathPromptOptions, SharedString, Subscription, Window, div, px,
 };
 use redshell_core::settings::{
-    AppearanceSettings, ConfirmPolicy, CursorStyle, ImageFit, MultiplexerKind, Settings, SidebarSection,
+    AppearanceSettings, CloseOnExit, ConfirmPolicy, CursorStyle, ImageFit, MultiplexerKind, Settings, SidebarSection,
     TabBarPosition, WindowBackground,
 };
 use redshell_theme::Theme;
@@ -23,6 +23,7 @@ use crate::state::{AppState, update_settings};
 mod options;
 use options::{
     FONT_WEIGHTS, follows_system, font_choices, pick_theme, reset_section, set_follow_system, shell_options,
+    step_retention,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -673,6 +674,29 @@ impl SettingsView {
                 cx,
             ),
             setting_row(
+                "Close when the program exits",
+                Some("On success keeps a pane open when its program fails"),
+                Segmented::new(
+                    "close-on-exit",
+                    opts([("graceful", "On success"), ("always", "Always"), ("never", "Never")]),
+                    match s.terminal.close_on_exit {
+                        CloseOnExit::Graceful => "graceful",
+                        CloseOnExit::Always => "always",
+                        CloseOnExit::Never => "never",
+                    },
+                )
+                .on_select(|v, _w, cx| {
+                    update_settings(cx, |s| {
+                        s.terminal.close_on_exit = match v.as_ref() {
+                            "always" => CloseOnExit::Always,
+                            "never" => CloseOnExit::Never,
+                            _ => CloseOnExit::Graceful,
+                        }
+                    })
+                }),
+                cx,
+            ),
+            setting_row(
                 "Bold text uses bright colours",
                 None,
                 toggle("bold-bright", a.bold_is_bright, |s, v| s.appearance.bold_is_bright = v),
@@ -713,13 +737,14 @@ impl SettingsView {
     fn safety(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let s = cx.global::<AppState>().settings.safety.clone();
         let check_updates = cx.global::<AppState>().settings.updates.check;
-        let policy = |id: &'static str, v: ConfirmPolicy, set: fn(&mut Settings, ConfirmPolicy)| {
-            Segmented::new(
-                id,
-                opts([("always", "Always"), ("running", "If running"), ("never", "Never")]),
-                policy_str(v),
-            )
-            .on_select(move |v, _w, cx| update_settings(cx, |s| set(s, parse_policy(&v))))
+        // "Several tabs" means nothing more than "If running" for one tab.
+        let policy = |id: &'static str, several: bool, v: ConfirmPolicy, set: fn(&mut Settings, ConfirmPolicy)| {
+            let mut choices = opts([("always", "Always"), ("running", "If running"), ("never", "Never")]);
+            if several {
+                choices.insert(1, ("multiple_tabs".into(), "Several tabs".into()));
+            }
+            Segmented::new(id, choices, policy_str(v))
+                .on_select(move |v, _w, cx| update_settings(cx, |s| set(s, parse_policy(&v))))
         };
         vec![
             section_label("Confirm before closing", cx).into_any_element(),
@@ -730,19 +755,19 @@ impl SettingsView {
                 } else {
                     "Confirm with a click or Ctrl+Enter; Enter and Esc cancel"
                 }),
-                policy("p-tab", s.confirm_close_tab, |s, p| s.safety.confirm_close_tab = p),
+                policy("p-tab", false, s.confirm_close_tab, |s, p| s.safety.confirm_close_tab = p),
                 cx,
             ),
             setting_row(
                 "Closing a window",
-                None,
-                policy("p-win", s.confirm_close_window, |s, p| s.safety.confirm_close_window = p),
+                Some("Several tabs: asks when more than one tab is open or a program is running"),
+                policy("p-win", true, s.confirm_close_window, |s, p| s.safety.confirm_close_window = p),
                 cx,
             ),
             setting_row(
                 "Quitting RedShell",
                 None,
-                policy("p-quit", s.confirm_quit, |s, p| s.safety.confirm_quit = p),
+                policy("p-quit", true, s.confirm_quit, |s, p| s.safety.confirm_quit = p),
                 cx,
             ),
             setting_row(
@@ -793,12 +818,15 @@ impl SettingsView {
             ),
             setting_row(
                 "Keep history for",
-                Some("∞ keeps everything. Pinned and open sessions are always kept."),
+                Some(
+                    "Recordings older than this are deleted when RedShell starts. Pinned sessions and open tabs \
+                     are always kept, and ∞ keeps everything.",
+                ),
                 stepper(
                     "retain",
                     if s.history.retain_days == 0 { "∞".into() } else { format!("{}", s.history.retain_days) },
                     "days",
-                    |s, d| s.history.retain_days = (s.history.retain_days as i64 + d as i64 * 7).max(0) as u32,
+                    |s, d| s.history.retain_days = step_retention(s.history.retain_days, d),
                 ),
                 cx,
             ),
