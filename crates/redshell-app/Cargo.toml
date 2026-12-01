@@ -77,8 +77,7 @@ icons = ["../../assets/icon/redshell.icns", "../../assets/icon/png/redshell-512.
 # Per-user install (no admin prompt) into %LOCALAPPDATA%\RedShell. Settings and history live
 # in %APPDATA%\redshell, which the uninstaller leaves alone.
 [package.metadata.packager.nsis]
-# The packager accepts this key only in camelCase.
-installMode = "currentUser"
+installer-mode = "currentUser"
 installer-icon = "../../assets/icon/redshell.ico"
 
 [package.metadata.packager.macos]
