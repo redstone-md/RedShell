@@ -4,7 +4,7 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.0.2] - 2026-12-01
 
 This release gives RedShell its own title bar, makes it feel at home on Windows, and fixes the
 rough edges of the first preview: selections in full-screen agents, tmux sessions after a
@@ -167,5 +167,5 @@ First public preview.
   themes; settings UI for fonts, opacity, background image, cursor, safety, history and
   keybindings; hot-reloaded `config.toml`.
 
-[Unreleased]: https://github.com/redstone-md/RedShell/compare/v0.0.1...HEAD
+[0.0.2]: https://github.com/redstone-md/RedShell/compare/v0.0.1...v0.0.2
 [0.0.1]: https://github.com/redstone-md/RedShell/releases/tag/v0.0.1

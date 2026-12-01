@@ -4604,7 +4604,7 @@ dependencies = [
 
 [[package]]
 name = "redshell-agents"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "redshell-core",
  "which 8.0.6",
@@ -4612,7 +4612,7 @@ dependencies = [
 
 [[package]]
 name = "redshell-app"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4645,7 +4645,7 @@ dependencies = [
 
 [[package]]
 name = "redshell-core"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "anyhow",
  "dirs 6.0.0",
@@ -4661,7 +4661,7 @@ dependencies = [
 
 [[package]]
 name = "redshell-history"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4679,7 +4679,7 @@ dependencies = [
 
 [[package]]
 name = "redshell-plugin"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "anyhow",
  "crossbeam-channel",
@@ -4695,7 +4695,7 @@ dependencies = [
 
 [[package]]
 name = "redshell-remote"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4711,7 +4711,7 @@ dependencies = [
 
 [[package]]
 name = "redshell-terminal"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -4726,7 +4726,7 @@ dependencies = [
 
 [[package]]
 name = "redshell-theme"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "anyhow",
  "gpui",
@@ -4736,7 +4736,7 @@ dependencies = [
 
 [[package]]
 name = "redshell-ui"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "gpui",
  "redshell-core",
