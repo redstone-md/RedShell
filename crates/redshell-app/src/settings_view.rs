@@ -9,10 +9,11 @@ use gpui::{
 use redshell_core::settings::{
     ConfirmPolicy, CursorStyle, ImageFit, MultiplexerKind, Settings, SidebarSection, TabBarPosition, WindowBackground,
 };
+use redshell_core::{LaunchKind, LaunchProfile};
 use redshell_theme::Theme;
 use redshell_ui::{
-    Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, IconName, Kbd, Modal, Segmented, Stepper, Switch, ThemeExt,
-    alpha, section_label, setting_row,
+    Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, IconName, Kbd, Modal, Segmented, Select, SelectOption,
+    Stepper, Switch, ThemeExt, alpha, section_label, setting_row,
 };
 
 use crate::commands::{COMMANDS, key_for, keymap};
@@ -104,6 +105,35 @@ pub fn font_choices(mut names: Vec<String>, mono_first: bool) -> Vec<(String, bo
     }
     out
 }
+
+/// Choices for the Shell setting: the system default, then every local
+/// shell profile (the configured shell leads that list even when it is not
+/// on `PATH`). Values are programs; the system default is `""`.
+pub fn shell_options<'a>(profiles: impl IntoIterator<Item = &'a LaunchProfile>) -> Vec<SelectOption> {
+    let system = redshell_core::shell::default_shell();
+    let system_name = std::path::Path::new(&system).file_stem().map_or(system.clone(), |s| s.to_string_lossy().into());
+    let mut out = vec![SelectOption::new("", format!("System default ({system_name})"))];
+    for p in profiles.into_iter().filter(|p| p.kind == LaunchKind::Shell) {
+        let program = p.command.program.clone();
+        if !out.iter().any(|o| o.value.as_ref() == program) {
+            out.push(SelectOption::new(program.clone(), p.name.clone()).detail(program));
+        }
+    }
+    out
+}
+
+/// Font weights offered in Settings, by name.
+const FONT_WEIGHTS: [(u16, &str); 9] = [
+    (100, "Thin"),
+    (200, "Extra light"),
+    (300, "Light"),
+    (400, "Regular"),
+    (500, "Medium"),
+    (600, "Semibold"),
+    (700, "Bold"),
+    (800, "Extra bold"),
+    (900, "Black"),
+];
 
 /// Restores the defaults of the settings a tab shows (and only those: e.g.
 /// the theme and the shell are kept).
@@ -694,11 +724,22 @@ impl SettingsView {
             ),
             setting_row(
                 "Shell",
-                Some(&s.terminal.shell.clone().unwrap_or_else(redshell_core::shell::default_shell)),
-                div()
-                    .text_size(cx.theme().text_xs())
-                    .text_color(cx.theme().ui().muted_foreground)
-                    .child("terminal.shell"),
+                Some("Used for new tabs"),
+                Select::new(
+                    "shell",
+                    shell_options(cx.global::<AppState>().all_profiles()),
+                    s.terminal.shell.clone().unwrap_or_default(),
+                )
+                .on_select(|program, _w, cx| {
+                    update_settings(cx, |s| {
+                        let shell = (!program.is_empty()).then(|| program.to_string());
+                        // Arguments belong to the shell they were written for.
+                        if s.terminal.shell != shell {
+                            s.terminal.shell = shell;
+                            s.terminal.shell_args.clear();
+                        }
+                    })
+                }),
                 cx,
             ),
         ]
@@ -1018,6 +1059,23 @@ mod tests {
         assert_eq!(mono, ["DejaVu Sans Mono", "Fira Code", "Arial", "Inter", "inter"]);
         let plain: Vec<_> = font_choices(names, false).into_iter().map(|(n, _)| n).collect();
         assert_eq!(plain, ["Arial", "DejaVu Sans Mono", "Fira Code", "Inter", "inter"]);
+    }
+
+    #[test]
+    fn shell_options_list_the_default_then_each_shell_once() {
+        use redshell_core::settings::TerminalSettings;
+        use redshell_core::shell::local_shell_profile;
+        let shell = |program: &str| {
+            local_shell_profile(&TerminalSettings { shell: Some(program.into()), ..Default::default() })
+        };
+        let mut agent = shell("/usr/bin/claude");
+        agent.kind = LaunchKind::Agent;
+        let profiles = [shell("/opt/custom/zsh"), shell("/bin/bash"), shell("/opt/custom/zsh"), agent];
+        let options = shell_options(&profiles);
+        let values: Vec<&str> = options.iter().map(|o| o.value.as_ref()).collect();
+        assert_eq!(values, ["", "/opt/custom/zsh", "/bin/bash"]);
+        assert!(options[0].label.starts_with("System default ("));
+        assert_eq!(options[1].label.as_ref(), "zsh");
     }
 
     #[test]

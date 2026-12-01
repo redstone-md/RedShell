@@ -1,8 +1,16 @@
-//! Small form controls: switch, segmented control, stepper, section label.
+//! Small form controls: switch, segmented control, select, stepper,
+//! section label.
+
+use std::rc::Rc;
 
 use gpui::prelude::*;
-use gpui::{AnyElement, App, ClickEvent, ElementId, FontWeight, SharedString, Window, div, px};
+use gpui::{
+    AnyElement, App, ClickEvent, ElementId, Entity, FontWeight, Pixels, SharedString, Window, anchored, deferred, div,
+    px,
+};
 
+use crate::components::icon::{Icon, IconName, IconSize};
+use crate::styled::StyledExt;
 use crate::theme::{ThemeExt, alpha, space};
 
 type Handler<T> = Box<dyn Fn(T, &mut Window, &mut App) + 'static>;
@@ -114,6 +122,163 @@ impl RenderOnce for Segmented {
                     .child(label)
             }),
         )
+    }
+}
+
+/// One entry of a [`Select`].
+#[derive(Debug, Clone)]
+pub struct SelectOption {
+    pub value: SharedString,
+    pub label: SharedString,
+    /// Muted text under the label, such as a path.
+    pub detail: Option<SharedString>,
+}
+
+impl SelectOption {
+    pub fn new(value: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
+        Self { value: value.into(), label: label.into(), detail: None }
+    }
+    pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
+        self.detail = Some(detail.into());
+        self
+    }
+}
+
+/// Drop-down choice from a list too long for a [`Segmented`] control: a
+/// button showing the selected option that opens a menu of every option.
+/// A click outside the menu closes it.
+#[derive(IntoElement)]
+pub struct Select {
+    id: ElementId,
+    options: Vec<SelectOption>,
+    selected: SharedString,
+    handler: Option<Handler<SharedString>>,
+}
+
+impl Select {
+    const TRIGGER_HEIGHT: Pixels = px(28.);
+
+    pub fn new(id: impl Into<ElementId>, options: Vec<SelectOption>, selected: impl Into<SharedString>) -> Self {
+        Self { id: id.into(), options, selected: selected.into(), handler: None }
+    }
+    pub fn on_select(mut self, f: impl Fn(SharedString, &mut Window, &mut App) + 'static) -> Self {
+        self.handler = Some(Box::new(f));
+        self
+    }
+
+    fn set_open(open: &Entity<bool>, value: bool, cx: &mut App) {
+        open.update(cx, |o, cx| {
+            *o = value;
+            cx.notify();
+        });
+    }
+
+    /// A menu row; picking it closes the menu and reports its value.
+    fn render_option(
+        ix: usize,
+        option: SelectOption,
+        active: bool,
+        open: Entity<bool>,
+        handler: Rc<Option<Handler<SharedString>>>,
+        cx: &App,
+    ) -> impl IntoElement + use<> {
+        let t = cx.theme();
+        let ui = *t.ui();
+        let value = option.value;
+        div()
+            .id(ix)
+            .flex()
+            .items_center()
+            .gap(space::S2)
+            .px(space::S2)
+            .py(space::S1_5)
+            .rounded(t.radius_sm())
+            .cursor_pointer()
+            .hover(move |s| s.bg(ui.accent).text_color(ui.accent_foreground))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().text_size(t.text_sm()).child(option.label))
+                    .children(option.detail.map(|d| {
+                        div().text_size(t.text_xs()).text_color(ui.muted_foreground).truncate_line().child(d)
+                    })),
+            )
+            .child(div().w(px(16.)).when(active, |d| d.child(Icon::new(IconName::Check).size(IconSize::Small))))
+            .on_click(move |_, window, cx| {
+                Self::set_open(&open, false, cx);
+                if let Some(h) = handler.as_ref() {
+                    h(value.clone(), window, cx)
+                }
+            })
+    }
+}
+
+impl RenderOnce for Select {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let open = window.use_keyed_state(self.id.clone(), cx, |_, _| false);
+        let is_open = *open.read(cx);
+        let t = cx.theme();
+        let ui = *t.ui();
+        let current =
+            self.options.iter().find(|o| o.value == self.selected).map_or(self.selected.clone(), |o| o.label.clone());
+        let trigger = div()
+            .id("select-trigger")
+            .flex()
+            .items_center()
+            .gap(space::S2)
+            .h(Self::TRIGGER_HEIGHT)
+            .pl(space::S2_5)
+            .pr(space::S1_5)
+            .rounded(t.radius_md())
+            .border_1()
+            .border_color(ui.input)
+            .text_size(t.text_sm())
+            .font_weight(FontWeight::MEDIUM)
+            .cursor_pointer()
+            .hover(move |s| s.bg(ui.accent).text_color(ui.accent_foreground))
+            .when(is_open, |d| d.bg(ui.accent))
+            .child(div().max_w(px(240.)).truncate_line().child(current))
+            .child(Icon::new(IconName::ChevronDown).size(IconSize::Small).color(ui.muted_foreground))
+            // While the menu is open, a click anywhere (the trigger too) only closes it.
+            .when(!is_open, |d| {
+                let open = open.clone();
+                d.on_click(move |_, _, cx| Self::set_open(&open, true, cx))
+            });
+        let menu = is_open.then(|| {
+            let handler = Rc::new(self.handler);
+            let items = self.options.into_iter().enumerate().map(|(ix, option)| {
+                let active = option.value == self.selected;
+                Self::render_option(ix, option, active, open.clone(), handler.clone(), cx)
+            });
+            let close = open.clone();
+            deferred(
+                anchored().snap_to_window_with_margin(px(8.)).child(
+                    div()
+                        .id("select-menu")
+                        .occlude()
+                        .mt(Self::TRIGGER_HEIGHT + px(4.))
+                        .min_w(px(220.))
+                        .max_w(px(420.))
+                        .max_h(px(320.))
+                        .overflow_y_scroll()
+                        .p(space::S1)
+                        .rounded(t.radius_md())
+                        .border_1()
+                        .border_color(ui.border)
+                        .bg(ui.popover)
+                        .text_color(ui.popover_foreground)
+                        .shadow_md()
+                        .on_mouse_down_out(move |_, _, cx| Self::set_open(&close, false, cx))
+                        .children(items),
+                ),
+            )
+            .with_priority(1)
+        });
+        // The menu comes first so it lines up with the top of the trigger.
+        div().id(self.id).flex().flex_col().items_end().children(menu).child(trigger)
     }
 }
 
