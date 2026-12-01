@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Tag to build, e.g. v0.0.1 (created at this branch's head when publishing and it is missing)
+        description: Tag to build, e.g. v0.0.1. An existing tag must be the commit this run builds (run the workflow on the tag); a missing one is created at this branch's head when publishing
         required: true
       publish:
         description: Publish a GitHub release; when off, the builds are only kept as workflow artifacts
@@ -28,14 +28,32 @@ env:
 
 jobs:
   version:
-    # The update check compares releases with the crate version, so a build tagged with a
-    # different version would offer an update to itself.
-    name: tag matches crate version
+    # Every other job waits for this one, which checks that the tag fits what is built:
+    # * It is v and a version: only a v0.0.x tag is published as a prerelease, so a tag
+    #   without the v would make a full release.
+    # * It matches the crate version: the update check compares releases with it, so a
+    #   build tagged with a different version would offer an update to itself.
+    # * An existing tag is the commit being built. A manual run builds its branch's head,
+    #   which may have moved past the tag, so it must be run on the tag (or on a branch
+    #   whose head is the tag's commit). A missing tag is created at that commit.
+    name: tag matches the build
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - run: |
           set -euo pipefail
+          if [[ ! "$TAG" =~ ^v[0-9] ]]; then
+            echo "::error::Tag $TAG must be v and the version, e.g. v0.0.1"
+            exit 1
+          fi
+          if [ -n "$(git ls-remote --tags origin "refs/tags/$TAG")" ]; then
+            git fetch --no-tags --depth=1 origin "refs/tags/$TAG"
+            tagged=$(git rev-parse "FETCH_HEAD^{commit}")
+            if [ "$tagged" != "$GITHUB_SHA" ]; then
+              echo "::error::Tag $TAG is commit $tagged but this run builds $GITHUB_SHA; run the workflow on the tag"
+              exit 1
+            fi
+          fi
           rustup toolchain install || rustup show
           version=$(cargo metadata --no-deps --format-version 1 \
             | jq -r '.packages[] | select(.name == "redshell-app") | .version')
