@@ -246,6 +246,33 @@ mod tests {
         assert_eq!(Shell::Pwsh.injection(&args(&["-File", "x.ps1"]), &dir(), None), None);
     }
 
+    /// The macOS data folder has a space in it, and a user's `.zshenv` may
+    /// turn on word splitting before the wrappers' later lines run.
+    #[cfg(unix)]
+    #[test]
+    fn zsh_wrappers_survive_spaces_and_word_splitting() {
+        if which::which("zsh").is_err() {
+            return;
+        }
+        let data = tempfile::Builder::new().prefix("Application Support").tempdir().unwrap();
+        let user = data.path().join("my zdotdir");
+        std::fs::create_dir_all(&user).unwrap();
+        std::fs::write(user.join(".zshenv"), "setopt sh_word_split\n").unwrap();
+        std::fs::write(user.join(".zshrc"), "user_rc=1\n").unwrap();
+        let mut spec = CommandSpec::new("zsh").arg("-i");
+        spec.env.insert("ZDOTDIR".into(), user.display().to_string());
+        ShellIntegration::new(data.path()).apply(&mut spec).unwrap();
+        let out = std::process::Command::new(&spec.program)
+            .args(&spec.args)
+            .args(["-c", "print -r -- loaded=$__redshell_loaded rc=$user_rc"])
+            .envs(&spec.env)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(stdout.contains("loaded=1 rc=1"), "{stdout}{}", String::from_utf8_lossy(&out.stderr));
+    }
+
     #[test]
     fn apply_writes_the_scripts_and_rewrites_the_command() {
         let data = tempfile::tempdir().unwrap();
