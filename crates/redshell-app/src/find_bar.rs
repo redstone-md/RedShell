@@ -119,7 +119,7 @@ impl Render for FindBar {
         let (label, error) = match self.status {
             FindStatus::Found(s) if s.total > 0 => (format!("{} of {}", s.current, s.total), false),
             FindStatus::Found(_) if has_text => ("No results".to_owned(), true),
-            FindStatus::Invalid => ("Invalid regex".to_owned(), true),
+            FindStatus::Invalid => ("Not a valid pattern".to_owned(), true),
             _ => (String::new(), false),
         };
         let toggle = |id: &'static str, icon: IconName, tip: &'static str, on: bool, regex: bool| {

@@ -146,7 +146,11 @@ impl Workspace {
         }
         let Some(client) = cx.global::<AppState>().mux_client(key) else { return };
         if client.mux.kind() != MultiplexerKind::Tmux {
-            self.toasts.push(ToastKind::Error, "Native attach needs tmux", Some(format!("{key} uses screen")));
+            self.toasts.push(
+                ToastKind::Error,
+                "Opening sessions as tabs needs tmux",
+                Some(format!("{key} uses screen")),
+            );
             cx.notify();
             return;
         }

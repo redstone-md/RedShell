@@ -163,10 +163,7 @@ impl Render for MuxManager {
                 .p(px(20.))
                 .text_color(ui.muted_foreground)
                 .text_size(t.text_sm())
-                .child(SharedString::from(format!(
-                    "No {} sessions on this target yet. Create one below.",
-                    self.program
-                )))
+                .child(SharedString::from(format!("No {} sessions here yet. Create one below.", self.program)))
                 .into_any_element(),
             Listing::Ready(list) => div()
                 .flex()
@@ -237,16 +234,16 @@ impl Render for MuxManager {
                                         .label("Attach")
                                         .size(ButtonSize::Sm)
                                         .variant(ButtonVariant::Secondary)
-                                        .tooltip(format!("Open {program} attach in a new tab"))
+                                        .tooltip(format!("Open the session in a new tab, inside {program}"))
                                         .on_click(cx.listener(move |this, _, _, cx| this.attach(&name, cx))),
                                 )
                                 .when(program == "tmux", |d| {
                                     d.child(
                                         Button::new(("attach-native", i))
-                                            .label("Attach natively")
+                                            .label("Open as tabs")
                                             .size(ButtonSize::Sm)
                                             .variant(ButtonVariant::Outline)
-                                            .tooltip("tmux windows become RedShell tabs and panes")
+                                            .tooltip("Each tmux window opens as a RedShell tab, with its panes")
                                             .on_click(cx.listener(move |_, _, _, cx| {
                                                 cx.emit(MuxEvent::AttachNative {
                                                     target: native_target.clone(),

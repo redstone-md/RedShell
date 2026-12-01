@@ -853,7 +853,11 @@ impl Workspace {
             PluginAction::Open { profile } => self.open_profile(profile, window, cx),
             PluginAction::OpenProfile { id } => match cx.global::<AppState>().find_profile(&id) {
                 Some(p) => self.open_profile(p, window, cx),
-                None => self.toasts.push(ToastKind::Error, format!("{plugin}: unknown profile {id}"), None),
+                None => self.toasts.push(
+                    ToastKind::Error,
+                    format!("{plugin} tried to open something that isn't available"),
+                    None,
+                ),
             },
             PluginAction::SendText { text } => {
                 if let Some(v) = self.active_view().cloned() {
@@ -1187,7 +1191,7 @@ impl Workspace {
             self.toasts.push(
                 ToastKind::Error,
                 "Clipboard is empty",
-                Some("Copy the CSS from tweakcn.com → Code first.".into()),
+                Some("Copy a theme's CSS on tweakcn.com first.".into()),
             );
             return;
         };
@@ -1197,7 +1201,7 @@ impl Workspace {
             self.toasts.push(
                 ToastKind::Error,
                 "No theme found in clipboard",
-                Some("Expected CSS with --background, --primary, … variables.".into()),
+                Some("Copy a theme's CSS on tweakcn.com, then try again.".into()),
             );
             return;
         }
@@ -1360,13 +1364,37 @@ impl Workspace {
             .on_backdrop_click(move |w, cx| {
                 this.update(cx, |this, cx| this.close_overlay(w, cx)).ok();
             })
-            .child(modal_header("Plugins", Some(format!("Drop plugin folders into {dir}").into()), cx))
-            .child(div().p(px(12.)).flex().flex_col().gap(px(4.)).children(plugins.into_iter().map(|p| {
-                ListItem::new(SharedString::from(format!("plugin-{}", p.id)), format!("{} {}", p.name, p.version))
-                    .icon(IconName::Puzzle)
-                    .subtitle(if p.description.is_empty() { p.id.clone() } else { p.description.clone() })
-            })))
-            .child(div().px(px(24.)).pb(px(16.)).text_size(t.text_xs()).text_color(ui.muted_foreground).child("Plugins contribute commands, launch profiles, themes and snippets via plugin.toml, and may run a hook process (any language) that receives events as JSON lines."))
+            .child(modal_header("Plugins", Some(format!("To install a plugin, put its folder in {dir}").into()), cx))
+            .child(
+                div()
+                    .id("plugin-list")
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .p(px(12.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .children(plugins.into_iter().map(|p| {
+                        ListItem::new(
+                            SharedString::from(format!("plugin-{}", p.id)),
+                            format!("{} {}", p.name, p.version),
+                        )
+                        .icon(IconName::Puzzle)
+                        .subtitle(if p.description.is_empty() {
+                            p.id.clone()
+                        } else {
+                            p.description.clone()
+                        })
+                    })),
+            )
+            .child(
+                div()
+                    .px(px(24.))
+                    .pb(px(16.))
+                    .text_size(t.text_xs())
+                    .text_color(ui.muted_foreground)
+                    .child("Plugins can add commands, themes, snippets and things to open in a new tab."),
+            )
             .into_any_element()
     }
 }

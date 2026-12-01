@@ -82,7 +82,7 @@ impl AppState {
     fn load_from(paths: AppPaths) -> Self {
         let mut problems = Vec::new();
         if let Err(err) = paths.ensure() {
-            problems.push(format!("cannot create config directories: {err}"));
+            problems.push(format!("Couldn't create the settings folders: {err}"));
         }
         let (settings, err) = Settings::load_or_default(&paths.settings_file());
         problems.extend(err);
@@ -95,12 +95,12 @@ impl AppState {
             match HistoryStore::open(&paths.history_db(), settings.history.max_session_mib) {
                 Ok(store) => {
                     if let Err(err) = store.prune(settings.history.retain_days) {
-                        problems.push(format!("history prune: {err:#}"));
+                        problems.push(format!("Couldn't remove old history: {err:#}"));
                     }
                     Some(store)
                 }
                 Err(err) => {
-                    problems.push(format!("history disabled: {err:#}"));
+                    problems.push(format!("History is off because it couldn't be opened: {err:#}"));
                     None
                 }
             }
@@ -276,7 +276,7 @@ impl AppState {
     /// doesn't treat our own write as an external edit).
     pub fn save(&mut self) {
         if let Err(err) = self.settings.save(&self.paths.settings_file()) {
-            self.problems.push(format!("saving settings: {err:#}"));
+            self.problems.push(format!("Couldn't save settings: {err:#}"));
         }
         self.settings_mtime = mtime(&self.paths.settings_file());
     }

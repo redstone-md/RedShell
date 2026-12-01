@@ -1304,8 +1304,8 @@ impl Render for TerminalView {
             )
         } else if let Some(code) = self.exited.filter(|_| !self.read_only) {
             let label = match code {
-                Some(0) | None => "Process exited".to_owned(),
-                Some(c) => format!("Process exited with code {c}"),
+                Some(0) | None => "Session ended".to_owned(),
+                Some(c) => format!("Session ended with error code {c}"),
             };
             Some(
                 div()
@@ -1336,7 +1336,7 @@ impl Render for TerminalView {
                                 ui.destructive
                             }))
                             .child(div().font_weight(gpui::FontWeight::MEDIUM).child(SharedString::from(label)))
-                            .child(div().text_color(ui.muted_foreground).child("Kept in history"))
+                            .child(div().text_color(ui.muted_foreground).child("Output saved in history"))
                             .child(div().w(px(4.)))
                             .child(
                                 Button::new("exited-restart")
