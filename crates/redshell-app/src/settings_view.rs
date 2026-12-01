@@ -698,7 +698,7 @@ impl SettingsView {
             ),
             setting_row(
                 "Upload pasted images",
-                Some("Paste Image sends a clipboard image to the agent on an SSH host or in WSL"),
+                Some("Paste Image sends a clipboard image to the agent on an SSH host"),
                 toggle("paste-image-upload", s.terminal.paste_image_upload, |s, v| s.terminal.paste_image_upload = v),
                 cx,
             ),

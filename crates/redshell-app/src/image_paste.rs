@@ -2,10 +2,10 @@
 //! machine.
 //!
 //! AI agents (Claude Code, Codex, Gemini CLI) read images from the system
-//! clipboard on their image-paste key, which an agent on an SSH host or in
-//! WSL cannot reach. For such panes the image is uploaded there and its path
-//! typed into the prompt, which the agents take as an attachment. Local panes
-//! and clipboards holding text get the key itself.
+//! clipboard on their image-paste key, which an agent on an SSH host cannot
+//! reach. For such panes the image is uploaded there and its path typed into
+//! the prompt, which the agents take as an attachment. Local and WSL panes,
+//! and clipboards holding text, get the key itself.
 
 use std::io::Cursor;
 use std::time::Duration;
@@ -22,10 +22,11 @@ use crate::state::AppState;
 /// Uploads taking longer than this get a progress toast.
 const SLOW_UPLOAD: Duration = Duration::from_secs(1);
 
-/// The target to upload to: panes on an SSH host or in WSL, while the
-/// setting is on. Local programs read the clipboard themselves.
+/// The target to upload to: panes on an SSH host, while the setting is on.
+/// Local programs read the clipboard themselves, and so do agents in WSL
+/// (Claude Code reaches the Windows clipboard from there).
 fn upload_target(enabled: bool, target: Option<MuxTarget>) -> Option<MuxTarget> {
-    target.filter(|t| enabled && !matches!(t, MuxTarget::Local))
+    target.filter(|t| enabled && matches!(t, MuxTarget::Remote(_)))
 }
 
 /// The clipboard's image, when it holds one in a format the agents can be
@@ -113,12 +114,12 @@ mod tests {
     }
 
     #[test]
-    fn uploads_only_for_remote_panes_while_enabled() {
+    fn uploads_only_for_ssh_panes_while_enabled() {
         let ssh = SshProfile { host: SshHost::default(), program: "ssh".into(), keep_alive_secs: 0, from_config: true };
         let remote = || Some(MuxTarget::Remote(Box::new(ssh.clone())));
         let wsl = || Some(MuxTarget::Wsl { distribution: None });
         assert!(upload_target(true, remote()).is_some());
-        assert!(upload_target(true, wsl()).is_some());
+        assert!(upload_target(true, wsl()).is_none());
         assert!(upload_target(false, remote()).is_none());
         assert!(upload_target(true, Some(MuxTarget::Local)).is_none());
         assert!(upload_target(true, None).is_none());

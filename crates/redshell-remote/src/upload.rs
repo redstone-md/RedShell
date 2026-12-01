@@ -1,8 +1,8 @@
 //! Copies pasted images to the machine a pane runs on (Paste Image), so a
 //! program there can open them by path.
 //!
-//! The upload is a separate non-interactive `ssh` (or `wsl.exe`) process
-//! with the image on stdin. The command it runs is fixed apart from the file
+//! The upload is a separate non-interactive `ssh` process with the image
+//! on stdin. The command it runs is fixed apart from the file
 //! name, which is generated here.
 
 use std::io::Write as _;
@@ -125,13 +125,6 @@ mod tests {
         );
         assert_eq!(*remote, format!("sh -c '{SCRIPT}' sh 20261201-093012-1a2b3c4d.png"));
         assert!(!SCRIPT.contains('\''), "the script must survive single quoting");
-    }
-
-    #[test]
-    fn wsl_upload_skips_the_login_shell() {
-        let spec = upload_command(&MuxTarget::Wsl { distribution: Some("Ubuntu".into()) }, "a.png");
-        assert_eq!(spec.program, "wsl.exe");
-        assert_eq!(spec.args, ["-d", "Ubuntu", "-e", "sh", "-c", SCRIPT, "sh", "a.png"]);
     }
 
     #[test]

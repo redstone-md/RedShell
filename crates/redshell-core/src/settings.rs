@@ -285,8 +285,8 @@ pub struct TerminalSettings {
     pub shell_integration: bool,
     /// Whether a pane closes by itself when its program exits.
     pub close_on_exit: CloseOnExit,
-    /// Paste Image copies a clipboard image to the SSH host or WSL
-    /// distribution a pane runs on and types its path there.
+    /// Paste Image copies a clipboard image to the SSH host a pane runs on
+    /// and types its path there.
     pub paste_image_upload: bool,
 }
 
@@ -588,7 +588,7 @@ scrollback_lines = 20000
 copy_on_select = false
 shell_integration = true         # report folders and prompts from bash, zsh, fish and PowerShell
 close_on_exit = "graceful"       # graceful (close unless it failed) | always | never
-paste_image_upload = true        # Paste Image uploads clipboard images to SSH hosts and WSL
+paste_image_upload = true        # Paste Image uploads clipboard images to SSH hosts
 
 [safety]
 confirm_close_tab = "running"    # always | multiple_tabs | running | never

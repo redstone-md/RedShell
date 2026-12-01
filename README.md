@@ -111,7 +111,7 @@ the selection, or interrupts the program when nothing is selected, and `Ctrl+V` 
 | Next / previous pane | `Ctrl+Shift+]` / `Ctrl+Shift+[` |
 | Go to tab N | `Ctrl+Alt+1…9` (macOS `⌘1…9`); 9 is the last tab |
 | Copy / paste | `Ctrl+Shift+C` / `Ctrl+Shift+V`, or `Ctrl+Insert` / `Shift+Insert` (Windows also `Ctrl+C` / `Ctrl+V`) |
-| Paste image into an agent on an SSH host or in WSL | `Ctrl+V` (Windows `Alt+V`), see [below](#pasting-images-into-remote-agents) |
+| Paste image into an agent on an SSH host | `Ctrl+V` (Windows `Alt+V`), see [below](#pasting-images-into-remote-agents) |
 | Find in terminal | `Ctrl+Shift+F` (macOS `⌘F`); `Enter` / `Shift+Enter` or `F3` / `Shift+F3` (macOS `⌘G` / `⌘⇧G`) older / newer match while the bar is open, `Alt+C` case, `Alt+R` regex, `Esc` close |
 | Open link (URL or OSC 8 hyperlink) | `Ctrl`+click, underlined while `Ctrl` is held (macOS `⌘`) |
 | Previous / next prompt | `Ctrl+Shift+Z` / `Ctrl+Shift+X` (macOS `⌘↑` / `⌘↓`) |
@@ -142,13 +142,13 @@ scroll RedShell's own scrollback. `Ctrl` with the wheel changes the font size.
 ## Pasting images into remote agents
 
 AI agents such as Claude Code, Codex and Gemini CLI read a pasted screenshot straight from the
-clipboard, which an agent running on an SSH host or inside WSL cannot see. In those panes
-RedShell's *Paste Image* key (`Ctrl+V`, or `Alt+V` on Windows, the keys Claude Code uses) acts
-while the clipboard holds an image and no text: it uploads the image to
-`~/.cache/redshell/paste` on the far end and types the file's path into the prompt, which the
-agents attach like a pasted image. This works for SSH tabs, tmux or
-screen sessions on an SSH host (attached normally or natively) and WSL tabs. Everywhere else,
-and whenever the clipboard holds text, the key goes to the program as usual.
+clipboard, which an agent running on an SSH host cannot see. In those panes RedShell's
+*Paste Image* key (`Ctrl+V`, or `Alt+V` on Windows, the keys Claude Code uses) acts while the
+clipboard holds an image and no text: it uploads the image to `~/.cache/redshell/paste` on the
+host and types the file's path into the prompt, which the agents attach like a pasted image.
+This works for SSH tabs and for tmux or screen sessions on an SSH host, attached normally or
+natively. Everywhere else, WSL included (Claude Code reads the Windows clipboard from there), and
+whenever the clipboard holds text, the key goes to the program as usual.
 
 The upload is a separate `ssh` connection with the tab's host and options in batch mode, so it
 needs key or agent authentication (a password prompt cannot be answered) and reuses a
