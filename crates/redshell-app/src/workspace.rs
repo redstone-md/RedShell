@@ -15,7 +15,7 @@ use redshell_history::SessionRecord;
 use redshell_plugin::PluginAction;
 use redshell_remote::MuxSession;
 use redshell_ui::{
-    ActiveTheme, BadgeVariant, Button, ButtonSize, ButtonVariant, Icon, IconName, IconSize, InputEvent, Kbd, ListItem,
+    ActiveTheme, BadgeVariant, Button, ButtonSize, ButtonVariant, Icon, IconName, IconSize, InputEvent, ListItem,
     Modal, TextInput, ThemeExt, ToastAction, ToastKind, Toasts, Tooltip, alpha, modal_header,
 };
 
