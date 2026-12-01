@@ -30,6 +30,7 @@ options on that page. The *Keybindings* page lists every command with its curren
 | `font_fallbacks` | JetBrains Mono, Cascadia Code, … | Fonts tried for missing glyphs. |
 | `font_size` | `14.0` | `Ctrl+=` / `Ctrl+-` change it live. |
 | `line_height` | `1.35` | Multiplier of the font size. |
+| `letter_spacing` | `0` | Extra space between characters, in px (-4 to 32). |
 | `font_weight` | `400` | |
 | `bold_is_bright` | `false` | Bold text uses the bright ANSI colours. |
 | `ui_font_family`, `ui_font_size` | platform UI font, `13` | Fonts for the app chrome. |

@@ -109,6 +109,8 @@ struct PaintStyle {
     font: Font,
     font_size: Pixels,
     line_height_mul: f32,
+    /// Added to the font's advance to get the cell width.
+    letter_spacing: Pixels,
     padding: Pixels,
     surfaces: Surfaces,
     /// The theme's terminal background, which the workspace paints under
@@ -839,6 +841,7 @@ impl TerminalView {
             font: f,
             font_size: px(a.font_size),
             line_height_mul: a.line_height,
+            letter_spacing: px(a.letter_spacing),
             padding: px(a.padding),
             surfaces: Surfaces::new(a),
             theme_bg: cx.theme().theme.terminal.background,
@@ -1215,10 +1218,13 @@ impl Render for TerminalView {
                 move |bounds, window, _cx| {
                     let text_system = window.text_system().clone();
                     let font_id = text_system.resolve_font(&style.font);
-                    let cell_width = text_system
+                    let advance = text_system
                         .advance(font_id, style.font_size, 'm')
                         .map(|s| s.width)
                         .unwrap_or(style.font_size * 0.6);
+                    // Runs narrower than their cells are painted glyph by
+                    // glyph at each cell, which spaces the letters out.
+                    let cell_width = (advance + style.letter_spacing).max(px(1.));
                     let line_height = (style.font_size * style.line_height_mul).round();
                     let inner_w = (bounds.size.width - style.padding * 2.).max(cell_width);
                     let inner_h = (bounds.size.height - style.padding * 2.).max(line_height);

@@ -420,6 +420,14 @@ impl SettingsView {
             cx,
         ));
         out.push(setting_row(
+            "Letter spacing",
+            Some("Extra space between characters"),
+            stepper("letter-spacing", format!("{:.1}", a.letter_spacing), "px", |s, d| {
+                s.appearance.letter_spacing += d as f32 * 0.5
+            }),
+            cx,
+        ));
+        out.push(setting_row(
             "Interface font",
             None,
             Self::font_button("ui-font-family", &a.ui_font_family, FontTarget::Ui, cx),

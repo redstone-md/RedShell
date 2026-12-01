@@ -122,6 +122,7 @@ pub fn reset_section(settings: &mut Settings, section: &str) {
             a.font_family = da.font_family.clone();
             a.font_size = da.font_size;
             a.line_height = da.line_height;
+            a.letter_spacing = da.letter_spacing;
             a.ui_font_family = da.ui_font_family.clone();
             a.ui_font_size = da.ui_font_size;
             a.background_opacity = da.background_opacity;
