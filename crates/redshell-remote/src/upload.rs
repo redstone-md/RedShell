@@ -5,17 +5,17 @@
 //! on stdin. The command it runs is fixed apart from the file
 //! name, which is generated here.
 
-use std::io::{Read, Write as _};
+use std::io::Write as _;
 use std::process::{Child, ExitStatus, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, bail};
 use redshell_core::CommandSpec;
 
-use crate::mux::{MuxTarget, batch_command};
+use crate::mux::MuxTarget;
+use crate::process::{batch_command, failure_reason, read_to_end};
 
 /// Run by `sh -c` on the far end with the file name as `$1`: stores stdin
 /// in `~/.cache/redshell/paste` (private to the user), prints the file's
@@ -112,7 +112,7 @@ fn send(spec: &CommandSpec, bytes: &[u8], name: &str) -> anyhow::Result<String> 
     let status = wait_while_progressing(&mut child, &written, watchdog)?;
     let (stdout, stderr) = (stdout.join().unwrap_or_default(), stderr.join().unwrap_or_default());
     if !status.success() {
-        bail!("{}", failure_reason(&String::from_utf8_lossy(&stderr)));
+        bail!("{}", failure_reason(&String::from_utf8_lossy(&stderr), "the upload failed"));
     }
     let stdout = String::from_utf8_lossy(&stdout);
     let path = stdout.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or_default();
@@ -169,29 +169,6 @@ impl Watchdog {
         }
         let limit = if self.written >= self.total { self.drain } else { self.idle };
         now.duration_since(self.last_progress) >= limit
-    }
-}
-
-/// Reads `pipe` to its end on a thread of its own.
-fn read_to_end(pipe: Option<impl Read + Send + 'static>) -> JoinHandle<Vec<u8>> {
-    std::thread::spawn(move || {
-        let mut out = Vec::new();
-        if let Some(mut pipe) = pipe {
-            let _ = pipe.read_to_end(&mut out);
-        }
-        out
-    })
-}
-
-/// A short explanation of why the upload process failed, from its stderr.
-fn failure_reason(stderr: &str) -> String {
-    if stderr.contains("Permission denied") {
-        // BatchMode turns password and passphrase prompts into this.
-        "key or agent authentication is required".into()
-    } else if stderr.contains("Host key verification failed") {
-        "the host key is not trusted yet; connect once from a tab to accept it".into()
-    } else {
-        stderr.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or("the upload failed").to_owned()
     }
 }
 
@@ -266,20 +243,6 @@ mod tests {
         assert_ne!(a, b);
         assert!(a.ends_with(".png") && b.ends_with(".jpg"));
         assert!(a.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.'), "{a}");
-    }
-
-    #[test]
-    fn explains_failures() {
-        assert_eq!(
-            failure_reason("user@box: Permission denied (publickey,password).\r\n"),
-            "key or agent authentication is required"
-        );
-        assert!(failure_reason("Host key verification failed.\n").starts_with("the host key is not trusted"));
-        assert_eq!(
-            failure_reason("ssh: connect to host box port 22: Connection refused\n\n"),
-            "ssh: connect to host box port 22: Connection refused"
-        );
-        assert_eq!(failure_reason(""), "the upload failed");
     }
 
     /// Runs the script itself with a private `$HOME`.

@@ -25,7 +25,8 @@ use anyhow::Context as _;
 use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
 use parking_lot::Mutex;
 
-use crate::mux::{MuxTarget, SEP, batch_command, exact_session};
+use crate::mux::{MuxTarget, SEP, exact_session};
+use crate::process::batch_command;
 
 // ----- protocol ----------------------------------------------------------------
 

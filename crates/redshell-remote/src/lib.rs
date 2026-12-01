@@ -12,6 +12,7 @@
 
 pub mod location;
 pub mod mux;
+mod process;
 pub mod session_ref;
 pub mod ssh;
 pub mod ssh_config;
@@ -23,7 +24,10 @@ pub mod upload;
 #[cfg(all(test, unix))]
 static LIVE_TMUX: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
-pub use mux::{Multiplexer, MuxClient, MuxSession, MuxTarget, MuxWindow, Screen, Tmux, mux_for, shell_join};
+pub use mux::{
+    Multiplexer, MuxClient, MuxListing, MuxSession, MuxTarget, MuxWindow, NotInstalled, Screen, Tmux, mux_for,
+    shell_join,
+};
 pub use session_ref::{GENERATED_SESSION_PREFIX, MuxRef, NativeRef};
 pub use ssh::{SshProfile, SshProvider};
 pub use tmux_control::{AttachMode, ControlClient, ControlEvent, ControlPane, ControlWindow, Layout, LayoutContent};

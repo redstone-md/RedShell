@@ -6,11 +6,14 @@
 //! feature (list, attach, create, kill, rename, windows) works identically on
 //! every target.
 
-use std::process::Command;
+use std::fmt;
+use std::process::Stdio;
+use std::time::{Duration, Instant};
 
 use redshell_core::settings::{MultiplexerKind, MultiplexerSettings, WindowsMuxBackend};
 use redshell_core::{CommandSpec, LaunchKind, LaunchProfile};
 
+use crate::process::{batch_command, failure_reason, read_to_end, wait_until};
 use crate::session_ref::MuxRef;
 use crate::ssh::{SshProfile, SshProvider};
 
@@ -33,6 +36,14 @@ pub struct MuxWindow {
     pub panes: u32,
 }
 
+/// A session and its windows, as [`MuxClient::snapshot`] lists them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MuxListing {
+    pub session: MuxSession,
+    /// Empty for screen, which has no windows to list.
+    pub windows: Vec<MuxWindow>,
+}
+
 /// Command vocabulary of one multiplexer. Each method returns argv
 /// (program first).
 pub trait Multiplexer: Send + Sync {
@@ -46,13 +57,16 @@ pub trait Multiplexer: Send + Sync {
     fn create_detached(&self, session: &str) -> Vec<String>;
     fn kill(&self, session: &str) -> Vec<String>;
     fn rename(&self, from: &str, to: &str) -> Vec<String>;
+    /// Lists every session with its windows in one invocation, so a remote
+    /// target costs one connection. Without windows (screen) this is
+    /// [`Self::list_sessions`].
+    fn list_all(&self) -> Vec<String> {
+        self.list_sessions()
+    }
+    fn parse_all(&self, stdout: &str) -> Vec<MuxListing> {
+        self.parse_sessions(stdout).into_iter().map(|session| MuxListing { session, windows: Vec::new() }).collect()
+    }
     /// Windows are a tmux concept; screen returns `None`.
-    fn list_windows(&self, _session: &str) -> Option<Vec<String>> {
-        None
-    }
-    fn parse_windows(&self, _stdout: &str) -> Vec<MuxWindow> {
-        Vec::new()
-    }
     fn new_window(&self, _session: &str) -> Option<Vec<String>> {
         None
     }
@@ -67,6 +81,10 @@ fn argv(parts: &[&str]) -> Vec<String> {
 /// Field separator for tmux `-F` formats (tmux escapes control characters
 /// such as tabs in format output, so a printable delimiter is used).
 pub(crate) const SEP: &str = "|:|";
+
+/// Line tags of [`Tmux::list_all`]: its sessions, then all their windows.
+const SESSION_LINE: &str = "S|:|";
+const WINDOW_LINE: &str = "W|:|";
 
 pub struct Tmux;
 
@@ -129,34 +147,50 @@ impl Multiplexer for Tmux {
     fn rename(&self, from: &str, to: &str) -> Vec<String> {
         argv(&["tmux", "rename-session", "-t", &exact_session(from), to])
     }
-    fn list_windows(&self, session: &str) -> Option<Vec<String>> {
-        Some(argv(&[
+    /// One tmux client runs both listings (`;` chains commands), so no
+    /// shell is needed on the target. Names come last on each line: they
+    /// are the only fields that may contain the separator.
+    fn list_all(&self) -> Vec<String> {
+        argv(&[
             "tmux",
-            "list-windows",
-            "-t",
-            &exact_session(session),
+            "list-sessions",
             "-F",
-            "#{window_index}|:|#{window_name}|:|#{window_active}|:|#{window_panes}",
-        ]))
+            "S|:|#{session_id}|:|#{session_windows}|:|#{session_attached}|:|#{session_created}|:|#{session_name}",
+            ";",
+            "list-windows",
+            "-a",
+            "-F",
+            "W|:|#{session_id}|:|#{window_index}|:|#{window_active}|:|#{window_panes}|:|#{window_name}",
+        ])
     }
-    fn parse_windows(&self, stdout: &str) -> Vec<MuxWindow> {
-        stdout
-            .lines()
-            .filter_map(|line| {
-                // Window names may contain the separator; the fields around
-                // the name are numeric, so split those off both ends.
-                let (index, rest) = line.split_once(SEP)?;
-                let mut f = rest.rsplitn(3, SEP);
-                let panes = f.next()?;
-                let active = f.next()?;
-                Some(MuxWindow {
-                    index: index.trim().parse().ok()?,
-                    name: f.next()?.to_owned(),
-                    active: active.trim() == "1",
-                    panes: panes.trim().parse().unwrap_or(1),
-                })
-            })
-            .collect()
+    fn parse_all(&self, stdout: &str) -> Vec<MuxListing> {
+        let mut ids = Vec::new();
+        let mut listings: Vec<MuxListing> = Vec::new();
+        for line in stdout.lines() {
+            if let Some(rest) = line.strip_prefix(SESSION_LINE) {
+                let fields: Vec<&str> = rest.splitn(5, SEP).collect();
+                let [id, windows, attached, created, name] = fields[..] else { continue };
+                ids.push(id);
+                let session = MuxSession {
+                    name: name.to_owned(),
+                    windows: windows.parse().unwrap_or(1),
+                    attached: attached.parse::<u32>().unwrap_or(0) > 0,
+                    created: created.parse().ok(),
+                };
+                listings.push(MuxListing { session, windows: Vec::new() });
+            } else if let Some(rest) = line.strip_prefix(WINDOW_LINE) {
+                let fields: Vec<&str> = rest.splitn(5, SEP).collect();
+                let [id, index, active, panes, name] = fields[..] else { continue };
+                let (Some(at), Ok(index)) = (ids.iter().position(|s| *s == id), index.parse()) else { continue };
+                listings[at].windows.push(MuxWindow {
+                    index,
+                    name: name.to_owned(),
+                    active: active == "1",
+                    panes: panes.parse().unwrap_or(1),
+                });
+            }
+        }
+        listings
     }
     fn new_window(&self, session: &str) -> Option<Vec<String>> {
         Some(argv(&["tmux", "new-window", "-t", &exact_window(session)]))
@@ -351,34 +385,53 @@ impl MuxTarget {
     }
 }
 
-/// A process for a one-shot `spec`, without a console window on Windows.
-pub(crate) fn batch_command(spec: &CommandSpec) -> Command {
-    let mut cmd = Command::new(&spec.program);
-    cmd.args(&spec.args).envs(&spec.env);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
+/// How long a batch command may take in all (say, an SSH host that accepts
+/// the connection and then stalls) before its process is killed.
+const BATCH_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The multiplexer is not installed where its command ran: the shell there
+/// exited with 127 ("command not found").
+#[derive(Debug)]
+pub struct NotInstalled(pub String);
+
+impl fmt::Display for NotInstalled {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
     }
-    cmd
+}
+
+impl std::error::Error for NotInstalled {}
+
+/// Whether a failed listing only means there is nothing to list: no tmux
+/// server ("no server running", or "error connecting" when tmux never ran
+/// there) or no screen sessions.
+fn nothing_running(stderr: &str) -> bool {
+    let stderr = stderr.to_ascii_lowercase();
+    ["no server running", "no sockets found", "error connecting", "no sessions"].iter().any(|b| stderr.contains(b))
 }
 
 /// Runs a batch command and returns stdout (non-zero exit is tolerated:
 /// `screen -ls` exits 1 when sessions exist, `tmux ls` exits 1 when none do).
 fn run(spec: &CommandSpec) -> anyhow::Result<String> {
-    let out = batch_command(spec)
-        .stdin(std::process::Stdio::null())
-        .output()
+    let mut child = batch_command(spec)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|e| anyhow::anyhow!("`{}`: {e}", spec.program))?;
-    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-    if !out.status.success() && stdout.trim().is_empty() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        let benign = ["no server running", "No Sockets found", "error connecting", "no sessions"];
-        if benign.iter().any(|b| stderr.contains(b)) {
+    let (stdout, stderr) = (read_to_end(child.stdout.take()), read_to_end(child.stderr.take()));
+    let status = wait_until(&mut child, Instant::now() + BATCH_TIMEOUT)?;
+    let stdout = String::from_utf8_lossy(&stdout.join().unwrap_or_default()).into_owned();
+    if !status.success() && stdout.trim().is_empty() {
+        let stderr = String::from_utf8_lossy(&stderr.join().unwrap_or_default()).into_owned();
+        if nothing_running(&stderr) {
             return Ok(String::new());
         }
-        anyhow::bail!("{}", stderr.trim());
+        let reason = failure_reason(&stderr, &format!("`{}` failed ({status})", spec.program));
+        if status.code() == Some(127) {
+            return Err(NotInstalled(reason).into());
+        }
+        anyhow::bail!("{reason}");
     }
     Ok(stdout)
 }
@@ -410,9 +463,11 @@ impl MuxClient {
         Ok(self.mux.parse_sessions(&out))
     }
 
-    pub fn windows(&self, session: &str) -> anyhow::Result<Vec<MuxWindow>> {
-        let Some(cmd) = self.mux.list_windows(session) else { return Ok(Vec::new()) };
-        Ok(self.mux.parse_windows(&run(&self.target.batch(cmd))?))
+    /// Every session with its windows, in one invocation (one connection to
+    /// an SSH host). Blocking; call from a background thread.
+    pub fn snapshot(&self) -> anyhow::Result<Vec<MuxListing>> {
+        let out = run(&self.target.batch(self.mux.list_all()))?;
+        Ok(self.mux.parse_all(&out))
     }
 
     pub fn create_detached(&self, session: &str) -> anyhow::Result<()> {
@@ -483,8 +538,63 @@ mod tests {
         assert!(s[0].attached);
         assert_eq!(s[0].windows, 3);
         assert_eq!(s[1].created, Some(1_700_000_100));
-        let w = Tmux.parse_windows("0|:|zsh|:|1|:|2\n1|:|vim|:|0|:|1\n");
-        assert_eq!(w[0], MuxWindow { index: 0, name: "zsh".into(), active: true, panes: 2 });
+    }
+
+    /// Captured from tmux 3.5a: a session created as `a:b.c` (tmux turns
+    /// `:` and `.` into `_`), one with spaces, and window names holding
+    /// `: ` and the separator.
+    #[test]
+    fn tmux_snapshot_groups_windows_by_session() {
+        let out = concat!(
+            "S|:|$2|:|1|:|0|:|1796145889|:|S|_|weird\n",
+            "S|:|$1|:|1|:|1|:|1796145889|:|a_b_c\n",
+            "S|:|$0|:|2|:|0|:|1796145889|:|my work\n",
+            "W|:|$2|:|0|:|1|:|1|:|bash\n",
+            "W|:|$1|:|0|:|1|:|1|:|bash\n",
+            "W|:|$0|:|0|:|0|:|1|:|logs |:| prod\n",
+            "W|:|$0|:|1|:|1|:|3|:|vim: main.rs\n",
+        );
+        let all = Tmux.parse_all(out);
+        let names: Vec<_> = all.iter().map(|l| l.session.name.as_str()).collect();
+        assert_eq!(names, ["S|_|weird", "a_b_c", "my work"]);
+        assert!(all[1].session.attached && !all[2].session.attached);
+        assert_eq!((all[2].session.windows, all[2].session.created), (2, Some(1_796_145_889)));
+        assert_eq!(
+            all[2].windows,
+            [
+                MuxWindow { index: 0, name: "logs |:| prod".into(), active: false, panes: 1 },
+                MuxWindow { index: 1, name: "vim: main.rs".into(), active: true, panes: 3 },
+            ]
+        );
+        assert_eq!(all[0].windows.len(), 1);
+        assert!(Tmux.parse_all("").is_empty());
+    }
+
+    #[test]
+    fn screen_snapshot_lists_sessions_without_windows() {
+        let all = Screen.parse_all("There are screens on:\n\t4242.work\t(Detached)\n1 Socket in /run/screen/S-u.\n");
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].session.name, "work");
+        assert!(all[0].windows.is_empty());
+    }
+
+    #[test]
+    fn no_server_is_an_empty_listing() {
+        // tmux 3.5a before a server ever ran there, and after one exited.
+        assert!(nothing_running("Error connecting to /tmp/tmux-1000/default (No such file or directory)\n"));
+        assert!(nothing_running("no server running on /tmp/tmux-1000/default\n"));
+        assert!(nothing_running("No Sockets found in /run/screen/S-u.\n"));
+        assert!(!nothing_running("ssh: connect to host box port 22: Connection refused\n"));
+    }
+
+    #[test]
+    fn a_snapshot_is_one_ssh_command() {
+        let ssh =
+            SshProfile { host: Default::default(), program: "ssh".into(), keep_alive_secs: 0, from_config: false };
+        let spec = MuxTarget::Remote(Box::new(ssh)).batch(Tmux.list_all());
+        let remote = spec.args.last().unwrap();
+        assert!(remote.starts_with("tmux list-sessions -F 'S|:|#{session_id}"), "{remote}");
+        assert!(remote.contains(" ';' list-windows -a -F 'W|:|"), "{remote}");
     }
 
     #[test]
@@ -497,8 +607,6 @@ mod tests {
 
     #[test]
     fn parsing_edge_cases() {
-        let w = Tmux.parse_windows("3|:|logs |:| prod|:|0|:|4\n");
-        assert_eq!(w, [MuxWindow { index: 3, name: "logs |:| prod".into(), active: false, panes: 4 }]);
         let out = "There are screens on:\n\t1234.my.dotted.name\t(Multi, attached)\n\t77.solo\t(Multi, detached)\n\t88.x\t(Attached)\n3 Sockets in /run/screen/S-u.\n";
         let s = Screen.parse_sessions(out);
         assert_eq!(
@@ -576,7 +684,8 @@ mod tests {
         assert!(client.sessions().unwrap().iter().any(|s| s.name == longer));
         client.create_detached(&name).unwrap();
         assert!(client.sessions().unwrap().iter().any(|s| s.name == name));
-        assert!(!client.windows(&name).unwrap().is_empty());
+        let listed = client.snapshot().unwrap().into_iter().find(|l| l.session.name == name).unwrap();
+        assert_eq!(listed.windows.len(), 1);
         client.kill(&name).unwrap();
         assert!(!client.sessions().unwrap().iter().any(|s| s.name == name));
         client.kill(&longer).unwrap();

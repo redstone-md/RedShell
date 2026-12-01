@@ -6,7 +6,7 @@ use gpui::{
     Task, Window, div, px,
 };
 use redshell_core::LaunchProfile;
-use redshell_remote::{MuxSession, MuxWindow};
+use redshell_remote::{MuxListing, MuxWindow};
 use redshell_ui::{
     ActiveTheme, Button, ButtonSize, ButtonVariant, Icon, IconName, IconSize, InputEvent, ListItem, Modal, StyledExt,
     TextInput, ThemeExt, alpha, section_label,
@@ -31,7 +31,7 @@ pub enum MuxEvent {
 
 enum Listing {
     Loading,
-    Ready(Vec<(MuxSession, Vec<MuxWindow>)>),
+    Ready(Vec<MuxListing>),
     Failed(String),
 }
 
@@ -84,18 +84,7 @@ impl MuxManager {
         self.program = client.mux.program();
         self.listing = Listing::Loading;
         cx.notify();
-        let task = cx.background_executor().spawn(async move {
-            let sessions = client.sessions()?;
-            Ok::<_, anyhow::Error>(
-                sessions
-                    .into_iter()
-                    .map(|s| {
-                        let windows = client.windows(&s.name).unwrap_or_default();
-                        (s, windows)
-                    })
-                    .collect::<Vec<_>>(),
-            )
-        });
+        let task = cx.background_executor().spawn(async move { client.snapshot() });
         self._load = Some(cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
@@ -170,7 +159,7 @@ impl Render for MuxManager {
                 .flex_col()
                 .gap(px(6.))
                 .p(px(10.))
-                .children(list.iter().enumerate().map(|(i, (s, windows))| {
+                .children(list.iter().enumerate().map(|(i, MuxListing { session: s, windows })| {
                     let name = s.name.clone();
                     let native_name = s.name.clone();
                     let native_target = self.target.clone();
