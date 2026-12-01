@@ -508,7 +508,8 @@ impl TerminalView {
     /// Runs a pane command. Returns false when it declines, so the key that
     /// triggered it goes on to the program: Find Next/Previous (F3) only act
     /// while the find bar is open, leaving F3 to mc or htop otherwise, and
-    /// Paste Image only uploads to remote panes (see [`image_paste`]).
+    /// Paste Image only uploads to remote panes, one image at a time (see
+    /// [`image_paste`]).
     pub fn run_command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(t) = self.terminal.clone() else { return false };
         match id {
@@ -528,8 +529,8 @@ impl TerminalView {
             "terminal.find" => self.open_find(window, cx),
             "terminal.find_next" => self.find_step(SearchDirection::Older, cx),
             "terminal.find_prev" => self.find_step(SearchDirection::Newer, cx),
-            // One upload at a time: a second press while it runs is dropped.
-            "terminal.paste_image" if self.image_upload.is_some() => {}
+            // One upload at a time: while it runs the key goes to the program.
+            "terminal.paste_image" if self.image_upload.is_some() => return false,
             "terminal.paste_image" if self.is_alive() => match image_paste::start(&self.profile, cx) {
                 Some(upload) => self.image_upload = Some(upload),
                 None => return false,

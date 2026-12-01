@@ -137,8 +137,8 @@ commands! {
     Copy => "terminal.copy", "Terminal", "Copy", &["cmd-c"], &["ctrl-shift-c", "ctrl-insert"];
     CopyOrInterrupt => "terminal.copy_or_interrupt", "Terminal", "Copy or Interrupt", &[], &[];
     Paste => "terminal.paste", "Terminal", "Paste", &["cmd-v"], &["ctrl-shift-v", "shift-insert"];
-    // Declines (the key reaches the program) unless the pane is remote and
-    // the clipboard holds just an image.
+    // Declines (the key reaches the program) unless the pane is remote, the
+    // clipboard holds just an image and no upload of the pane is running.
     PasteImage => "terminal.paste_image", "Terminal", "Paste Image", &["ctrl-v"], &["ctrl-v"];
     SelectAll => "terminal.select_all", "Terminal", "Select All", &["cmd-a"], &["ctrl-shift-a"];
     ScrollPageUp => "terminal.page_up", "Terminal", "Scroll Page Up", &["shift-pageup"], &["shift-pageup"];
