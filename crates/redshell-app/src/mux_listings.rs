@@ -44,6 +44,9 @@ pub struct TargetListing {
     pub refreshing: bool,
     /// When the latest listing ended.
     finished: Option<Instant>,
+    /// Asked for while a listing ran (say, after a kill), so that one may be
+    /// out of date: list again when it ends.
+    again: bool,
 }
 
 impl TargetListing {
@@ -65,13 +68,16 @@ impl MuxListings {
         self.targets.get(key)
     }
 
-    /// Marks a listing of `key` as running; `false` if one already is.
+    /// Marks a listing of `key` as running; `false` if one already is, which
+    /// then lists again once it ends.
     fn start(&mut self, key: &str) -> bool {
         let target = self.targets.entry(key.to_owned()).or_default();
+        target.again = target.refreshing;
         !std::mem::replace(&mut target.refreshing, true)
     }
 
-    fn finish(&mut self, key: &str, result: anyhow::Result<Vec<MuxListing>>, now: Instant) {
+    /// Records the result of a listing; `true` when it should run again.
+    fn finish(&mut self, key: &str, result: anyhow::Result<Vec<MuxListing>>, now: Instant) -> bool {
         let target = self.targets.entry(key.to_owned()).or_default();
         target.refreshing = false;
         target.finished = Some(now);
@@ -87,11 +93,12 @@ impl MuxListings {
                 });
             }
         }
+        std::mem::take(&mut target.again)
     }
 }
 
-/// Lists the sessions on `key` in the background, unless that is already
-/// happening, and redraws every window when they arrive.
+/// Lists the sessions on `key` in the background (after the listing already
+/// running, if there is one) and redraws every window when they arrive.
 pub fn refresh(key: &str, cx: &mut App) {
     let state = cx.global_mut::<AppState>();
     let Some(client) = state.mux_client(key) else { return };
@@ -103,7 +110,9 @@ pub fn refresh(key: &str, cx: &mut App) {
     cx.spawn(async move |cx| {
         let result = task.await;
         cx.update(|cx| {
-            cx.global_mut::<AppState>().mux_listings.finish(&key, result, Instant::now());
+            if cx.global_mut::<AppState>().mux_listings.finish(&key, result, Instant::now()) {
+                refresh(&key, cx);
+            }
             cx.refresh_windows();
         })
         .ok();
@@ -208,9 +217,9 @@ mod tests {
         let now = Instant::now();
         assert!(listings.start("ssh:box"));
         assert!(!listings.start("ssh:box"), "one listing at a time");
-        listings.finish("ssh:box", Ok(vec![session("main")]), now);
+        assert!(listings.finish("ssh:box", Ok(vec![session("main")]), now), "asked for meanwhile");
         assert!(listings.start("ssh:box"));
-        listings.finish("ssh:box", Err(anyhow::anyhow!("Connection timed out")), now);
+        assert!(!listings.finish("ssh:box", Err(anyhow::anyhow!("Connection timed out")), now));
 
         let target = listings.get("ssh:box").unwrap();
         assert_eq!(target.sessions.as_deref(), Some(&[session("main")][..]));
