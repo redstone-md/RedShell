@@ -237,6 +237,11 @@ fn empty_hint(section: SidebarSection, cx: &mut Context<Workspace>) -> Option<An
         SidebarSection::Hosts => {
             ("No SSH hosts yet.", Some(hint_button("hint-ssh", "Add a host", "settings.edit_file", cx)))
         }
+        // WSL is not polled; its sessions are listed when the manager opens.
+        SidebarSection::Multiplexer if !cx.global::<AppState>().local_mux().target.suits_polling() => (
+            "Sessions are listed when you open the manager.",
+            Some(hint_button("hint-mux", "Manage sessions", "mux.manage", cx)),
+        ),
         SidebarSection::Multiplexer => ("No sessions running.", None),
         SidebarSection::Recent if !cx.global::<AppState>().settings.history.enabled => {
             ("Recording is off.", Some(enable_recording_button(cx)))

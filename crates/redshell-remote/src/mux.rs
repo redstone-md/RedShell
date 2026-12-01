@@ -275,6 +275,14 @@ impl MuxTarget {
         }
     }
 
+    /// Whether listing sessions is cheap enough to repeat from a background
+    /// timer. Only local listings are: every `wsl.exe` call starts the WSL
+    /// VM or keeps it from shutting down, and every SSH call opens a
+    /// connection, so those targets are listed on the user's request.
+    pub fn suits_polling(&self) -> bool {
+        matches!(self, Self::Local)
+    }
+
     pub fn label(&self) -> String {
         match self {
             Self::Local => "local".into(),
@@ -429,6 +437,15 @@ impl MuxClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_local_targets_are_polled() {
+        assert!(MuxTarget::Local.suits_polling());
+        assert!(!MuxTarget::Wsl { distribution: None }.suits_polling());
+        let ssh =
+            SshProfile { host: Default::default(), program: "ssh".into(), keep_alive_secs: 0, from_config: false };
+        assert!(!MuxTarget::Remote(Box::new(ssh)).suits_polling());
+    }
 
     #[test]
     fn tmux_parse() {

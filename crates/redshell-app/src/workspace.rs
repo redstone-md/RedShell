@@ -9,7 +9,7 @@ use gpui::{
     AnyElement, App, Context, Entity, EntityId, FocusHandle, Focusable, MouseButton, ObjectFit, SharedString,
     Subscription, Task, Window, WindowAppearance, div, img, px,
 };
-use redshell_core::settings::{ConfirmPolicy, SidebarSection, TabBarPosition};
+use redshell_core::settings::{ConfirmPolicy, SidebarSection, TabBarPosition, WindowsMuxBackend};
 use redshell_core::{AppEvent, CommandSpec, LaunchKind, LaunchProfile, SessionId};
 use redshell_history::SessionRecord;
 use redshell_plugin::PluginAction;
@@ -165,7 +165,8 @@ impl Workspace {
             shown_tab: None,
             mux_cache: Vec::new(),
             recent: Vec::new(),
-            sidebar_fetched: Vec::new(),
+            // What is shown at startup was not just turned on by the user.
+            sidebar_fetched: cx.global::<AppState>().settings.appearance.visible_sidebar_sections().to_vec(),
             sidebar_drag: None,
             appearance: window.appearance(),
             view_subs: HashMap::new(),
@@ -190,6 +191,10 @@ impl Workspace {
             this.toasts.push(ToastKind::Error, "Configuration problem", Some(p));
         }
         this.refresh_sidebar_data(cx);
+        // A user who chose WSL for tmux gets its sessions listed once.
+        if cfg!(windows) && cx.global::<AppState>().settings.multiplexer.windows_backend == WindowsMuxBackend::Wsl {
+            this.refresh_mux_sessions(true, cx);
+        }
         this
     }
 
@@ -674,7 +679,7 @@ impl Workspace {
                         }
                     }
                 }
-                self.refresh_sidebar_data(cx);
+                self.refresh_mux_sessions(true, cx);
             }
         }
     }
@@ -868,12 +873,27 @@ impl Workspace {
     fn refresh_sidebar_data(&mut self, cx: &mut Context<Self>) {
         let state = cx.global::<AppState>();
         let visible = state.settings.appearance.visible_sidebar_sections();
+        // Showing the section is a request to see its sessions.
+        let mux_shown = visible.contains(&SidebarSection::Multiplexer)
+            && !self.sidebar_fetched.contains(&SidebarSection::Multiplexer);
         self.sidebar_fetched = visible.to_vec();
         self.recent = match &state.history {
             Some(h) if visible.contains(&SidebarSection::Recent) => h.list_sessions(40, 0).unwrap_or_default(),
             _ => Vec::new(),
         };
-        let client = visible
+        self.refresh_mux_sessions(mux_shown, cx);
+    }
+
+    /// Lists the local multiplexer's sessions for the sidebar. A target that
+    /// is costly to list (WSL) is listed only `on_request` (the user showed
+    /// the section or opened the session manager), never from the timer,
+    /// so RedShell does not keep the WSL VM running.
+    fn refresh_mux_sessions(&mut self, on_request: bool, cx: &mut Context<Self>) {
+        let state = cx.global::<AppState>();
+        let client = state
+            .settings
+            .appearance
+            .visible_sidebar_sections()
             .contains(&SidebarSection::Multiplexer)
             .then(|| state.local_mux())
             .filter(|client| client.locally_available());
@@ -881,6 +901,9 @@ impl Workspace {
             self.mux_cache.clear();
             return;
         };
+        if !on_request && !client.target.suits_polling() {
+            return;
+        }
         let task = cx.background_executor().spawn(async move { client.sessions().unwrap_or_default() });
         cx.spawn(async move |this, cx| {
             let sessions = task.await;
@@ -1749,6 +1772,7 @@ impl CommandTarget for Workspace {
                 cx.reveal_path(&dir);
             }
             "mux.manage" => {
+                self.refresh_mux_sessions(true, cx);
                 let view = cx.new(|cx| MuxManager::new(window, cx));
                 let sub = cx.subscribe_in(&view, window, |this, _, ev: &MuxEvent, window, cx| match ev {
                     MuxEvent::Attach(profile) => {
