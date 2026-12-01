@@ -137,7 +137,10 @@ pub fn reset_section(settings: &mut Settings, section: &str) {
             settings.terminal.visual_bell = d.terminal.visual_bell;
             settings.terminal.scrollback_lines = d.terminal.scrollback_lines;
         }
-        "Safety" => settings.safety = d.safety,
+        "Safety" => {
+            settings.safety = d.safety;
+            settings.updates = d.updates;
+        }
         "Sessions" => {
             let h = &mut settings.history;
             h.enabled = d.history.enabled;
@@ -703,6 +706,7 @@ impl SettingsView {
 
     fn safety(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let s = cx.global::<AppState>().settings.safety.clone();
+        let check_updates = cx.global::<AppState>().settings.updates.check;
         let policy = |id: &'static str, v: ConfirmPolicy, set: fn(&mut Settings, ConfirmPolicy)| {
             Segmented::new(
                 id,
@@ -743,6 +747,13 @@ impl SettingsView {
                 "Confirm multi-line paste",
                 Some("Only when the shell has no bracketed-paste protection"),
                 toggle("ml-paste", s.confirm_multiline_paste, |s, v| s.safety.confirm_multiline_paste = v),
+                cx,
+            ),
+            section_label("Updates", cx).into_any_element(),
+            setting_row(
+                "Check for updates",
+                Some("Asks GitHub once a day. Nothing is downloaded or installed."),
+                toggle("updates", check_updates, |s, v| s.updates.check = v),
                 cx,
             ),
         ]
