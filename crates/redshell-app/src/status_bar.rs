@@ -6,7 +6,9 @@ impl Workspace {
     pub(super) fn render_status_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = cx.theme().clone();
         let ui = *t.ui();
-        let keys = keymap(&cx.global::<AppState>().settings.keybindings);
+        let settings = &cx.global::<AppState>().settings;
+        let surfaces = Surfaces::new(&settings.appearance);
+        let keys = keymap(&settings.keybindings);
         let palette_key = key_for("palette.commands", &keys).unwrap_or_default();
         let search_key = key_for("session.search", &keys).unwrap_or_default();
         let (kind, left, size) = match self.active_view() {
@@ -36,7 +38,7 @@ impl Workspace {
             .gap(px(14.))
             .h(px(24.))
             .px(px(12.))
-            .bg(ui.sidebar)
+            .bg(surfaces.chrome(ui.sidebar))
             .border_t_1()
             .border_color(ui.border)
             .text_size(t.text_xs())

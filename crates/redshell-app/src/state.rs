@@ -5,14 +5,15 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use gpui::{App, BorrowAppContext, Global, WindowAppearance};
+use gpui::{App, BorrowAppContext, Global, Hsla, WindowAppearance};
 use redshell_agents::AgentRegistry;
+use redshell_core::settings::{AppearanceSettings, WindowBackground};
 use redshell_core::shell::local_shell_profile;
 use redshell_core::{AppEvent, AppPaths, LaunchKind, LaunchProfile, LaunchProvider, Settings};
 use redshell_history::HistoryStore;
 use redshell_plugin::{PluginAction, PluginContext, PluginHost, PluginInfo};
 use redshell_remote::{MuxClient, MuxTarget, SshProvider};
-use redshell_theme::{Theme, ThemeRegistry};
+use redshell_theme::{Rgba, Theme, ThemeRegistry};
 use redshell_ui::ActiveTheme;
 
 pub struct AppState {
@@ -277,6 +278,53 @@ pub fn after_settings_change(cx: &mut App) {
     cx.refresh_windows();
 }
 
+/// How opaque each surface of the window is painted: the one compositing
+/// rule for the terminal area and the chrome (tab bar, sidebar, status bar).
+/// Every surface paints its own background exactly once through it, so
+/// alphas never stack.
+///
+/// An opaque window paints everything solid and ignores `background_opacity`.
+/// A transparent or blurred window paints the terminal base colour at
+/// `background_opacity` and the chrome slightly more opaque, so its text stays
+/// readable over a busy desktop. The background image is drawn over the
+/// terminal base at its own opacity in every mode.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Surfaces {
+    opaque: bool,
+    terminal: f32,
+    chrome: f32,
+}
+
+impl Surfaces {
+    /// Share of the remaining transparency the chrome closes.
+    const CHROME_LIFT: f32 = 0.25;
+
+    pub fn new(a: &AppearanceSettings) -> Self {
+        if a.window_background == WindowBackground::Opaque {
+            return Self { opaque: true, terminal: 1.0, chrome: 1.0 };
+        }
+        let terminal = a.background_opacity;
+        Self { opaque: false, terminal, chrome: terminal + (1.0 - terminal) * Self::CHROME_LIFT }
+    }
+
+    /// The terminal's base colour (the theme's terminal background), painted
+    /// once under the background image and the grid.
+    pub fn terminal(self, color: Rgba) -> Hsla {
+        redshell_ui::alpha(color, self.terminal)
+    }
+
+    /// A chrome surface: tab bar, sidebar or status bar.
+    pub fn chrome(self, color: Rgba) -> Hsla {
+        redshell_ui::alpha(color, self.chrome)
+    }
+
+    /// The window root, behind every surface: solid in an opaque window (so
+    /// nothing unpainted shows), clear otherwise (so nothing stacks).
+    pub fn window(self, color: Rgba) -> Hsla {
+        redshell_ui::alpha(color, if self.opaque { 1.0 } else { 0.0 })
+    }
+}
+
 impl AppState {
     /// Multiplexer targets: `local` plus one per SSH host.
     pub fn mux_targets(&self) -> Vec<(String, String)> {
@@ -294,5 +342,49 @@ impl AppState {
         let host = self.ssh.find(name)?;
         let kind = host.host.multiplexer.unwrap_or(self.settings.multiplexer.preferred);
         Some(MuxClient::new(MuxTarget::Remote(Box::new(host.clone())), kind))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn surfaces(window_background: WindowBackground, background_opacity: f32) -> Surfaces {
+        Surfaces::new(&AppearanceSettings { window_background, background_opacity, ..Default::default() })
+    }
+
+    const BASE: Rgba = Rgba::new(0.1, 0.2, 0.3, 1.0);
+
+    #[test]
+    fn opaque_window_ignores_background_opacity() {
+        let s = surfaces(WindowBackground::Opaque, 0.4);
+        assert_eq!(s.terminal(BASE).a, 1.0);
+        assert_eq!(s.chrome(BASE).a, 1.0);
+        assert_eq!(s.window(BASE).a, 1.0);
+    }
+
+    #[test]
+    fn see_through_window_paints_each_surface_once() {
+        for background in [WindowBackground::Transparent, WindowBackground::Blurred] {
+            let s = surfaces(background, 0.6);
+            assert!((s.terminal(BASE).a - 0.6).abs() < 1e-6);
+            assert!((s.chrome(BASE).a - 0.7).abs() < 1e-6);
+            assert_eq!(s.window(BASE).a, 0.0);
+        }
+    }
+
+    #[test]
+    fn chrome_is_never_less_opaque_than_the_terminal() {
+        for opacity in [0.0, 0.3, 0.6, 1.0] {
+            let s = surfaces(WindowBackground::Transparent, opacity);
+            assert!(s.chrome(BASE).a >= s.terminal(BASE).a);
+        }
+        assert_eq!(surfaces(WindowBackground::Transparent, 1.0).chrome(BASE).a, 1.0);
+    }
+
+    #[test]
+    fn theme_alpha_is_kept() {
+        let s = surfaces(WindowBackground::Transparent, 0.5);
+        assert!((s.terminal(BASE.with_alpha(0.5)).a - 0.25).abs() < 1e-6);
     }
 }

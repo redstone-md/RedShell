@@ -21,10 +21,11 @@ use redshell_terminal::{
     CursorShape, ExternalFeed, ExternalIo, GridSize, KeyMods, Link, MouseAction, MouseReport, SearchDirection,
     SearchQuery, Snapshot, SnapshotOptions, TermMode, Terminal, TerminalEvent, TerminalOptions, encode_key,
 };
+use redshell_theme::Rgba;
 use redshell_ui::{Button, ButtonSize, ButtonVariant, Icon, IconName, IconSize, ThemeExt, alpha};
 
 use crate::find_bar::{FindBar, FindEvent, FindStatus};
-use crate::state::AppState;
+use crate::state::{AppState, Surfaces};
 
 /// How a pane should be created.
 #[derive(Clone)]
@@ -109,7 +110,10 @@ struct PaintStyle {
     font_size: Pixels,
     line_height_mul: f32,
     padding: Pixels,
-    bg_opacity: f32,
+    surfaces: Surfaces,
+    /// The theme's terminal background, which the workspace paints under
+    /// every pane.
+    theme_bg: Rgba,
     dim: f32,
     snapshot: SnapshotOptions,
     selection_hint: Hsla,
@@ -836,7 +840,8 @@ impl TerminalView {
             font_size: px(a.font_size),
             line_height_mul: a.line_height,
             padding: px(a.padding),
-            bg_opacity: a.background_opacity,
+            surfaces: Surfaces::new(a),
+            theme_bg: cx.theme().theme.terminal.background,
             dim: if self.active_in_tab || focused { 0.0 } else { a.inactive_pane_dim },
             snapshot: SnapshotOptions {
                 bold_is_bright: a.bold_is_bright,
@@ -952,8 +957,12 @@ fn paint_grid(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let bg = snap.default_bg.with_alpha(style.bg_opacity);
-    window.paint_quad(fill(bounds, Hsla::from(bg)));
+    // The base colour and the background image sit under the panes (see
+    // `Surfaces`), so default-background cells stay unpainted. Only a
+    // background an app set itself (OSC 11) is filled, over the image.
+    if snap.default_bg != style.theme_bg {
+        window.paint_quad(fill(bounds, style.surfaces.terminal(snap.default_bg)));
+    }
 
     let cw = layout.cell_width;
     let lh = layout.line_height;
@@ -1270,7 +1279,6 @@ impl Render for TerminalView {
                     .justify_center()
                     .gap(px(8.))
                     .p(px(24.))
-                    .bg(ui.background)
                     .child(
                         div().text_color(ui.destructive).text_size(t.ui_size + px(2.)).child("Could not start session"),
                     )

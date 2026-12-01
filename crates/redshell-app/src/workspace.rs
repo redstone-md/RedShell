@@ -26,7 +26,7 @@ use crate::panes::{Axis, PaneNode, divider_positions};
 use crate::picker::{ItemAction, Picker, PickerEvent, PickerItem, PickerKind};
 use crate::search::{SearchEvent, SessionSearch, human_bytes};
 use crate::settings_view::{SettingsEvent, SettingsView};
-use crate::state::{AppState, after_settings_change, apply_theme, update_settings};
+use crate::state::{AppState, Surfaces, after_settings_change, apply_theme, update_settings};
 use crate::terminal_view::{LaunchRequest, TerminalView, TerminalViewEvent};
 
 #[path = "sidebar.rs"]
@@ -1714,6 +1714,7 @@ impl Render for Workspace {
         let t = cx.theme().clone();
         let ui = *t.ui();
         let a = cx.global::<AppState>().settings.appearance.clone();
+        let surfaces = Surfaces::new(&a);
 
         if let Some(tab) = self.tabs.get(self.active) {
             let title = format!("{} — RedShell", Self::tab_title(tab, cx));
@@ -1740,7 +1741,12 @@ impl Render for Workspace {
                 redshell_core::settings::ImageFit::Fill => ObjectFit::Fill,
                 redshell_core::settings::ImageFit::None => ObjectFit::None,
             };
-            div().absolute().inset_0().opacity(a.background_image_opacity).child(img(path).size_full().object_fit(fit))
+            div()
+                .absolute()
+                .inset_0()
+                .overflow_hidden()
+                .opacity(a.background_image_opacity)
+                .child(img(path).size_full().object_fit(fit))
         });
 
         let main = div()
@@ -1750,7 +1756,18 @@ impl Render for Workspace {
             .min_w_0()
             .h_full()
             .when(a.tab_bar == TabBarPosition::Top, |d| d.child(self.render_tab_bar(cx)))
-            .child(div().relative().flex().flex_1().min_h_0().children(background).child(panes))
+            .child(
+                // Terminal base colour, then the image, then the panes (which
+                // leave default-background cells unpainted).
+                div()
+                    .relative()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .bg(surfaces.terminal(t.theme.terminal.background))
+                    .children(background)
+                    .child(panes),
+            )
             .when(a.tab_bar == TabBarPosition::Bottom, |d| d.child(self.render_tab_bar(cx)));
 
         let overlay: Option<AnyElement> = match &self.overlay {
@@ -1788,11 +1805,7 @@ impl Render for Workspace {
             .size_full()
             .flex()
             .flex_col()
-            .bg(ui.background.with_alpha(if a.window_background == redshell_core::settings::WindowBackground::Opaque {
-                1.0
-            } else {
-                a.background_opacity
-            }))
+            .bg(surfaces.window(ui.background))
             .text_color(ui.foreground)
             .font_family(t.ui_font.clone())
             .text_size(t.ui_size)
