@@ -136,8 +136,10 @@ impl PathStyle {
 
     /// OSC 7: `file://host/some%20path` → `/some path`. On Windows, only
     /// this computer's URLs are accepted (`file://pc/C:/x` → `C:\x`, MSYS /
-    /// Git Bash `file://pc/c/x` → `C:\x`), plus WSL shares
-    /// (`file://wsl.localhost/Ubuntu/x` → `\\wsl.localhost\Ubuntu\x`).
+    /// Git Bash `file://pc/c/x` and Cygwin `file://pc/cygdrive/c/x` →
+    /// `C:\x`), plus WSL shares (`file://wsl.localhost/Ubuntu/x` →
+    /// `\\wsl.localhost\Ubuntu\x`). Paths under the MSYS2 or Cygwin root
+    /// (`/home/me`) are rejected: where that root lives is not known here.
     fn file_url(&self, url: &str) -> Option<String> {
         let (host, path) = match url.strip_prefix("file://") {
             Some(rest) => rest.find('/').map_or((rest, "/"), |i| rest.split_at(i)),
@@ -149,10 +151,10 @@ impl PathStyle {
         if WSL_SHARES.iter().any(|share| share[2..share.len() - 1].eq_ignore_ascii_case(host)) {
             return self.accept(format!(r"\\{host}{}", backslashed(&path)));
         }
-        let local = host.is_empty() || host.eq_ignore_ascii_case("localhost") || host.eq_ignore_ascii_case(this_pc);
-        if !local {
+        if !is_this_pc(host, this_pc) {
             return None;
         }
+        let path = path.strip_prefix("/cygdrive").filter(|p| p.starts_with('/')).unwrap_or(&path);
         let bytes = path.as_bytes();
         let letter_at = |i: usize| bytes.get(i).is_some_and(u8::is_ascii_alphabetic);
         let segment_ends_at = |i: usize| bytes.get(i).is_none_or(|b| *b == b'/');
@@ -195,6 +197,18 @@ impl PathStyle {
         };
         ok.then_some(path)
     }
+}
+
+/// Whether an OSC 7 `host` names this computer, whose NetBIOS name is
+/// `this_pc` (`COMPUTERNAME`: at most 15 characters, upper case). Shells
+/// such as Git Bash send the DNS host name instead, so its first label is
+/// compared, cut to the 15 characters NetBIOS keeps.
+fn is_this_pc(host: &str, this_pc: &str) -> bool {
+    let label = host.split('.').next().unwrap_or(host);
+    let netbios = label.get(..15).unwrap_or(label);
+    host.is_empty()
+        || host.eq_ignore_ascii_case("localhost")
+        || (!this_pc.is_empty() && netbios.eq_ignore_ascii_case(this_pc))
 }
 
 fn percent_decode(s: &str) -> String {
@@ -273,6 +287,21 @@ mod tests {
         assert_eq!(windows("file://PC/c/Users/me").as_deref(), Some(r"C:\Users\me"));
         assert_eq!(windows("file://PC/d").as_deref(), Some(r"D:\"));
         assert_eq!(windows("file://PC/cd/x"), None, "only single letters are drives");
+        assert_eq!(windows("file://PC/cygdrive/c/Users/me").as_deref(), Some(r"C:\Users\me"));
+        assert_eq!(windows("file://PC/cygdrive/d").as_deref(), Some(r"D:\"));
+        // The MSYS2 / Cygwin root could be anywhere.
+        assert_eq!(windows("file://PC/home/me"), None);
+        assert_eq!(windows("file://PC/cygdrive"), None);
+    }
+
+    #[test]
+    fn windows_matches_dns_names_to_the_computer_name() {
+        let long = PathStyle::Windows { host: "DESKTOP-ABCDEFG".into() };
+        assert_eq!(windows("file://pc.corp.example.com/c/x").as_deref(), Some(r"C:\x"));
+        assert_eq!(long.file_url("file://desktop-abcdefghij/c/x").as_deref(), Some(r"C:\x"));
+        assert_eq!(long.file_url("file://desktop-abcdefghij.lan/C:/x").as_deref(), Some(r"C:\x"));
+        assert_eq!(long.file_url("file://desktop-abcdef/c/x"), None);
+        assert_eq!(PathStyle::Windows { host: String::new() }.file_url("file://.x/c/x"), None);
     }
 
     #[test]
