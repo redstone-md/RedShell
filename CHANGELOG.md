@@ -4,6 +4,122 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+This release gives RedShell its own title bar, makes it feel at home on Windows, and fixes the
+rough edges of the first preview: selections in full-screen agents, tmux sessions after a
+restart, and a settings panel that rewrote your `config.toml`.
+
+**Upgrading from 0.0.1.** The configuration file that 0.0.1 created sets `confirm_close_tab`,
+`confirm_close_window` and `confirm_quit` to `"always"` and `retain_days` to `0`, and those
+lines keep the old behaviour. To get the new defaults, which ask only when work would be lost
+and keep recordings for 30 days, delete those four lines from the `[safety]` and `[history]`
+sections, or set them yourself: `confirm_close_tab = "running"`,
+`confirm_close_window = "multiple_tabs"`, `confirm_quit = "multiple_tabs"` and
+`retain_days = 30`. Panes now close when their program ends successfully
+(`terminal.close_on_exit = "graceful"`); set it to `"never"` to keep them open. If you saved settings from the 0.0.1 settings panel, your file also contains every
+other option; apart from these four, those values match the new defaults and can stay.
+
+### Added
+- Installers for Windows (setup), Linux (.deb, AppImage) and macOS (.dmg).
+- An app icon, which the Windows executable carries together with its version information, and
+  a desktop entry with icons for Linux.
+- RedShell looks for a newer release on GitHub shortly after it starts and then once a day, and
+  offers it in a notification that you can follow or skip for that version. *Check for Updates*
+  in the command palette checks right away. Nothing is downloaded or installed for you, and
+  `updates.check = false` (or the switch on the Safety page) turns the check off.
+- Tabs have a right-click menu to rename, duplicate or split them, and to close one tab, the
+  other tabs or the tabs to the right; closing several tabs asks once.
+- The window opens again where you closed it, with its size and maximised or full-screen state,
+  and a new window opens slightly offset from the one it came from.
+- *Paste Image* hands a screenshot to an AI agent running on an SSH host, also inside tmux or
+  screen there: when the clipboard holds an image, `Ctrl+V` (`Alt+V` on Windows) uploads it to
+  the host and types its path into the prompt. On Windows this includes bitmap-only screenshots
+  such as the one PrintScreen copies.
+- Shell integration loads by itself in bash, zsh, fish and PowerShell without any change to
+  your profile, so the working directory and prompt jumping work in a fresh install.
+- Settings lets you pick the shell from those found on your computer, follow the system's light
+  or dark mode with a theme for each, and set the font weight, the letter spacing and how much
+  inactive panes dim.
+- Text fields behave like native ones: you can select with the mouse, a double-click or
+  Shift with the arrows, delete whole words, and cut, copy and paste the selection, also with
+  `Ctrl+Insert` and `Shift+Insert`.
+- New keys: `Ctrl+Shift+F` finds in the terminal and `F3` / `Shift+F3` step through the matches,
+  `Ctrl+Alt+1`…`9` switch tabs on Windows and Linux, `Shift` with the wheel scrolls RedShell's
+  own scrollback even while a program uses the mouse, and `Ctrl` with the wheel, `Ctrl++` or the
+  numpad keys zoom.
+- `terminal.close_on_exit` decides whether a pane closes when its program ends.
+
+### Changed
+- On Windows the system title bar is gone: the tabs, a sidebar toggle and the window controls,
+  with snap layouts, share one strip at the top. On macOS the same strip sits beside the traffic
+  lights, and on Linux below the window manager's title bar. Tabs share its width like browser
+  tabs, shrinking as you open more, and show short paths with `~` for your home folder.
+- The sidebar shows your open sessions and SSH hosts by default. Shells, agents, tmux and screen
+  sessions and recent history can be turned on in Settings → Appearance, you can resize the
+  sidebar by dragging its edge or hide it with the toggle in the title bar, and the permanent
+  recording badge is gone.
+- RedShell asks before closing only when work would be lost: closing a tab asks while a program
+  runs in it, and closing a window or quitting asks when more than one tab is open or a program
+  runs. A pane whose program exits successfully closes, one that fails stays open with its
+  error, and closing the last tab closes the window.
+- Recordings are kept for 30 days by default instead of forever; pinned sessions are still kept
+  until you delete them.
+- The settings panel edits `config.toml` in place and changes only the keys you changed, so your
+  comments, order and formatting stay. A file with an error is never overwritten: until it is
+  fixed, changes apply without being saved and a notification offers to open the file.
+- Zoom applies to the current window and is no longer saved, and `Ctrl+0` returns to your
+  configured font size.
+- On Windows, `Ctrl+C` copies the selection or interrupts the program when nothing is selected,
+  and `Ctrl+V` pastes, as in Windows Terminal. `Ctrl+Insert` and `Shift+Insert` copy and paste
+  on Windows and Linux.
+- `Ctrl+K` reaches the shell immediately, because the theme picker no longer has a key chord;
+  it stays in the command palette and Settings. Searching all sessions moved to
+  `Ctrl+Shift+Alt+F`.
+- The mouse wheel scrolls three lines per notch on Windows and Linux instead of nine.
+- The status bar is quieter: the theme name and shortcut hints are gone, and the grid size only
+  appears while a pane is being resized.
+- *Edit config.toml* opens the file in the system editor unless `$VISUAL` or `$EDITOR` names a
+  terminal editor.
+- On Windows, RedShell no longer polls tmux through WSL in the background, which kept the WSL
+  virtual machine running; WSL sessions are listed when you open the session manager or show
+  them in the sidebar.
+- The settings panel and dialogs fit into small windows and scroll, the Keybindings page reads
+  as plain command names and keys, and messages throughout the app are written in plain words.
+
+### Fixed
+- Selecting text in full-screen programs such as Claude Code and Codex works: the selection no
+  longer disappears when they repaint, and mouse drags and motion are reported to programs that
+  ask for them.
+- Closing a tab or quitting no longer types Enter and Ctrl+D into the program, which could log
+  out the shell inside tmux and end the session.
+- tmux sessions attached natively come back after a restart. A tab attached to a session that
+  has since ended shows tmux's error instead of creating a new session, re-attaching `work` no
+  longer picks `work2`, and a failed attach says why.
+- The background image shows behind the text again, transparent and blurred windows no longer
+  stack their backgrounds, the sidebar and title bar follow the window's transparency, and
+  changing `window_background` applies without a restart.
+- `letter_spacing` had no effect.
+- On Windows, the working directory is tracked (OSC 7, Git Bash paths and OSC 9;9 from
+  PowerShell, oh-my-posh and Starship), so new tabs and splits open in the right folder, and
+  RedShell can tell an idle shell from a running program when deciding whether to ask before
+  closing.
+- With a Russian layout, `Ctrl` with keys such as `Х` and `Ъ` sends the same control codes as
+  their Latin counterparts.
+- App shortcuts no longer fire behind an open dialog, so keys reach the dialog's input; quitting
+  and full screen still work there.
+- Pasting with the right or middle mouse button asks before pasting several lines, like the
+  paste key does.
+- Shell integration reports the exit status in zsh, handles folders containing `%`, keeps your
+  own bash `DEBUG` trap, and no longer wraps the PowerShell prompt twice.
+- Long titles and paths end with an ellipsis instead of spilling out, and tooltips with long
+  paths no longer overlap their second line.
+
+### Security
+- On Windows, a working directory reported by a program is only used when it is a local drive
+  path or a share of a local WSL distribution. Other network paths are ignored, because merely
+  checking one makes Windows authenticate to that host.
+
 ## [0.0.1] - 2026-11-30
 
 First public preview.
@@ -27,4 +143,5 @@ First public preview.
   themes; settings UI for fonts, opacity, background image, cursor, safety, history and
   keybindings; hot-reloaded `config.toml`.
 
+[Unreleased]: https://github.com/redstone-md/RedShell/compare/v0.0.1...HEAD
 [0.0.1]: https://github.com/redstone-md/RedShell/releases/tag/v0.0.1
