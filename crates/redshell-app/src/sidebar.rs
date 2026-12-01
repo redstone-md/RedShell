@@ -61,27 +61,9 @@ impl Workspace {
                     .child(command_button("side-settings", IconName::Settings, "Settings", "settings.open", cx)),
             )
             .child(div().id("sidebar-scroll").flex_1().overflow_y_scroll().px(px(6.)).pb(px(12.)).children(body))
-            .child(
-                div()
-                    .id("sidebar-resize")
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .right_0()
-                    .w(px(5.))
-                    .occlude()
-                    .cursor_col_resize()
-                    .hover(|s| s.bg(alpha(ui.ring, 0.35)))
-                    .on_drag(SidebarResize, |_, _, _, cx| cx.new(|_| DragGhost))
-                    .on_click(cx.listener(|_, ev: &ClickEvent, _, cx| {
-                        if ev.click_count() >= 2 {
-                            let default = AppearanceSettings::default().sidebar_width;
-                            update_settings(cx, |s| s.appearance.sidebar_width = default);
-                        }
-                    })),
-            )
-            // Drag moves reach this listener wherever the pointer is; the
-            // release is caught over the sidebar or anywhere else.
+            // Drag moves of the handle (see [`Self::render_sidebar_handle`])
+            // reach this listener wherever the pointer is; the release is
+            // caught over the sidebar or anywhere else.
             .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<SidebarResize>, _, cx| {
                 let width = AppearanceSettings::clamp_sidebar_width(
                     f32::from(ev.event.position.x - ev.bounds.origin.x).round(),
@@ -93,6 +75,34 @@ impl Workspace {
             }))
             .capture_any_mouse_up(cx.listener(Self::finish_sidebar_resize))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::finish_sidebar_resize))
+    }
+
+    /// The handle that resizes the sidebar: a strip straddling its right
+    /// border, 3 px on either side. It is placed in the sidebar's parent
+    /// after the panes so it lies above their edge (the terminal's padding)
+    /// but below dialogs. Double-click restores the default width.
+    pub(super) fn render_sidebar_handle(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        const REACH: f32 = 3.;
+        let ui = *cx.theme().ui();
+        let appearance = &cx.global::<AppState>().settings.appearance;
+        let width = self.sidebar_drag.unwrap_or(appearance.sidebar_width);
+        div()
+            .id("sidebar-resize")
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left(px(width - REACH))
+            .w(px(2. * REACH))
+            .occlude()
+            .cursor_col_resize()
+            .hover(|s| s.bg(alpha(ui.ring, 0.35)))
+            .on_drag(SidebarResize, |_, _, _, cx| cx.new(|_| DragGhost))
+            .on_click(cx.listener(|_, ev: &ClickEvent, _, cx| {
+                if ev.click_count() >= 2 {
+                    let default = AppearanceSettings::default().sidebar_width;
+                    update_settings(cx, |s| s.appearance.sidebar_width = default);
+                }
+            }))
     }
 
     /// Saves the width a drag of the sidebar edge left behind: once, on

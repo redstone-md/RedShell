@@ -1836,11 +1836,13 @@ impl Render for Workspace {
                     .min_h_0()
                     .child(
                         div()
+                            .relative()
                             .flex()
                             .flex_1()
                             .min_h_0()
                             .when(a.show_sidebar, |d| d.child(self.render_sidebar(cx)))
-                            .child(main),
+                            .child(main)
+                            .when(a.show_sidebar, |d| d.child(self.render_sidebar_handle(cx))),
                     )
                     .when(a.show_status_bar, |d| d.child(self.render_status_bar(window, cx)))
                     .children(overlay)
