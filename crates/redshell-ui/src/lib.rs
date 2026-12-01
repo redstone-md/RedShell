@@ -16,6 +16,7 @@ pub use components::controls::{
 pub use components::icon::{Assets, Icon, IconName, IconSize};
 pub use components::kbd::{Kbd, key_hints, pretty_keys};
 pub use components::list_item::ListItem;
+pub use components::menu::{Menu, MenuEntry};
 pub use components::modal::{Modal, modal_footer, modal_header};
 pub use components::text_input::{InputEvent, TextInput};
 pub use components::title_bar::TitleBar;

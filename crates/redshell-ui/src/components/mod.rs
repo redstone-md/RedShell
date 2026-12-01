@@ -5,6 +5,7 @@ pub mod icon;
 pub mod kbd;
 pub mod line_editor;
 pub mod list_item;
+pub mod menu;
 pub mod modal;
 pub mod text_input;
 pub mod title_bar;
