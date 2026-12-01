@@ -1,6 +1,7 @@
 //! Streaming scanner for the OSC sequences RedShell cares about but the VT
-//! parser does not surface: OSC 7 (working directory) and OSC 133 (shell
-//! integration prompt/command marks). Sequences may be split across reads.
+//! parser does not surface: OSC 7 and OSC 9;9 (working directory) and OSC 133
+//! (shell integration prompt/command marks). Sequences may be split across
+//! reads.
 //!
 //! Each event carries the offset just past its terminator within the fed
 //! chunk, so the caller can advance the VT parser exactly up to the mark and
@@ -9,7 +10,8 @@
 /// Shell integration events.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OscEvent {
-    /// OSC 7 `file://host/path`.
+    /// OSC 7 `file://host/path`, or OSC 9;9 `path` (Windows Terminal, from
+    /// ConEmu), as a path for this platform.
     Cwd(String),
     /// OSC 133;A
     PromptStart,
@@ -80,7 +82,15 @@ impl OscScanner {
     fn finish(&mut self, end: usize, out: &mut Vec<(usize, OscEvent)>) {
         let Ok(text) = std::str::from_utf8(&self.buf) else { return };
         let event = if let Some(rest) = text.strip_prefix("7;") {
-            OscEvent::Cwd(parse_file_url(rest))
+            match PathStyle::native().file_url(rest) {
+                Some(path) => OscEvent::Cwd(path),
+                None => return,
+            }
+        } else if let Some(rest) = text.strip_prefix("9;9;") {
+            match PathStyle::native().conemu_path(rest) {
+                Some(path) => OscEvent::Cwd(path),
+                None => return,
+            }
         } else if let Some(rest) = text.strip_prefix("133;") {
             let mut parts = rest.split(';');
             match parts.next() {
@@ -97,10 +107,94 @@ impl OscScanner {
     }
 }
 
-/// `file://host/some%20path` → `/some path`.
-fn parse_file_url(url: &str) -> String {
-    let path = url.strip_prefix("file://").map(|rest| rest.find('/').map_or("/", |i| &rest[i..])).unwrap_or(url);
-    percent_decode(path)
+/// How a reported working directory maps onto a local path.
+///
+/// Any program can print these sequences (a `cat` of a hostile file, a
+/// remote session), and on Windows merely checking a UNC path such as
+/// `\\attacker\share` sends the user's NTLM credentials to that host. So
+/// Windows paths are only ever local drives or the shares of local WSL
+/// distributions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PathStyle {
+    /// The host is ignored: `file://box/home/u` → `/home/u`.
+    Unix,
+    /// `host` is this computer's name.
+    Windows { host: String },
+}
+
+/// The UNC hosts of local WSL distributions, the only shares accepted.
+const WSL_SHARES: [&str; 2] = [r"\\wsl.localhost\", r"\\wsl$\"];
+
+impl PathStyle {
+    fn native() -> Self {
+        if cfg!(windows) {
+            Self::Windows { host: std::env::var("COMPUTERNAME").unwrap_or_default() }
+        } else {
+            Self::Unix
+        }
+    }
+
+    /// OSC 7: `file://host/some%20path` → `/some path`. On Windows, only
+    /// this computer's URLs are accepted (`file://pc/C:/x` → `C:\x`, MSYS /
+    /// Git Bash `file://pc/c/x` → `C:\x`), plus WSL shares
+    /// (`file://wsl.localhost/Ubuntu/x` → `\\wsl.localhost\Ubuntu\x`).
+    fn file_url(&self, url: &str) -> Option<String> {
+        let (host, path) = match url.strip_prefix("file://") {
+            Some(rest) => rest.find('/').map_or((rest, "/"), |i| rest.split_at(i)),
+            None => ("", url),
+        };
+        let path = percent_decode(path);
+        let Self::Windows { host: this_pc } = self else { return Some(path) };
+        let backslashed = |p: &str| p.replace('/', "\\");
+        if WSL_SHARES.iter().any(|share| share[2..share.len() - 1].eq_ignore_ascii_case(host)) {
+            return self.accept(format!(r"\\{host}{}", backslashed(&path)));
+        }
+        let local = host.is_empty() || host.eq_ignore_ascii_case("localhost") || host.eq_ignore_ascii_case(this_pc);
+        if !local {
+            return None;
+        }
+        let bytes = path.as_bytes();
+        let letter_at = |i: usize| bytes.get(i).is_some_and(u8::is_ascii_alphabetic);
+        let segment_ends_at = |i: usize| bytes.get(i).is_none_or(|b| *b == b'/');
+        if letter_at(1) && bytes.get(2) == Some(&b':') && segment_ends_at(3) {
+            // `/C:/Users` → `C:\Users`.
+            self.accept(format!(r"{}\{}", &path[1..3], backslashed(path.get(4..).unwrap_or_default())))
+        } else if letter_at(1) && segment_ends_at(2) {
+            // `/c/Users` → `C:\Users`.
+            self.accept(format!(
+                r"{}:\{}",
+                path[1..2].to_ascii_uppercase(),
+                backslashed(path.get(3..).unwrap_or_default())
+            ))
+        } else {
+            // A rooted path without a drive: nothing local to go to.
+            None
+        }
+    }
+
+    /// OSC 9;9: a native path, possibly in double quotes.
+    fn conemu_path(&self, text: &str) -> Option<String> {
+        let path = text.strip_prefix('"').and_then(|s| s.strip_suffix('"')).unwrap_or(text);
+        self.accept(path.to_owned())
+    }
+
+    /// Keeps only absolute paths: on Windows a drive path (`C:\…`) or a WSL
+    /// share, never another network path or an NT path such as `\??\UNC\…`.
+    fn accept(&self, path: String) -> Option<String> {
+        let ok = match self {
+            Self::Unix => path.starts_with('/'),
+            Self::Windows { .. } => {
+                let b = path.as_bytes();
+                let drive = b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/');
+                let normalized = path.replace('/', "\\");
+                drive
+                    || WSL_SHARES
+                        .iter()
+                        .any(|share| normalized.get(..share.len()).is_some_and(|p| p.eq_ignore_ascii_case(share)))
+            }
+        };
+        ok.then_some(path)
+    }
 }
 
 fn percent_decode(s: &str) -> String {
@@ -148,5 +242,82 @@ mod tests {
         assert_eq!(&input[..out[0].0], b"\x1b]133;A\x07");
         assert_eq!(&input[out[0].0..out[1].0], b"$ \x1b]133;B\x07");
         assert_eq!(out[2].0, input.len());
+    }
+
+    fn pc() -> PathStyle {
+        PathStyle::Windows { host: "PC".into() }
+    }
+
+    fn windows(url: &str) -> Option<String> {
+        pc().file_url(url)
+    }
+
+    #[test]
+    fn unix_urls_ignore_the_host() {
+        let unix = PathStyle::Unix;
+        assert_eq!(unix.file_url("file://box/home/u%20x").as_deref(), Some("/home/u x"));
+        assert_eq!(unix.file_url("file:///tmp").as_deref(), Some("/tmp"));
+        assert_eq!(unix.file_url("file://box").as_deref(), Some("/"));
+    }
+
+    #[test]
+    fn windows_drive_paths() {
+        assert_eq!(windows("file://PC/C:/Users/John%20Doe").as_deref(), Some(r"C:\Users\John Doe"));
+        assert_eq!(windows("file:///c:/").as_deref(), Some(r"c:\"));
+        assert_eq!(windows("file://localhost/D:").as_deref(), Some(r"D:\"));
+        assert_eq!(windows("file://pc/C%3A/x").as_deref(), Some(r"C:\x"));
+    }
+
+    #[test]
+    fn windows_msys_drive_mounts() {
+        assert_eq!(windows("file://PC/c/Users/me").as_deref(), Some(r"C:\Users\me"));
+        assert_eq!(windows("file://PC/d").as_deref(), Some(r"D:\"));
+        assert_eq!(windows("file://PC/cd/x"), None, "only single letters are drives");
+    }
+
+    #[test]
+    fn windows_accepts_wsl_shares() {
+        assert_eq!(
+            windows("file://wsl.localhost/Ubuntu/home/u%20x").as_deref(),
+            Some(r"\\wsl.localhost\Ubuntu\home\u x")
+        );
+        assert_eq!(windows("file://WSL$/Debian/").as_deref(), Some(r"\\WSL$\Debian\"));
+        assert_eq!(pc().conemu_path(r"\\wsl$\Ubuntu\home").as_deref(), Some(r"\\wsl$\Ubuntu\home"));
+    }
+
+    /// Checking a UNC path makes Windows authenticate to that host, so
+    /// printed text must never point the cwd at a network share.
+    #[test]
+    fn windows_rejects_network_paths() {
+        assert_eq!(windows("file://evil/share/x"), None);
+        assert_eq!(windows("file://evil/C:/x"), None);
+        assert_eq!(windows("file://PC//evil/share"), None);
+        assert_eq!(windows("file://PC/%5C%5Cevil/share"), None);
+        assert_eq!(windows("file://PC/%3F%3F/UNC/evil/share"), None);
+        assert_eq!(windows("file://wsl.localhost.evil.com/x"), None);
+        let rejected =
+            [r"\\evil\share", "//evil/share", r"\\?\UNC\evil\share", r"\??\UNC\evil\share", r"\\wsl.localhost.evil\x"];
+        for path in rejected {
+            assert_eq!(pc().conemu_path(path), None, "{path}");
+        }
+    }
+
+    #[test]
+    fn osc_9_9_paths() {
+        assert_eq!(pc().conemu_path(r#""C:\Users\a b""#).as_deref(), Some(r"C:\Users\a b"));
+        assert_eq!(pc().conemu_path("D:/x").as_deref(), Some("D:/x"));
+        assert_eq!(pc().conemu_path("Users"), None);
+        assert_eq!(PathStyle::Unix.conemu_path("/home/u%20x").as_deref(), Some("/home/u%20x"));
+        assert_eq!(PathStyle::Unix.conemu_path("relative"), None);
+    }
+
+    #[test]
+    fn osc_9_9_is_scanned_and_other_9_codes_ignored() {
+        let path = if cfg!(windows) { r"C:\x" } else { "/x" };
+        let mut s = OscScanner::default();
+        let mut out = Vec::new();
+        s.feed(format!("\x1b]9;4;1;50\x07\x1b]9;9;\"{path}\"\x1b\\").as_bytes(), &mut out);
+        let events: Vec<_> = out.into_iter().map(|(_, e)| e).collect();
+        assert_eq!(events, vec![OscEvent::Cwd(path.into())]);
     }
 }
