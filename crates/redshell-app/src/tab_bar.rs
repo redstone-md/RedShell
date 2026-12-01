@@ -98,9 +98,17 @@ impl Workspace {
             }))
     }
 
+    /// While an overlay is open the tab strip only switches tabs (the title
+    /// bar stays clickable): closing, renaming or opening something would
+    /// replace the overlay and lose what was typed into it.
+    fn strip_switches_only(&self) -> bool {
+        self.overlay.is_some()
+    }
+
     /// Scrolling tabs followed by the new-tab buttons, which stay in view
     /// however many tabs are open.
     fn render_tab_strip(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let switches_only = self.strip_switches_only();
         let home = dirs::home_dir();
         let home = home.as_deref().and_then(std::path::Path::to_str);
         let labels: Vec<String> = self.tabs.iter().map(|tab| tab_label(&tab.active.read(cx).title(), home)).collect();
@@ -133,6 +141,7 @@ impl Workspace {
                     .icon(IconName::Plus)
                     .size(ButtonSize::Icon)
                     .variant(ButtonVariant::Ghost)
+                    .disabled(switches_only)
                     .on_click(cx.listener(|this, _, w, cx| this.run_command("tab.new", w, cx))),
             )
             .child(
@@ -140,6 +149,7 @@ impl Workspace {
                     .icon(IconName::ChevronDown)
                     .size(ButtonSize::Icon)
                     .variant(ButtonVariant::Ghost)
+                    .disabled(switches_only)
                     .on_click(cx.listener(|this, _, w, cx| this.run_command("palette.launch", w, cx))),
             )
     }
@@ -210,7 +220,7 @@ impl Workspace {
             )
             .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, window, cx| {
                 this.activate_tab_id(tab_id, window, cx);
-                if ev.click_count() >= 2 {
+                if ev.click_count() >= 2 && !this.strip_switches_only() {
                     this.run_command("tab.rename", window, cx);
                 }
             }))
@@ -219,7 +229,9 @@ impl Workspace {
                 cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                     // Keep the root from taking focus away from the menu.
                     window.prevent_default();
-                    this.open_tab_menu(tab_id, ev.position, window, cx);
+                    if !this.strip_switches_only() {
+                        this.open_tab_menu(tab_id, ev.position, window, cx);
+                    }
                 }),
             )
             .on_mouse_down(
@@ -228,7 +240,7 @@ impl Workspace {
                     // Keep the root from taking focus away from the
                     // confirmation that is about to open.
                     window.prevent_default();
-                    if let Some(i) = this.tab_index(tab_id) {
+                    if let Some(i) = this.tab_index(tab_id).filter(|_| !this.strip_switches_only()) {
                         this.request_close_tab(i, window, cx)
                     }
                 }),
@@ -294,7 +306,7 @@ impl Workspace {
                     .hover(|s| s.bg(ui.accent).text_color(ui.foreground))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
-                        if let Some(i) = this.tab_index(tab_id) {
+                        if let Some(i) = this.tab_index(tab_id).filter(|_| !this.strip_switches_only()) {
                             this.request_close_tab(i, window, cx)
                         }
                     }))
