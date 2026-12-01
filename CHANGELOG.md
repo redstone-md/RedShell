@@ -118,22 +118,22 @@ other option; apart from these four, those values match the new defaults and can
 - Typing into the find bar reaches it again.
 - Attaching to, killing or renaming tmux sessions over SSH works when the remote login shell is
   zsh, and restored WSL tmux tabs reopen in the distribution they ran in.
-- A program stopped with Ctrl+C reports exit code 130, so a pane set to close on a clean exit
-  closes after it.
+- A program ended by a signal reports 128 plus the signal's number, as a shell does: 130 after
+  Ctrl+C, so a pane set to close on a clean exit closes after it, and 139 after a crash.
 - Saving a setting keeps config.toml's file permissions, keeps comments with their SSH host when
   a host is removed, and keeps sidebar sections added by a newer version.
 - zsh shell integration loads when the data folder contains spaces, as it does on macOS, and on
   Windows the working directory reported by Cygwin, or by Git Bash on a computer with a DNS host
   name, is followed too.
-- Closing a WSL tab on Windows asks first, because the programs running inside it can't be seen
-  from Windows.
+- Closing a WSL tab on Windows, whether opened with `wsl.exe` or the `bash.exe` that starts WSL,
+  asks first, because the programs running inside it can't be seen from Windows.
 - The config editor tab asks before closing and is not reopened after a restart, splitting or
   duplicating it opens a shell instead of a second editor, and an `$EDITOR` with quotes or
   spaces in its path works.
 - A confirmed multi-line paste goes to the pane it came from, even after switching tabs.
 - The plugins dialog takes the keyboard and closes with Esc.
-- Paste Image no longer holds back Ctrl+V while an upload runs, and an upload gives up after a
-  minute.
+- Paste Image no longer holds back Ctrl+V while an upload runs, and an upload gives up when the
+  host has taken no data for 30 seconds.
 - Duplicating a tmux tab opened as tabs opens a new window in that session.
 - Clicking the tab bar while a dialog is open only switches tabs, so a half-finished dialog is
   never lost.
