@@ -6,5 +6,6 @@ pub mod kbd;
 pub mod list_item;
 pub mod modal;
 pub mod text_input;
+pub mod title_bar;
 pub mod toast;
 pub mod tooltip;
