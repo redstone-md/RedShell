@@ -167,7 +167,7 @@ impl Workspace {
         let ui = *t.ui();
         let active = i == self.active;
         let view = tab.active.read(cx);
-        let title = view.title();
+        let title = Self::tab_title(tab, cx);
         // Tabs with the same label get their position (the Go to Tab N
         // shortcut) as a quiet suffix so they can be told apart.
         let duplicate = labels.iter().filter(|l| *l == label).count() > 1;
