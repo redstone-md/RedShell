@@ -65,6 +65,8 @@ pub enum TerminalViewEvent {
     Bell,
     CommandSubmitted(String),
     Focused,
+    /// The user asked to close this pane (the exited banner's Close button).
+    CloseRequested,
     /// The mouse asked to paste this text; the workspace applies the
     /// multi-line paste guard before it reaches the program.
     Paste(String),
@@ -399,9 +401,16 @@ impl TerminalView {
         self.exited.is_none() && self.terminal.is_some()
     }
 
-    /// `true` when closing would interrupt a program.
+    /// `true` when closing would interrupt a program: anything but an idle
+    /// shell. An agent or SSH tab is its program, so it counts while it
+    /// lives; closing a multiplexer tab only detaches, so it never does.
     pub fn has_running_job(&self) -> bool {
-        self.is_alive() && self.terminal.as_ref().is_some_and(|t| t.has_foreground_job())
+        self.is_alive()
+            && match self.profile.kind {
+                LaunchKind::Shell => self.terminal.as_ref().is_some_and(|t| t.has_foreground_job()),
+                LaunchKind::Multiplexer => false,
+                LaunchKind::Agent | LaunchKind::Ssh | LaunchKind::Plugin => true,
+            }
     }
 
     /// Best known working directory.
@@ -1354,6 +1363,7 @@ impl Render for TerminalView {
                     .into_any_element(),
             )
         } else if let Some(code) = self.exited.filter(|_| !self.read_only) {
+            let this = cx.entity().downgrade();
             let label = match code {
                 Some(0) | None => "Session ended".to_owned(),
                 Some(c) => format!("Session ended with error code {c}"),
@@ -1401,11 +1411,11 @@ impl Render for TerminalView {
                             )
                             .child(
                                 Button::new("exited-close")
-                                    .label("Close tab")
+                                    .label("Close")
                                     .size(ButtonSize::Sm)
                                     .variant(ButtonVariant::Ghost)
-                                    .on_click(|_, window, cx| {
-                                        window.dispatch_action(Box::new(crate::commands::CloseTab), cx)
+                                    .on_click(move |_, _, cx| {
+                                        this.update(cx, |_, cx| cx.emit(TerminalViewEvent::CloseRequested)).ok();
                                     }),
                             ),
                     )

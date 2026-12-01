@@ -364,19 +364,14 @@ impl Workspace {
         self.request_close_tabs(doomed, window, cx);
     }
 
-    /// Closes several tabs, asking once when any of them would ask on its own
-    /// (see [`Self::request_close_tab`]).
+    /// Closes several tabs, asking once when the tab policy asks for all of
+    /// them together (see [`Self::request_close_tab`]).
     fn request_close_tabs(&mut self, ids: Vec<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let policy = cx.global::<AppState>().settings.safety.confirm_close_tab;
-        let (mut running, mut ask) = (0, false);
-        for tab in self.tabs.iter().filter(|t| ids.contains(&t.id)) {
-            let views = tab.views();
-            let busy = views.iter().any(|v| v.read(cx).has_running_job());
-            let alive = views.iter().any(|v| v.read(cx).is_alive());
-            running += usize::from(busy);
-            ask |= needs_confirm(policy, busy) && (alive || policy == ConfirmPolicy::Always);
-        }
-        if !ask {
+        let work: Vec<Work> =
+            self.tabs.iter().filter(|t| ids.contains(&t.id)).map(|t| Work::of(&t.views(), cx)).collect();
+        let running = work.iter().filter(|w| w.running).count();
+        if !work.into_iter().sum::<Work>().asks(policy) {
             return self.close_tabs(&ids, window, cx);
         }
         let body = format!(
