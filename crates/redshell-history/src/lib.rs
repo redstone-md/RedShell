@@ -8,7 +8,7 @@
 pub mod store;
 pub mod strip;
 
-pub use store::{HistoryStore, HitKind, Recorder, SearchHit, SessionRecord, now_ms};
+pub use store::{HistoryStore, HitKind, Recorder, SavedTab, SearchHit, SessionRecord, now_ms};
 pub use strip::{AnsiStripper, strip_ansi};
 
 #[cfg(test)]
@@ -48,7 +48,7 @@ mod tests {
         assert!(bytes.starts_with(b"\x1b[32mcompiling"));
         assert!(bytes.ends_with(b"Finished release\r\n"));
 
-        store.set_open_tabs(&[id]).unwrap();
+        store.set_open_tabs::<()>(&[id], &[]).unwrap();
         let open = store.open_tabs().unwrap();
         assert_eq!(open.len(), 1);
         assert_eq!(open[0].title, "~/RedShell");
@@ -213,7 +213,7 @@ mod tests {
         }
         recs[0].on_exit(Some(0));
         recs[1].on_exit(Some(0));
-        store.set_open_tabs(&[]).unwrap();
+        store.set_open_tabs::<()>(&[], &[]).unwrap();
         // All three started ten days ago; 0 ended an hour ago, 1 nine days
         // ago, 2 is still running.
         let conn = rusqlite::Connection::open(store.path()).unwrap();

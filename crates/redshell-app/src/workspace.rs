@@ -837,7 +837,7 @@ impl Workspace {
                 history.set_cwd(v.session, &cwd.display().to_string());
             }
         }
-        if let Err(err) = history.set_open_tabs(&ids) {
+        if let Err(err) = history.set_open_tabs::<()>(&ids, &[]) {
             log::error!("persisting tabs: {err:#}");
         }
     }

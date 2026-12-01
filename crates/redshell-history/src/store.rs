@@ -19,6 +19,7 @@ use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, unbounded};
 use parking_lot::Mutex;
 use redshell_core::{LaunchProfile, SessionId, SessionObserver};
 use rusqlite::{Connection, OptionalExtension, params};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::strip::AnsiStripper;
@@ -75,6 +76,33 @@ CREATE VIRTUAL TABLE IF NOT EXISTS search_index USING fts5(
 );
 "#;
 
+/// Schema changes made after [`SCHEMA`], oldest first. A database's
+/// `user_version` counts the ones applied to it, so each runs once, and a
+/// database written by an older RedShell is brought up to date on open.
+const MIGRATIONS: &[&str] = &[
+    // The open tabs in order: the app's layout of each (JSON of its panes'
+    // session ids), the name the user gave it and which one was active.
+    // `sessions.open_tab` still marks every session they hold.
+    "CREATE TABLE open_tabs (
+        position INTEGER PRIMARY KEY,
+        layout   TEXT NOT NULL,
+        name     TEXT,
+        active   INTEGER NOT NULL DEFAULT 0
+    );",
+];
+
+/// Applies the [`MIGRATIONS`] the database does not have yet.
+fn migrate(conn: &mut Connection) -> anyhow::Result<()> {
+    let applied: usize = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    for (version, sql) in MIGRATIONS.iter().enumerate().skip(applied) {
+        let tx = conn.transaction()?;
+        tx.execute_batch(sql).with_context(|| format!("migrating the history database to version {}", version + 1))?;
+        tx.pragma_update(None, "user_version", version + 1)?;
+        tx.commit()?;
+    }
+    Ok(())
+}
+
 /// Chunk kinds stored in `chunks.kind`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(i64)]
@@ -109,6 +137,16 @@ impl SessionRecord {
     pub fn is_live(&self) -> bool {
         self.ended_at.is_none()
     }
+}
+
+/// A tab open at exit. `L` is the app's layout of its panes, stored as JSON.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SavedTab<L> {
+    pub layout: L,
+    /// The name the user gave the tab.
+    pub name: Option<String>,
+    /// Whether it was the active tab.
+    pub active: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -193,8 +231,9 @@ impl HistoryStore {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let writer = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
+        let mut writer = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
         writer.execute_batch(SCHEMA)?;
+        migrate(&mut writer)?;
         // Sessions still marked live belong to a previous run that crashed or
         // was killed; close them out.
         writer.execute("UPDATE sessions SET ended_at = started_at WHERE ended_at IS NULL AND open_tab = 0", [])?;
@@ -312,16 +351,44 @@ impl HistoryStore {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// Records which sessions are currently open as tabs (in order).
-    pub fn set_open_tabs(&self, ids: &[SessionId]) -> anyhow::Result<()> {
+    /// The tabs saved by [`Self::set_open_tabs`], in order. Empty for a
+    /// database last written by a RedShell that did not save tabs; a tab
+    /// whose layout no longer parses as `L` is left out.
+    pub fn saved_tabs<L: DeserializeOwned>(&self) -> anyhow::Result<Vec<SavedTab<L>>> {
+        let conn = self.reader.lock();
+        let mut stmt = conn.prepare_cached("SELECT layout, name, active FROM open_tabs ORDER BY position")?;
+        let rows = stmt.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, i64>(2)? != 0))
+        })?;
+        let mut tabs = Vec::new();
+        for row in rows {
+            let (layout, name, active) = row?;
+            match serde_json::from_str(&layout) {
+                Ok(layout) => tabs.push(SavedTab { layout, name, active }),
+                Err(err) => log::warn!("history: skipping a saved tab: {err}"),
+            }
+        }
+        Ok(tabs)
+    }
+
+    /// Records the open tabs (in order) and the sessions they hold.
+    pub fn set_open_tabs<L: Serialize>(&self, sessions: &[SessionId], tabs: &[SavedTab<L>]) -> anyhow::Result<()> {
+        let layouts = tabs.iter().map(|t| serde_json::to_string(&t.layout)).collect::<Result<Vec<_>, _>>()?;
         self.flush();
         let mut conn = self.reader.lock();
         let tx = conn.transaction()?;
         tx.execute("UPDATE sessions SET open_tab = 0 WHERE open_tab = 1", [])?;
-        for (i, id) in ids.iter().enumerate() {
+        for (i, id) in sessions.iter().enumerate() {
             tx.execute(
                 "UPDATE sessions SET open_tab = 1, tab_order = ?2 WHERE id = ?1",
                 params![id.to_string(), i as i64],
+            )?;
+        }
+        tx.execute("DELETE FROM open_tabs", [])?;
+        for (i, (tab, layout)) in tabs.iter().zip(layouts).enumerate() {
+            tx.execute(
+                "INSERT INTO open_tabs (position, layout, name, active) VALUES (?1, ?2, ?3, ?4)",
+                params![i as i64, layout, tab.name, tab.active],
             )?;
         }
         tx.commit()?;
@@ -907,6 +974,84 @@ pub mod tempfile_path {
                 let _ = std::fs::remove_file(format!("{}{suffix}", self.0.display()));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod migration_tests {
+    use redshell_core::new_session_id;
+
+    use super::*;
+
+    fn user_version(path: &Path) -> usize {
+        Connection::open(path).unwrap().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap()
+    }
+
+    /// A database as RedShell 0.0.1 left it (its `sessions` table, no
+    /// `user_version`), with one session open as a tab.
+    fn old_database(path: &Path) -> SessionId {
+        let id = new_session_id();
+        let conn = Connection::open(path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE sessions (
+                id           TEXT PRIMARY KEY,
+                profile_id   TEXT NOT NULL,
+                profile_name TEXT NOT NULL,
+                kind         TEXT NOT NULL,
+                profile_json TEXT NOT NULL,
+                title        TEXT NOT NULL,
+                cwd          TEXT,
+                started_at   INTEGER NOT NULL,
+                ended_at     INTEGER,
+                exit_code    INTEGER,
+                bytes        INTEGER NOT NULL DEFAULT 0,
+                cols         INTEGER NOT NULL DEFAULT 80,
+                rows         INTEGER NOT NULL DEFAULT 24,
+                open_tab     INTEGER NOT NULL DEFAULT 0,
+                tab_order    INTEGER NOT NULL DEFAULT 0,
+                pinned       INTEGER NOT NULL DEFAULT 0
+            );",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO sessions (id, profile_id, profile_name, kind, profile_json, title, started_at, open_tab)
+             VALUES (?1, 'shell:bash', 'bash', 'shell', '{}', 'old', 1, 1)",
+            [id.to_string()],
+        )
+        .unwrap();
+        id
+    }
+
+    #[test]
+    fn an_old_database_is_migrated_and_keeps_its_open_tabs() {
+        let tmp = tempfile_path::TempPath::new();
+        let id = old_database(tmp.path());
+        assert_eq!(user_version(tmp.path()), 0);
+
+        let store = HistoryStore::open(tmp.path(), 64).unwrap();
+        assert_eq!(user_version(tmp.path()), MIGRATIONS.len());
+        assert_eq!(store.open_tabs().unwrap().iter().map(|r| r.id).collect::<Vec<_>>(), [id]);
+        assert!(store.saved_tabs::<Vec<SessionId>>().unwrap().is_empty(), "no layout was saved before");
+
+        let tab = SavedTab { layout: vec![id], name: Some("build".to_owned()), active: true };
+        store.set_open_tabs(&[id], std::slice::from_ref(&tab)).unwrap();
+        drop(store);
+
+        // Opening again applies nothing twice and keeps what was saved.
+        let store = HistoryStore::open(tmp.path(), 64).unwrap();
+        assert_eq!(user_version(tmp.path()), MIGRATIONS.len());
+        assert_eq!(store.saved_tabs::<Vec<SessionId>>().unwrap(), [tab]);
+    }
+
+    #[test]
+    fn saved_tabs_replace_the_previous_ones_in_order() {
+        let (store, _tmp) = HistoryStore::open_temp().unwrap();
+        let tab = |layout: &str, active| SavedTab { layout: layout.to_owned(), name: None, active };
+        store.set_open_tabs(&[], &[tab("a", false), tab("b", true), tab("c", false)]).unwrap();
+        store.set_open_tabs(&[], &[tab("c", true), tab("a", false)]).unwrap();
+        assert_eq!(store.saved_tabs::<String>().unwrap(), [tab("c", true), tab("a", false)]);
+        // A layout of another shape is skipped, not an error.
+        assert!(store.saved_tabs::<u32>().unwrap().is_empty());
     }
 }
 
