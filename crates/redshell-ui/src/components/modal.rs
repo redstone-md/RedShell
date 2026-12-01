@@ -5,7 +5,7 @@ use std::time::Duration;
 use gpui::prelude::*;
 use gpui::{
     Animation, AnimationExt, AnyElement, App, ElementId, FontWeight, Pixels, SharedString, Window, div, ease_out_quint,
-    px,
+    px, relative,
 };
 
 use crate::theme::{ThemeExt, alpha};
@@ -14,6 +14,10 @@ type BackdropHandler = Box<dyn Fn(&mut Window, &mut App) + 'static>;
 
 /// Full-window backdrop that centres `content` near the top (command
 /// palette style) or in the middle. Clicks on the backdrop are swallowed.
+///
+/// The card never exceeds [`Modal::MAX_WIDTH`] / [`Modal::MAX_HEIGHT`] of the
+/// window, so content taller than that must scroll inside the card (give the
+/// scrolling child `overflow_y_scroll` and let it shrink).
 #[derive(IntoElement)]
 pub struct Modal {
     id: ElementId,
@@ -24,6 +28,11 @@ pub struct Modal {
 }
 
 impl Modal {
+    /// Largest share of the window the card takes horizontally.
+    pub const MAX_WIDTH: f32 = 0.95;
+    /// Largest share of the window the card takes vertically.
+    pub const MAX_HEIGHT: f32 = 0.9;
+
     pub fn new(id: impl Into<ElementId>) -> Self {
         Self { id: id.into(), width: px(560.), top: false, content: Vec::new(), on_backdrop: None }
     }
@@ -57,8 +66,8 @@ impl RenderOnce for Modal {
             .flex()
             .flex_col()
             .w(self.width)
-            .max_w(px(920.))
-            .max_h(px(640.))
+            .max_w(relative(Self::MAX_WIDTH))
+            .max_h(relative(Self::MAX_HEIGHT))
             .overflow_hidden()
             .rounded(t.radius_xl())
             .border_1()

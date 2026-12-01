@@ -922,6 +922,7 @@ impl Render for SettingsView {
                     .on_key_down(cx.listener(Self::on_key))
                     .flex()
                     .h(px(600.))
+                    .min_h_0()
                     .child(
                         div()
                             .flex()
