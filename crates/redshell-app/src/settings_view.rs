@@ -7,7 +7,7 @@ use gpui::{
     PathPromptOptions, SharedString, Subscription, Window, div, px,
 };
 use redshell_core::settings::{
-    ConfirmPolicy, CursorStyle, ImageFit, MultiplexerKind, Settings, TabBarPosition, WindowBackground,
+    ConfirmPolicy, CursorStyle, ImageFit, MultiplexerKind, Settings, SidebarSection, TabBarPosition, WindowBackground,
 };
 use redshell_theme::Theme;
 use redshell_ui::{
@@ -125,6 +125,8 @@ pub fn reset_section(settings: &mut Settings, section: &str) {
             a.padding = da.padding;
             a.tab_bar = da.tab_bar;
             a.show_sidebar = da.show_sidebar;
+            a.sidebar_width = da.sidebar_width;
+            a.sidebar_sections = da.sidebar_sections.clone();
             a.show_status_bar = da.show_status_bar;
         }
         "Terminal" => {
@@ -596,17 +598,28 @@ impl SettingsView {
             cx,
         ));
         out.push(setting_row(
-            "Sidebar",
-            None,
-            toggle("sidebar", a.show_sidebar, |s, v| s.appearance.show_sidebar = v),
-            cx,
-        ));
-        out.push(setting_row(
             "Status bar",
             None,
             toggle("statusbar", a.show_status_bar, |s, v| s.appearance.show_status_bar = v),
             cx,
         ));
+        out.push(section_label("Sidebar", cx).into_any_element());
+        out.push(setting_row(
+            "Show sidebar",
+            None,
+            toggle("sidebar", a.show_sidebar, |s, v| s.appearance.show_sidebar = v),
+            cx,
+        ));
+        for (i, section) in SidebarSection::ALL.into_iter().enumerate() {
+            let description = match section {
+                SidebarSection::Multiplexer => Some("tmux or screen sessions on this computer"),
+                SidebarSection::Recent => Some("Closed sessions from history"),
+                _ => None,
+            };
+            let switch = Switch::new(("sidebar-section", i), a.sidebar_sections.contains(&section))
+                .on_toggle(move |on, _w, cx| update_settings(cx, |s| s.appearance.set_sidebar_section(section, on)));
+            out.push(setting_row(section.label(), description, switch, cx));
+        }
         out
     }
 
