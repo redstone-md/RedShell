@@ -7,12 +7,16 @@
 //!   encoded in its profile id (restoring tabs).
 //! * [`tmux_control`] – tmux control mode (`tmux -C`): panes of a tmux
 //!   session shown as native RedShell panes.
+//! * [`location`] – which machine a tab's program runs on.
+//! * [`upload`] – pasted images copied to that machine.
 
+pub mod location;
 pub mod mux;
 pub mod session_ref;
 pub mod ssh;
 pub mod ssh_config;
 pub mod tmux_control;
+pub mod upload;
 
 /// Serializes tests that use a real tmux: two clients starting a server on
 /// the same idle socket at once can make it exit ("server exited unexpectedly").
@@ -23,3 +27,4 @@ pub use mux::{Multiplexer, MuxClient, MuxSession, MuxTarget, MuxWindow, Screen, 
 pub use session_ref::{GENERATED_SESSION_PREFIX, MuxRef, NativeRef};
 pub use ssh::{SshProfile, SshProvider};
 pub use tmux_control::{AttachMode, ControlClient, ControlEvent, ControlPane, ControlWindow, Layout, LayoutContent};
+pub use upload::{ImageType, PastedImage, upload_image};
