@@ -147,7 +147,8 @@ clipboard, which an agent running on an SSH host cannot see. In those panes RedS
 clipboard holds an image and no text: it uploads the image to `~/.cache/redshell/paste` on the
 host and types the file's path into the prompt, which the agents attach like a pasted image.
 This works for SSH tabs and for tmux or screen sessions on an SSH host, attached normally or
-natively. Everywhere else, WSL included (Claude Code reads the Windows clipboard from there), and
+natively. On Windows it also picks up bitmap-only screenshots, such as the one PrintScreen
+copies. Everywhere else, WSL included (Claude Code reads the Windows clipboard from there), and
 whenever the clipboard holds text, the key goes to the program as usual.
 
 The upload is a separate `ssh` connection with the tab's host and options in batch mode, so it

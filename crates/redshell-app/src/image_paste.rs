@@ -19,6 +19,10 @@ use redshell_ui::ToastKind;
 use super::{TerminalView, TerminalViewEvent};
 use crate::state::AppState;
 
+#[cfg(any(windows, test))]
+#[path = "clipboard_dib.rs"]
+mod clipboard_dib;
+
 /// Uploads taking longer than this get a progress toast.
 const SLOW_UPLOAD: Duration = Duration::from_secs(1);
 
@@ -69,7 +73,14 @@ pub(super) fn start(profile: &LaunchProfile, cx: &mut Context<TerminalView>) -> 
     let state = cx.global::<AppState>();
     let located = MuxTarget::of_profile(profile, &state.settings.multiplexer, &state.ssh);
     let target = upload_target(state.settings.terminal.paste_image_upload, located)?;
-    let image = clipboard_image(cx.read_from_clipboard()?.entries())?;
+    let image = match cx.read_from_clipboard() {
+        Some(item) => clipboard_image(item.entries())?,
+        // GPUI skips bitmap-only clipboards, which PrintScreen leaves.
+        #[cfg(windows)]
+        None => Image::from_bytes(ImageFormat::Bmp, clipboard_dib::read()?),
+        #[cfg(not(windows))]
+        None => return None,
+    };
     let host = target.label();
     Some(cx.spawn(async move |view, cx| {
         let upload = cx.background_spawn(async move { upload_image(&target, &encode(image)?) });

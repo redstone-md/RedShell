@@ -40,6 +40,16 @@ semver.workspace = true
 reqwest = { package = "zed-reqwest", version = "0.12.15-zed", default-features = false, features = ["rustls-tls-native-roots"] }
 tokio = { version = "1", default-features = false, features = ["rt"] }
 
+[target.'cfg(windows)'.dependencies]
+# gpui's copy, with features gpui already enables (nothing is rebuilt): reads
+# bitmap-only clipboards (PrintScreen) for Paste Image.
+windows = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+] }
+
 [build-dependencies]
 embed-resource = "3"
 
