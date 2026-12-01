@@ -42,7 +42,7 @@ options on that page. The *Keybindings* page lists every command with its curren
 | `background_image` | unset | Path to an image shown behind the terminal text, across every pane of the tab. `~/` is expanded. |
 | `background_image_opacity` | `0.12` | How strongly the image shows over the terminal background colour. |
 | `background_image_fit` | `"cover"` | `cover`, `contain`, `fill` or `none`. |
-| `tab_bar` | `"top"` | `top`, `bottom` or `hidden`. |
+| `tab_bar` | `"top"` | `top` (in the title bar), `bottom` or `hidden`. The title bar with the sidebar toggle and window controls always stays at the top. |
 | `show_sidebar` | `true` | |
 | `sidebar_width` | `264` | In px, 160 to 640. Drag the sidebar's right edge to change it; double-click the edge to reset it. |
 | `sidebar_sections` | `["sessions", "hosts"]` | Sidebar sections, shown in this order: `sessions` (open tabs), `shells`, `agents`, `hosts` (SSH), `multiplexer` (local tmux/screen sessions) and `recent` (closed recorded sessions). Unknown names are ignored. |

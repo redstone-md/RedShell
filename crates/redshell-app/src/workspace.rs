@@ -1716,10 +1716,11 @@ impl Render for Workspace {
         let a = cx.global::<AppState>().settings.appearance.clone();
         let surfaces = Surfaces::new(&a);
 
-        if let Some(tab) = self.tabs.get(self.active) {
-            let title = format!("{} — RedShell", Self::tab_title(tab, cx));
-            window.set_window_title(&title);
-        }
+        let window_title = match self.tabs.get(self.active) {
+            Some(tab) => format!("{} — RedShell", Self::tab_title(tab, cx)),
+            None => "RedShell".to_owned(),
+        };
+        window.set_window_title(&window_title);
 
         let panes: AnyElement = match self.tabs.get(self.active) {
             Some(tab) => {
@@ -1755,7 +1756,6 @@ impl Render for Workspace {
             .flex_1()
             .min_w_0()
             .h_full()
-            .when(a.tab_bar == TabBarPosition::Top, |d| d.child(self.render_tab_bar(cx)))
             .child(
                 // Terminal base colour, then the image, then the panes (which
                 // leave default-background cells unpainted).
@@ -1768,7 +1768,7 @@ impl Render for Workspace {
                     .children(background)
                     .child(panes),
             )
-            .when(a.tab_bar == TabBarPosition::Bottom, |d| d.child(self.render_tab_bar(cx)));
+            .when(a.tab_bar == TabBarPosition::Bottom, |d| d.child(self.render_bottom_tab_bar(cx)));
 
         let overlay: Option<AnyElement> = match &self.overlay {
             Some(Overlay::Picker(p)) => Some(p.clone().into_any_element()),
@@ -1809,12 +1809,28 @@ impl Render for Workspace {
             .text_color(ui.foreground)
             .font_family(t.ui_font.clone())
             .text_size(t.ui_size)
+            .child(self.render_title_bar(a.tab_bar, window_title, cx))
+            // Overlays cover the body only, so the title bar keeps moving,
+            // minimising and closing the window while one is open.
             .child(
-                div().flex().flex_1().min_h_0().when(a.show_sidebar, |d| d.child(self.render_sidebar(cx))).child(main),
-            )
-            .when(a.show_status_bar, |d| d.child(self.render_status_bar(window, cx)))
-            .children(overlay)
-            .when(!self.toasts.is_empty(), |d| d.child(self.toasts.render(cx)));
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_h_0()
+                            .when(a.show_sidebar, |d| d.child(self.render_sidebar(cx)))
+                            .child(main),
+                    )
+                    .when(a.show_status_bar, |d| d.child(self.render_status_bar(window, cx)))
+                    .children(overlay)
+                    .when(!self.toasts.is_empty(), |d| d.child(self.toasts.render(cx))),
+            );
         register_actions(root, cx)
     }
 }
