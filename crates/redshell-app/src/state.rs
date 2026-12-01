@@ -12,7 +12,7 @@ use redshell_core::shell::local_shell_profile;
 use redshell_core::{AppEvent, AppPaths, LaunchKind, LaunchProfile, LaunchProvider, Settings};
 use redshell_history::HistoryStore;
 use redshell_plugin::{PluginAction, PluginContext, PluginHost, PluginInfo};
-use redshell_remote::{MuxClient, MuxTarget, SshProvider};
+use redshell_remote::{GENERATED_SESSION_PREFIX, MuxClient, MuxTarget, SshProvider};
 use redshell_theme::{Rgba, Theme, ThemeRegistry};
 use redshell_ui::ActiveTheme;
 
@@ -166,7 +166,7 @@ impl AppState {
         if self.settings.multiplexer.auto_attach_local {
             let client = self.local_mux();
             if client.locally_available() {
-                let name = format!("redshell-{}", &uuid::Uuid::new_v4().simple().to_string()[..6]);
+                let name = format!("{GENERATED_SESSION_PREFIX}{}", &uuid::Uuid::new_v4().simple().to_string()[..6]);
                 profile = client.attach_profile(&name);
             }
         }

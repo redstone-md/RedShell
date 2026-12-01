@@ -9,6 +9,7 @@ mod find_bar;
 mod mux_view;
 mod panes;
 mod picker;
+mod restore;
 mod search;
 mod settings_view;
 mod state;

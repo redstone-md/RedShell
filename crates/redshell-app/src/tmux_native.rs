@@ -9,6 +9,8 @@
 //!
 //! The programs keep running in tmux, so closing a tab, quitting RedShell
 //! or losing the connection only detaches; killing a window is explicit.
+//! Native sessions open at exit are attached again on the next start (never
+//! created again: a session that is gone is reported instead).
 //!
 //! This is a child module of `workspace` so it can manage tabs directly.
 
@@ -18,7 +20,9 @@ use std::sync::Arc;
 use futures::StreamExt as _;
 use parking_lot::Mutex;
 use redshell_core::settings::MultiplexerKind;
-use redshell_remote::{AttachMode, ControlClient, ControlEvent, ControlWindow, Layout, LayoutContent};
+use redshell_remote::{
+    AttachMode, ControlClient, ControlEvent, ControlWindow, GENERATED_SESSION_PREFIX, Layout, LayoutContent, NativeRef,
+};
 use redshell_terminal::{ExternalIo, GridSize};
 
 use super::*;
@@ -89,14 +93,38 @@ struct NativeSession {
     _pump: Task<()>,
 }
 
+/// A native attach that is still connecting.
+struct PendingAttach {
+    native: NativeRef,
+    /// Saved panes of the session being restored; they stay in the open-tab
+    /// list until the attach succeeds or fails.
+    restored: Vec<SessionId>,
+}
+
 /// Natively attached tmux sessions of one workspace window.
 #[derive(Default)]
 pub(super) struct NativeState {
     sessions: Vec<NativeSession>,
+    pending: Vec<PendingAttach>,
     next_id: usize,
 }
 
 impl NativeState {
+    /// `true` while a session is still connecting.
+    pub(super) fn is_attaching(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    /// Saved panes of the sessions being restored.
+    pub(super) fn pending_sessions(&self) -> impl Iterator<Item = SessionId> + '_ {
+        self.pending.iter().flat_map(|p| p.restored.iter().copied())
+    }
+
+    fn take_pending(&mut self, native: &NativeRef) -> Option<PendingAttach> {
+        let i = self.pending.iter().position(|p| p.native == *native)?;
+        Some(self.pending.remove(i))
+    }
+
     fn index(&self, id: usize) -> Option<usize> {
         self.sessions.iter().position(|s| s.id == id)
     }
@@ -137,45 +165,98 @@ impl Workspace {
     /// Attaches `session` on target `key` (`local` or `ssh:<host>`) natively,
     /// creating it when missing.
     pub(super) fn attach_native(&mut self, key: &str, session: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(s) = self.native.sessions.iter().find(|s| s.key == key && s.name == session) {
+        let native = NativeRef { key: key.to_owned(), session: session.to_owned() };
+        self.connect_native(native, AttachMode::AttachOrCreate, Vec::new(), window, cx);
+    }
+
+    /// Attaches a session that was open at exit again; `restored` are its
+    /// saved panes. The session is not created when it is gone.
+    pub(super) fn restore_native(
+        &mut self,
+        native: NativeRef,
+        restored: Vec<SessionId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.connect_native(native, AttachMode::Attach, restored, window, cx);
+    }
+
+    fn connect_native(
+        &mut self,
+        native: NativeRef,
+        mode: AttachMode,
+        restored: Vec<SessionId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(s) = self.native.sessions.iter().find(|s| s.key == native.key && s.name == native.session) {
             let first = s.windows.values().map(|w| w.tab).min();
             if let Some(i) = first.and_then(|id| self.tabs.iter().position(|t| t.id == id)) {
                 self.activate(i, window, cx);
             }
             return;
         }
-        let Some(client) = cx.global::<AppState>().mux_client(key) else { return };
-        if client.mux.kind() != MultiplexerKind::Tmux {
-            self.toasts.push(
-                ToastKind::Error,
-                "Opening sessions as tabs needs tmux",
-                Some(format!("{key} uses screen")),
-            );
-            cx.notify();
+        if let Some(pending) = self.native.pending.iter_mut().find(|p| p.native == native) {
+            pending.restored.extend(restored);
             return;
         }
+        let client = match cx.global::<AppState>().mux_client(&native.key) {
+            Some(client) if client.mux.kind() == MultiplexerKind::Tmux => client,
+            Some(_) => {
+                let reason = format!("{} uses screen", native.key);
+                let title = "Opening sessions as tabs needs tmux".into();
+                return self.native_failed(&native, title, reason, window, cx);
+            }
+            None => {
+                let reason = format!("{} is no longer configured", native.key);
+                return self.native_failed(&native, format!("Could not attach {}", native.session), reason, window, cx);
+            }
+        };
         let target = client.target;
         let label = target.label();
-        self.toasts.push(ToastKind::Info, format!("Attaching {session} on {label}…"), None);
-        let name = session.to_owned();
+        self.toasts.push(ToastKind::Info, format!("Attaching {} on {label}…", native.session), None);
+        let name = native.session.clone();
         let task = cx.background_executor().spawn(async move {
-            let client = ControlClient::connect(&target, &name, AttachMode::AttachOrCreate)?;
+            let client = ControlClient::connect(&target, &name, mode)?;
             let windows = client.list_windows()?;
             Ok::<_, anyhow::Error>((client, windows))
         });
-        let (key, session) = (key.to_owned(), session.to_owned());
+        self.native.pending.push(PendingAttach { native: native.clone(), restored });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             this.update_in(cx, |this, window, cx| match result {
-                Ok((client, windows)) => this.native_connected(key, session, client, windows, window, cx),
+                Ok((client, windows)) => {
+                    this.native.take_pending(&native);
+                    this.native_connected(native.key, native.session, client, windows, window, cx);
+                }
                 Err(err) => {
-                    this.toasts.push(ToastKind::Error, format!("Could not attach {session}"), Some(format!("{err:#}")));
-                    cx.notify();
+                    let title = format!("Could not attach {}", native.session);
+                    this.native_failed(&native, title, format!("{err:#}"), window, cx);
                 }
             })
             .ok();
         })
         .detach();
+    }
+
+    /// Reports a failed attach. Saved panes of a session that could not be
+    /// restored are dropped, and the window keeps at least one tab (while
+    /// restoring, `Workspace::new` sees to that).
+    fn native_failed(
+        &mut self,
+        native: &NativeRef,
+        title: String,
+        detail: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.native.take_pending(native);
+        self.toasts.push(ToastKind::Error, title, Some(detail));
+        if self.tabs.is_empty() && !self.restoring {
+            self.open_default_tab(window, cx);
+        }
+        self.persist(window, cx);
+        cx.notify();
     }
 
     fn native_connected(
@@ -473,13 +554,14 @@ impl Workspace {
                 }
             }),
         };
+        let native = NativeRef { key: factory.key.clone(), session: factory.session.clone() };
         let profile = LaunchProfile {
-            id: format!("tmux-native:{}:{}", factory.key, factory.session),
+            id: native.to_string(),
             name: factory.window_name.clone(),
             kind: LaunchKind::Multiplexer,
             description: format!("tmux {} on {} (native)", factory.session, factory.client.target_label()),
             available: true,
-            // No local process: restoring this tab later does not respawn it.
+            // No local process: a restored tab attaches its session instead.
             command: CommandSpec::default(),
         };
         let title = factory.window_name.clone();
@@ -630,7 +712,7 @@ impl Workspace {
     pub(super) fn native_pick(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some((key, session)) = split_id(id) else { return };
         let session = if session.is_empty() {
-            format!("redshell-{}", chrono::Local::now().format("%H%M%S"))
+            format!("{GENERATED_SESSION_PREFIX}{}", chrono::Local::now().format("%H%M%S"))
         } else {
             session.to_owned()
         };

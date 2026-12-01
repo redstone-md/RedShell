@@ -24,6 +24,7 @@ use crate::confirm::{ConfirmAction, ConfirmDialog, ConfirmEvent, HistoryList};
 use crate::mux_view::{MuxEvent, MuxManager};
 use crate::panes::{Axis, PaneNode, divider_positions};
 use crate::picker::{ItemAction, Picker, PickerEvent, PickerItem, PickerKind};
+use crate::restore::{self, RestoreStep};
 use crate::search::{SearchEvent, SessionSearch, human_bytes};
 use crate::settings_view::{SettingsEvent, SettingsView};
 use crate::state::{AppState, Surfaces, after_settings_change, apply_theme, update_settings};
@@ -180,9 +181,9 @@ impl Workspace {
         if let Some(id) = cx.global_mut::<AppState>().pending_recording.take() {
             this.open_recording(id, false, window, cx);
         }
-        if this.tabs.is_empty() {
-            let profile = cx.global::<AppState>().new_local_profile(None);
-            this.open(LaunchRequest::new(profile), window, cx);
+        // A restored native tmux session brings its tabs once it is attached.
+        if this.tabs.is_empty() && !this.native.is_attaching() {
+            this.open_default_tab(window, cx);
         }
         let problems = cx.global::<AppState>().problems.clone();
         for p in problems {
@@ -230,6 +231,12 @@ impl Workspace {
         self.tabs.insert(insert_at, Tab { id, root: PaneNode::Leaf(view.clone()), active: view.clone() });
         self.activate(insert_at, window, cx);
         self.persist(window, cx);
+    }
+
+    /// Opens a new local tab (the window must never be left without one).
+    fn open_default_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let profile = cx.global::<AppState>().new_local_profile(None);
+        self.open(LaunchRequest::new(profile), window, cx);
     }
 
     pub fn open_profile(&mut self, mut profile: LaunchProfile, window: &mut Window, cx: &mut Context<Self>) {
@@ -433,8 +440,7 @@ impl Workspace {
         self.refresh_sidebar_data(cx);
         if self.tabs.is_empty() {
             // The last tab never takes the window down with it.
-            let profile = cx.global::<AppState>().new_local_profile(None);
-            self.open(LaunchRequest::new(profile), window, cx);
+            self.open_default_tab(window, cx);
             return;
         }
         let next = if self.active > index || self.active >= self.tabs.len() {
@@ -675,8 +681,11 @@ impl Workspace {
 
     // ----- persistence -----------------------------------------------------------
 
+    /// Sessions to reopen next start: every live pane, plus the saved panes
+    /// of native tmux sessions still being re-attached.
     fn live_session_ids(&self, cx: &App) -> Vec<SessionId> {
-        self.tabs.iter().flat_map(Tab::views).filter(|v| !v.read(cx).read_only).map(|v| v.read(cx).session).collect()
+        let views = self.tabs.iter().flat_map(Tab::views).filter(|v| !v.read(cx).read_only);
+        views.map(|v| v.read(cx).session).chain(self.native.pending_sessions()).collect()
     }
 
     /// Records the open tabs of every window, so they come back on restart.
@@ -729,20 +738,33 @@ impl Workspace {
         let replay = state.settings.history.restore_scrollback;
         let records = history.open_tabs().unwrap_or_default();
         self.restoring = true;
-        for record in records {
-            let mut profile = record.profile.clone();
-            if profile.command.program.is_empty() {
-                continue;
-            }
-            if profile.kind == LaunchKind::Shell
-                && let Some(cwd) = record.cwd.as_ref().map(std::path::PathBuf::from).filter(|p| p.is_dir())
-            {
-                profile.command.cwd = Some(cwd);
-            }
-            // Multiplexers redraw themselves on attach; replaying would duplicate.
-            let prelude =
-                (replay && profile.kind != LaunchKind::Multiplexer).then(|| restore_prelude(&history, &record));
-            self.open(LaunchRequest { profile, session: Some(record.id), prelude, read_only: false }, window, cx);
+        for step in restore::plan(records) {
+            let request = match step {
+                RestoreStep::Relaunch { record, last_cwd, replay: replays } => {
+                    let mut profile = record.profile.clone();
+                    if last_cwd
+                        && let Some(cwd) = record.cwd.as_ref().map(std::path::PathBuf::from).filter(|p| p.is_dir())
+                    {
+                        profile.command.cwd = Some(cwd);
+                    }
+                    let prelude = (replay && replays).then(|| restore_prelude(&history, &record));
+                    LaunchRequest { profile, session: Some(record.id), prelude, read_only: false }
+                }
+                RestoreStep::Reattach { record, mux } => {
+                    let state = cx.global::<AppState>();
+                    // When the SSH host is gone from the settings, its saved
+                    // command still knows how to reach it.
+                    let profile = mux
+                        .client(&state.settings.multiplexer, &state.ssh)
+                        .map_or_else(|| record.profile.clone(), |client| client.reattach_profile(&mux.session));
+                    LaunchRequest { profile, session: Some(record.id), prelude: None, read_only: false }
+                }
+                RestoreStep::Native { native, sessions } => {
+                    self.restore_native(native, sessions, window, cx);
+                    continue;
+                }
+            };
+            self.open(request, window, cx);
         }
         self.restoring = false;
         self.persist(window, cx);
