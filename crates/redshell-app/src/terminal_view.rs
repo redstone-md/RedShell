@@ -145,6 +145,8 @@ pub struct TerminalView {
     pub error: Option<String>,
     pub read_only: bool,
     title: Option<String>,
+    /// Replaces the title the program sets: a native tmux pane shows the
+    /// name of its window. (A name the user gives is the tab's, `Tab::name`.)
     pub custom_title: Option<String>,
     pub cwd: Option<String>,
     pub exited: Option<Option<i32>>,

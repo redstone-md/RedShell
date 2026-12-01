@@ -87,11 +87,18 @@ pub struct Tab {
     pub id: usize,
     pub root: Panes,
     pub active: Entity<TerminalView>,
+    /// The name the user gave the tab, shown whichever pane is active.
+    pub name: Option<String>,
 }
 
 impl Tab {
     pub fn views(&self) -> Vec<Entity<TerminalView>> {
         self.root.leaves()
+    }
+
+    /// The tab's name, or else the title of its active pane.
+    pub fn title(&self, cx: &App) -> String {
+        self.name.clone().unwrap_or_else(|| self.active.read(cx).title())
     }
 }
 
@@ -242,7 +249,7 @@ impl Workspace {
         let id = self.next_tab_id;
         self.next_tab_id += 1;
         let insert_at = if self.tabs.is_empty() { 0 } else { self.active + 1 };
-        self.tabs.insert(insert_at, Tab { id, root: PaneNode::Leaf(view.clone()), active: view.clone() });
+        self.tabs.insert(insert_at, Tab { id, root: PaneNode::Leaf(view.clone()), active: view.clone(), name: None });
         self.activate(insert_at, window, cx);
         self.persist(window, cx);
     }
@@ -397,7 +404,12 @@ impl Workspace {
 
     /// The full title of `tab`, a path in it with the home directory as `~`.
     fn tab_title(tab: &Tab, cx: &App) -> String {
-        PathDisplay::user().tilde(&tab.active.read(cx).title()).into_owned()
+        PathDisplay::user().tilde(&tab.title(cx)).into_owned()
+    }
+
+    /// The title of `tab` as the tab bar shows it (see [`Self::short_title`]).
+    fn tab_label(tab: &Tab, cx: &App) -> String {
+        PathDisplay::user().compact(&tab.title(cx), PATH_LABEL_MAX_CHARS)
     }
 
     /// The title of `view` as the tab bar shows it: a path with the home
@@ -559,7 +571,7 @@ impl Workspace {
         let summary = work.summary(Kept::Nothing);
         let body = [Some(summary.as_str()), last_tab, Self::kept(false, cx).sentence()].into_iter().flatten();
         let body = body.collect::<Vec<_>>().join(" ");
-        let title = Self::short_title(&tab.active, cx);
+        let title = Self::tab_label(tab, cx);
         let action = ConfirmAction::CloseTab(tab.id);
         self.confirm(format!("Close “{title}”?"), body, "Close tab", action, typed, window, cx);
     }

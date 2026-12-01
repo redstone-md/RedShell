@@ -157,7 +157,7 @@ impl Workspace {
                 let tab_id = tab.id;
                 let v = tab.active.read(cx);
                 let paths = PathDisplay::user();
-                let title = paths.compact(&v.title(), PATH_LABEL_MAX_CHARS);
+                let title = Self::tab_label(tab, cx);
                 // The folder, unless the title already is it.
                 let sub = v
                     .cwd

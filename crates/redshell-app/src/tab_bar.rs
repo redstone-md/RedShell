@@ -106,7 +106,7 @@ impl Workspace {
     /// however many tabs are open.
     fn render_tab_strip(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let switches_only = self.strip_switches_only();
-        let labels: Vec<String> = self.tabs.iter().map(|tab| Self::short_title(&tab.active, cx)).collect();
+        let labels: Vec<String> = self.tabs.iter().map(|tab| Self::tab_label(tab, cx)).collect();
         let tabs: Vec<_> = self
             .tabs
             .iter()

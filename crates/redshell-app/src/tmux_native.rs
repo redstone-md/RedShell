@@ -474,7 +474,7 @@ impl Workspace {
                 self.next_tab_id += 1;
                 let active = root.leaves()[0].clone();
                 session.windows.insert(w, NativeWindow { tab: tab_id, name: window_name, layout, panes });
-                self.tabs.push(Tab { id: tab_id, root, active });
+                self.tabs.push(Tab { id: tab_id, root, active, name: None });
                 let index = self.tabs.len() - 1;
                 self.activate(if focus { index } else { self.active }, window, cx);
                 self.persist(window, cx);

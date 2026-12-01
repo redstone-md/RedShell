@@ -89,7 +89,7 @@ impl Workspace {
     pub(super) fn open_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.get(self.active) else { return };
         let tab_id = tab.id;
-        let current = tab.active.read(cx).title();
+        let current = tab.title(cx);
         let input = cx.new(|cx| {
             let mut i = TextInput::new(cx).placeholder("Tab title (empty = automatic)");
             i.set_value(current, cx);
@@ -101,7 +101,7 @@ impl Workspace {
             InputEvent::Submit => {
                 let title = input.read(cx).value().trim().to_owned();
                 if let Some(Overlay::Rename(_, tab_id)) = this.overlay {
-                    this.rename_tab(tab_id, &title, cx);
+                    this.rename_tab(tab_id, &title, window, cx);
                 }
                 this.close_overlay(window, cx);
             }
@@ -111,18 +111,19 @@ impl Workspace {
         self.set_overlay(Overlay::Rename(input, tab_id), Some(sub), cx);
     }
 
-    /// Gives tab `tab_id` the custom `title`, or its automatic one back
-    /// when empty. A custom title is also kept in the history.
-    fn rename_tab(&mut self, tab_id: usize, title: &str, cx: &mut Context<Self>) {
-        let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id) else { return };
-        let view = tab.active.clone();
-        let session = view.read(cx).session;
-        view.update(cx, |v, _| v.custom_title = (!title.is_empty()).then(|| title.to_owned()));
+    /// Gives tab `tab_id` the name `title`, or its automatic title back when
+    /// empty. The name is saved with the open tabs, and also becomes the
+    /// title of the active pane's recording in the history.
+    fn rename_tab(&mut self, tab_id: usize, title: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) else { return };
+        tab.name = (!title.is_empty()).then(|| title.to_owned());
+        let session = tab.active.read(cx).session;
         if let Some(h) = &cx.global::<AppState>().history
             && !title.is_empty()
         {
             let _ = h.rename(session, title);
         }
+        self.persist(window, cx);
     }
 
     pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
