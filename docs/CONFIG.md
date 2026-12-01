@@ -149,10 +149,11 @@ pressing Ctrl+Enter (⌘+Enter on macOS).
 
 ### Native tmux (control mode)
 
-The `mux.attach_native` command (*Attach tmux Session Natively…*) lists the tmux sessions on this
+The `mux.attach_native` command (*Open tmux Session as Tabs…*) lists the tmux sessions on this
 computer and on every SSH host, plus a *New tmux session* entry per target. It attaches with
 `tmux -C new-session -A -s NAME`, run locally, through WSL or as `ssh HOST tmux -C …`, and shows
-each tmux window as a tab and each pane as a native pane. Bind it like any other command:
+each tmux window as a tab and each pane as a native pane. After a restart the session is
+re-attached with `tmux -C attach-session -t =NAME`, which never creates it. Bind it like any other command:
 
 ```toml
 [keybindings]

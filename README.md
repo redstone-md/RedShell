@@ -81,7 +81,7 @@ forwarding, FIDO keys, ProxyJump and ControlMaster all work, and a host can drop
 a remote tmux or screen session. The session manager lists, attaches, creates and kills sessions
 on this computer, on any SSH host and, on Windows, through a native tmux build or WSL.
 
-*Attach tmux Session Natively…*, or *Open as tabs* in the manager, drives tmux through control
+*Open tmux Session as Tabs…*, or *Open as tabs* in the manager, drives tmux through control
 mode (`tmux -C`) the way iTerm2 does: every tmux window becomes a RedShell tab and every pane a
 native pane with its own scrollback, search and history. Splits follow tmux's layout, splitting a
 native pane splits it in tmux, and closing a tab asks whether to detach (the default) or kill the
@@ -237,8 +237,8 @@ Zooming also works with `Ctrl` (`⌘` on macOS) and the numpad `+` and `-` keys.
 and `Shift+Enter` step to the older and newer match, `Alt+C` toggles case, `Alt+R` regular
 expressions and `Esc` closes it. In session history and search, `Alt+P` pins a session,
 `Alt+Enter` opens it in a new window, `Shift+Delete` deletes it and `Ctrl+Enter` (`⌘Enter`)
-restores it as a live tab. Commands without a default key, such as *Select Theme…* and *Attach
-tmux Session Natively…*, are in the palette, and you can rebind any command in `[keybindings]`;
+restores it as a live tab. Commands without a default key, such as *Select Theme…* and *Open
+tmux Session as Tabs…*, are in the palette, and you can rebind any command in `[keybindings]`;
 the palette shows every command id.
 
 With the mouse, drag tabs to reorder them, hover a tab for its full title and folder, double-click
