@@ -41,7 +41,9 @@ redshell-app ──► redshell-ui ──► redshell-theme (feature "gpui")
   actions flow back through a channel.
 * **Command table** (`commands.rs`): a single macro declares the GPUI actions, default keys,
   palette entries and the config ids. Every entry point (keys, palette, plugins) ends up in
-  `Workspace::run_command`.
+  `Workspace::run_command`. Default keys are listed for macOS and Linux, with the few
+  Windows differences in one table. Bindings need the `Workspace` key context without
+  `Overlay`, which the workspace adds while a modal is open, so keys reach the modal instead.
 * **`PaneNode<L>`** (`panes.rs`): the split layout of a tab, generic over its leaf so splitting,
   closing and divider dragging are plain, unit-tested data operations. Each split keeps one size
   ratio per child (kept in memory only).
