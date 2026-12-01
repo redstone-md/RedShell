@@ -4733,6 +4733,7 @@ dependencies = [
  "gpui",
  "redshell-core",
  "redshell-theme",
+ "unicode-segmentation",
 ]
 
 [[package]]

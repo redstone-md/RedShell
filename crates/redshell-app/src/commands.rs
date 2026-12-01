@@ -169,5 +169,6 @@ pub fn install_keybindings(cx: &mut App, overrides: &BTreeMap<String, String>) {
             Err(err) => log::warn!("keybinding `{key}`: {err:?}"),
         }
     }
+    bindings.extend(redshell_ui::TextInput::key_bindings());
     cx.bind_keys(bindings);
 }

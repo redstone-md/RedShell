@@ -11,3 +11,4 @@ rust-version.workspace = true
 redshell-theme = { workspace = true, features = ["gpui"] }
 redshell-core.workspace = true
 gpui.workspace = true
+unicode-segmentation = "1.13"

@@ -1436,6 +1436,7 @@ impl CommandTarget for Workspace {
                 let input = cx.new(|cx| {
                     let mut i = TextInput::new(cx).placeholder("Tab title (empty = automatic)");
                     i.set_value(current, cx);
+                    i.select_all(cx);
                     i
                 });
                 input.read(cx).focus(window);
