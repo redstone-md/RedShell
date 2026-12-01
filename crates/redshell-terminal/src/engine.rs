@@ -741,8 +741,10 @@ impl Terminal {
         self.pty.as_ref().and_then(|p| p.pid)
     }
 
-    /// `true` when a program other than the shell runs in the foreground
-    /// (unknown platforms report `true` to stay on the safe side).
+    /// `true` when a program other than the shell runs: on Unix the PTY's
+    /// foreground process group is not the shell's, on Windows the shell
+    /// has child processes. When the OS cannot tell, this reports `true` to
+    /// stay on the safe side.
     pub fn has_foreground_job(&self) -> bool {
         if self.is_exited() {
             return false;
@@ -756,7 +758,14 @@ impl Terminal {
             }
             true
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            match (self.pid(), crate::process_tree::snapshot()) {
+                (Some(pid), Ok(processes)) => crate::process_tree::has_child_program(pid, &processes),
+                _ => true,
+            }
+        }
+        #[cfg(not(any(unix, windows)))]
         {
             true
         }

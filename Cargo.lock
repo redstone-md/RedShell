@@ -4714,6 +4714,7 @@ dependencies = [
  "portable-pty",
  "redshell-core",
  "redshell-theme",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -20,6 +20,8 @@ pub mod links;
 pub mod mouse;
 pub mod osc;
 mod output;
+#[cfg(any(windows, test))]
+mod process_tree;
 pub mod search;
 mod selection_guard;
 pub mod snapshot;

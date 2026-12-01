@@ -72,8 +72,8 @@ so their text stays readable; an `opaque` window paints everything solid.
 
 ## `[safety]`
 
-Each policy is `always`, `running` (only when a program other than the shell is in the
-foreground) or `never`.
+Each policy is `always`, `running` (only when a program other than the shell is running: in
+the foreground on Linux and macOS, as a child of the shell on Windows) or `never`.
 
 | Key | Default |
 |---|---|
