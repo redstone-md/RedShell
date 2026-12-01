@@ -20,7 +20,7 @@ pub mod upload;
 
 /// Serializes tests that use a real tmux: two clients starting a server on
 /// the same idle socket at once can make it exit ("server exited unexpectedly").
-#[cfg(test)]
+#[cfg(all(test, unix))]
 static LIVE_TMUX: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
 pub use mux::{Multiplexer, MuxClient, MuxSession, MuxTarget, MuxWindow, Screen, Tmux, mux_for, shell_join};
