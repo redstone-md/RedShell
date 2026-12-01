@@ -782,12 +782,34 @@ impl Terminal {
 
     pub fn kill(&self) {
         if let Some(pty) = self.pty.as_ref() {
+            #[cfg(unix)]
+            disable_eof(pty.master.as_ref());
             let _ = pty.killer.lock().kill();
         }
         if let Some(io) = self.external.as_ref() {
             io.close();
         }
         *self.shared.writer.lock() = None;
+    }
+}
+
+/// Turns off the PTY's end-of-file character before the writer is dropped.
+///
+/// portable-pty's writer types a newline and EOF into the terminal when it is
+/// dropped. A program that still reads in raw mode takes those as keys: a
+/// tmux client forwards Enter and Ctrl+D to the shell inside tmux, which
+/// logs out and can take the whole tmux session down with it.
+#[cfg(unix)]
+fn disable_eof(master: &(dyn MasterPty + Send)) {
+    let Some(fd) = master.as_raw_fd() else { return };
+    // SAFETY: `fd` is this terminal's open PTY master and `termios` is plain
+    // data that `tcgetattr` fills in before it is used.
+    unsafe {
+        let mut termios: libc::termios = std::mem::zeroed();
+        if libc::tcgetattr(fd, &mut termios) == 0 {
+            termios.c_cc[libc::VEOF] = 0;
+            libc::tcsetattr(fd, libc::TCSANOW, &termios);
+        }
     }
 }
 
@@ -1118,5 +1140,26 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "child did not exit");
         }
         assert!(t.plain_text().contains("hi-from-pty"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn kill_types_nothing_into_the_program() {
+        let out = std::env::temp_dir().join(format!("redshell-kill-{}", std::process::id()));
+        // Like a tmux client: raw input, still reading when the PTY goes away.
+        let script = format!("trap '' HUP; stty raw -echo; echo ready; exec cat > '{}'", out.display());
+        let t = Terminal::spawn(&CommandSpec::new("/bin/sh").arg("-c").arg(script), opts()).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !t.plain_text().contains("ready") {
+            assert!(std::time::Instant::now() < deadline, "program did not start");
+            let _ = t.events().recv_timeout(std::time::Duration::from_millis(50));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        t.kill();
+        drop(t);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let typed = std::fs::read(&out).unwrap_or_default();
+        let _ = std::fs::remove_file(&out);
+        assert!(typed.is_empty(), "kill typed {typed:?}");
     }
 }
