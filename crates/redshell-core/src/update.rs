@@ -83,9 +83,11 @@ impl UpdateState {
     }
 
     /// Whether a background check should run at `now` (unix seconds). A last
-    /// check in the future (the clock was set back) counts as due.
+    /// check in the future (the clock was set back) or too far off to
+    /// subtract (a corrupt file) counts as due.
     pub fn check_due(&self, settings: &UpdateSettings, now: i64) -> bool {
-        settings.check && self.last_check.is_none_or(|last| !(0..CHECK_INTERVAL_SECS).contains(&(now - last)))
+        let recent = |last: i64| now.checked_sub(last).is_some_and(|age| (0..CHECK_INTERVAL_SECS).contains(&age));
+        settings.check && !self.last_check.is_some_and(recent)
     }
 
     /// Whether a background check should announce `release`.
@@ -162,6 +164,9 @@ mod tests {
         assert!(!checked.check_due(&ON, 1_000 + CHECK_INTERVAL_SECS - 1));
         assert!(checked.check_due(&ON, 1_000 + CHECK_INTERVAL_SECS));
         assert!(checked.check_due(&ON, 999), "a clock set back must not block checks");
+        for last in [i64::MIN, i64::MAX] {
+            assert!(UpdateState { last_check: Some(last), ..Default::default() }.check_due(&ON, 1_000));
+        }
     }
 
     #[test]
