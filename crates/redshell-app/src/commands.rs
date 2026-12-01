@@ -162,7 +162,7 @@ commands! {
     ReloadConfig => "settings.reload", "Settings", "Reload Configuration", &[], &[];
     OpenConfigDir => "settings.reveal", "Settings", "Reveal Config Folder", &[], &[];
     ManageMux => "mux.manage", "Multiplexer", "Manage tmux / screen Sessions…", &["cmd-shift-m"], &["ctrl-shift-m"];
-    AttachNative => "mux.attach_native", "Multiplexer", "Attach tmux Session Natively…", &[], &[];
+    AttachNative => "mux.attach_native", "Multiplexer", "Open tmux Session as Tabs…", &[], &[];
     ShowPlugins => "plugins.list", "Plugins", "Show Loaded Plugins", &[], &[];
     NewWindow => "app.new_window", "App", "New Window", &["cmd-n"], &["ctrl-shift-n"];
     CheckForUpdates => "app.check_updates", "App", "Check for Updates", &[], &[];

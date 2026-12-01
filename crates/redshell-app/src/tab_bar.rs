@@ -380,20 +380,11 @@ impl Workspace {
     /// them together (see [`Self::request_close_tab`]).
     fn request_close_tabs(&mut self, ids: Vec<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let policy = cx.global::<AppState>().settings.safety.confirm_close_tab;
-        let work: Vec<Work> =
-            self.tabs.iter().filter(|t| ids.contains(&t.id)).map(|t| Work::of(&t.views(), cx)).collect();
-        let running = work.iter().filter(|w| w.running).count();
-        if !work.into_iter().sum::<Work>().asks(policy) {
+        let work: Work = self.tabs.iter().filter(|t| ids.contains(&t.id)).map(|t| Work::of(&t.views(), cx)).sum();
+        if !work.asks(policy) {
             return self.close_tabs(&ids, window, cx);
         }
-        let body = format!(
-            "{} The recordings stay in your history and can be restored.",
-            match running {
-                0 => "Their shell sessions will end.".to_owned(),
-                1 => "A program is still running in one of them and will be terminated.".to_owned(),
-                n => format!("Programs are still running in {n} of them and will be terminated."),
-            }
-        );
+        let body = work.summary(Self::kept(false, cx));
         let title = format!("Close {} tabs?", ids.len());
         self.confirm(title, body, "Close tabs", ConfirmAction::CloseTabs(ids), None, window, cx);
     }

@@ -159,7 +159,7 @@ impl Workspace {
                 this.close_overlay(window, cx);
                 this.confirm(
                     format!("Kill session “{session}”?"),
-                    "Every program running inside it is terminated. This cannot be undone.",
+                    KILL_STOPS_PROGRAMS,
                     "Kill session",
                     ConfirmAction::KillMux { target: target.clone(), session: session.clone() },
                     None,

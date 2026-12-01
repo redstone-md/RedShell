@@ -20,6 +20,7 @@ use redshell_ui::{
     TextInput, ThemeExt, ToastAction, ToastKind, Toasts, Tooltip, alpha, modal_header,
 };
 
+use crate::closing::{KILL_STOPS_PROGRAMS, Kept, Work};
 use crate::commands::{COMMANDS, CommandTarget, key_for, keymap, register_actions};
 use crate::confirm::{ConfirmAction, ConfirmDialog, ConfirmEvent, HistoryList};
 use crate::editor::{self, is_shell};
@@ -139,58 +140,6 @@ pub struct Workspace {
     native: tmux_native::NativeState,
     ticks: u64,
     _tick: Task<()>,
-}
-
-/// What closing some panes would end: the input of the confirmation policies.
-#[derive(Debug, Default, Clone, Copy, PartialEq)]
-struct Work {
-    /// Tabs with at least one live session.
-    tabs: usize,
-    /// Live sessions (panes).
-    sessions: usize,
-    /// A program other than the idle shell runs in one of them.
-    running: bool,
-}
-
-impl Work {
-    /// What closing one tab (or pane) made of `views` would end.
-    fn of(views: &[Entity<TerminalView>], cx: &App) -> Self {
-        let sessions = views.iter().filter(|v| v.read(cx).is_alive()).count();
-        let running = views.iter().any(|v| v.read(cx).has_running_job());
-        Self { tabs: usize::from(sessions > 0), sessions, running }
-    }
-
-    /// Whether closing asks first under `policy`. Nothing that has already
-    /// exited is worth a question, whatever the policy.
-    fn asks(self, policy: ConfirmPolicy) -> bool {
-        self.sessions > 0 && policy.asks(self.running, self.tabs)
-    }
-}
-
-impl std::ops::Add for Work {
-    type Output = Self;
-
-    fn add(self, other: Self) -> Self {
-        Self {
-            tabs: self.tabs + other.tabs,
-            sessions: self.sessions + other.sessions,
-            running: self.running || other.running,
-        }
-    }
-}
-
-impl std::iter::Sum for Work {
-    fn sum<I: Iterator<Item = Self>>(iter: I) -> Self {
-        iter.fold(Self::default(), std::ops::Add::add)
-    }
-}
-
-/// Body of the close-window and quit confirmations; `restored` when the
-/// tabs reopen on the next start.
-fn ending_summary(sessions: usize, restored: bool) -> String {
-    let ending =
-        if sessions == 1 { "1 session will end.".to_owned() } else { format!("{sessions} sessions will end.") };
-    if restored { format!("{ending} Your tabs come back next time, with their output.") } else { ending }
 }
 
 impl Workspace {
@@ -589,20 +538,14 @@ impl Workspace {
             return self.remove_tab(index, window, cx);
         }
         let typed = safety.typed_confirmation.clone().filter(|_| last);
-        let mut body = match (work.running, work.sessions) {
-            (true, 1) => "A program is still running and will be stopped.".to_owned(),
-            (true, n) => format!("A program is still running and will be stopped. {n} sessions will end."),
-            (false, 1) => "The session will end.".to_owned(),
-            (false, n) => format!("{n} sessions will end."),
+        let last_tab = match (last, cx.windows().len() <= 1) {
+            (false, _) => None,
+            (true, true) => Some("It is the last tab, so RedShell quits."),
+            (true, false) => Some("It is the last tab, so the window closes."),
         };
-        if last {
-            body += if cx.windows().len() <= 1 {
-                " It is the last tab, so RedShell quits."
-            } else {
-                " It is the last tab, so the window closes."
-            };
-        }
-        body += " The output stays in your history.";
+        let summary = work.summary(Kept::Nothing);
+        let body = [Some(summary.as_str()), last_tab, Self::kept(false, cx).sentence()].into_iter().flatten();
+        let body = body.collect::<Vec<_>>().join(" ");
         let title = Self::tab_title(tab, cx);
         let action = ConfirmAction::CloseTab(tab.id);
         self.confirm(format!("Close “{title}”?"), body, "Close tab", action, typed, window, cx);
@@ -622,7 +565,7 @@ impl Workspace {
         let title = view.read(cx).title();
         self.confirm(
             format!("Close pane “{title}”?"),
-            "The session will end. Its output stays in your history.",
+            work.summary(Self::kept(false, cx)),
             "Close pane",
             ConfirmAction::ClosePane(view.entity_id()),
             None,
@@ -650,6 +593,16 @@ impl Workspace {
         state.history.is_some() && state.settings.history.restore_tabs
     }
 
+    /// What a close confirmation says is kept: the tabs when they `reopen`
+    /// on the next start, otherwise their output while history is on.
+    fn kept(reopen: bool, cx: &App) -> Kept {
+        match (reopen, cx.global::<AppState>().history.is_some()) {
+            (true, _) => Kept::Tabs,
+            (false, true) => Kept::History,
+            (false, false) => Kept::Nothing,
+        }
+    }
+
     fn request_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let work = self.work(cx) + self.other_workspaces(cx).map(|ws| ws.work(cx)).sum::<Work>();
         let safety = cx.global::<AppState>().settings.safety.clone();
@@ -658,7 +611,7 @@ impl Workspace {
         }
         self.confirm(
             "Quit RedShell?",
-            ending_summary(work.sessions, Self::restores_tabs(cx)),
+            work.summary(Self::kept(Self::restores_tabs(cx), cx)),
             "Quit",
             ConfirmAction::Quit,
             safety.typed_confirmation,
@@ -682,7 +635,7 @@ impl Workspace {
         let restored = cx.windows().len() <= 1 && Self::restores_tabs(cx);
         self.confirm(
             "Close this window?",
-            ending_summary(work.sessions, restored),
+            work.summary(Self::kept(restored, cx)),
             "Close window",
             ConfirmAction::CloseWindow,
             safety.typed_confirmation,
@@ -1915,27 +1868,6 @@ impl Render for Workspace {
 #[cfg(test)]
 mod tests {
     use super::{move_item, restore_rule};
-
-    #[test]
-    fn closing_only_exited_tabs_never_asks() {
-        use super::Work;
-        use redshell_core::settings::ConfirmPolicy;
-        let idle = Work { tabs: 1, sessions: 1, running: false };
-        let busy = Work { tabs: 1, sessions: 2, running: true };
-        let exited = Work::default();
-        assert!(!exited.asks(ConfirmPolicy::Always));
-        assert!(idle.asks(ConfirmPolicy::Always));
-        assert!(!idle.asks(ConfirmPolicy::MultipleTabs));
-        assert!([idle, idle, exited].into_iter().sum::<Work>().asks(ConfirmPolicy::MultipleTabs));
-        assert_eq!([idle, busy].into_iter().sum::<Work>(), Work { tabs: 2, sessions: 3, running: true });
-    }
-
-    #[test]
-    fn ending_summary_counts_sessions() {
-        use super::ending_summary;
-        assert_eq!(ending_summary(1, false), "1 session will end.");
-        assert_eq!(ending_summary(3, true), "3 sessions will end. Your tabs come back next time, with their output.");
-    }
 
     #[test]
     fn install_command_is_extracted_from_descriptions() {

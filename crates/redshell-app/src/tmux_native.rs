@@ -559,7 +559,7 @@ impl Workspace {
             id: native.to_string(),
             name: factory.window_name.clone(),
             kind: LaunchKind::Multiplexer,
-            description: format!("tmux {} on {} (native)", factory.session, factory.client.target_label()),
+            description: format!("tmux {} on {}", factory.session, factory.client.target_label()),
             available: true,
             // No local process: a restored tab attaches its session instead.
             command: CommandSpec::default(),
@@ -588,8 +588,8 @@ impl Workspace {
         let session = &self.native.sessions[si];
         let name = session.windows.get(&w).map(|nw| nw.name.clone()).unwrap_or_default();
         let body = format!(
-            "Detach keeps the window running in tmux session “{}” on {}, ready to attach again. \
-             Kill ends the window and every program in it.",
+            "Detach keeps the window running in tmux session “{}” on {}, ready to open again. \
+             Kill closes the window: every program in it will be stopped.",
             session.name,
             session.client.target_label()
         );
@@ -678,7 +678,7 @@ impl Workspace {
         }
         self.open_picker(
             PickerKind::NativeMux,
-            "Attach tmux session natively",
+            "Open tmux session as tabs",
             "Session or host…",
             items.clone(),
             None,
@@ -749,7 +749,7 @@ fn new_session_item(key: &str, label: &str) -> PickerItem {
         id: format!("{key}{ID_SEP}"),
         icon: Some(IconName::Plus),
         title: format!("New tmux session on {label}"),
-        subtitle: "Creates a session and attaches it natively".into(),
+        subtitle: "Creates a session and opens it as tabs".into(),
         keywords: "tmux native create".into(),
         dimmed: true,
         ..Default::default()
