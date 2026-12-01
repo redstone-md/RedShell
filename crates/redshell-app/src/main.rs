@@ -15,28 +15,20 @@ mod state;
 mod terminal_view;
 mod workspace;
 
-use gpui::{
-    App, AppContext as _, Application, Bounds, TitlebarOptions, WindowBackgroundAppearance, WindowBounds,
-    WindowOptions, px, size,
-};
+use gpui::{App, AppContext as _, Application, Bounds, WindowBounds, WindowOptions, px, size};
 use redshell_core::AppEvent;
-use redshell_core::settings::WindowBackground;
+use redshell_ui::TitleBar;
 
-use crate::state::{AppState, after_settings_change};
+use crate::state::{AppState, after_settings_change, window_background_appearance};
 use crate::workspace::Workspace;
 
 /// Opens a workspace window. Only the first window restores saved tabs.
 pub fn open_window(restore: bool, cx: &mut App) {
-    let appearance = &cx.global::<AppState>().settings.appearance;
-    let background = match appearance.window_background {
-        WindowBackground::Opaque => WindowBackgroundAppearance::Opaque,
-        WindowBackground::Transparent => WindowBackgroundAppearance::Transparent,
-        WindowBackground::Blurred => WindowBackgroundAppearance::Blurred,
-    };
+    let background = window_background_appearance(cx.global::<AppState>().settings.appearance.window_background);
     let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
-        titlebar: Some(TitlebarOptions { title: Some("RedShell".into()), ..Default::default() }),
+        titlebar: Some(TitleBar::titlebar_options("RedShell")),
         window_background: background,
         window_min_size: Some(size(px(480.), px(320.))),
         app_id: Some("dev.redshell.RedShell".into()),

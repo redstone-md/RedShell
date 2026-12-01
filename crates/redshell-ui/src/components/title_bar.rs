@@ -59,6 +59,7 @@ const MIN_DRAG_WIDTH: Pixels = px(48.);
 #[derive(IntoElement, Default)]
 pub struct TitleBar {
     title: Option<SharedString>,
+    background: Option<Hsla>,
     children: Vec<AnyElement>,
 }
 
@@ -72,6 +73,12 @@ impl TitleBar {
     /// Text centred in the empty part of the strip.
     pub fn title(mut self, title: impl Into<SharedString>) -> Self {
         self.title = Some(title.into());
+        self
+    }
+
+    /// Fill of the strip (the theme's sidebar colour by default).
+    pub fn background(mut self, color: impl Into<Hsla>) -> Self {
+        self.background = Some(color.into());
         self
     }
 
@@ -105,7 +112,7 @@ impl RenderOnce for TitleBar {
             .gap(space::S1)
             .h(Self::HEIGHT)
             .pl(inset)
-            .bg(ui.sidebar)
+            .bg(self.background.unwrap_or_else(|| ui.sidebar.into()))
             .border_b_1()
             .border_color(ui.border)
             .children(self.children)
