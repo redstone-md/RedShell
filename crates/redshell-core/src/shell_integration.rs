@@ -183,6 +183,12 @@ mod tests {
         PathBuf::from("/data/shell-integration")
     }
 
+    /// `file` inside `dir`, with the platform's separator, as the
+    /// injection writes it.
+    fn within(dir: &Path, file: &str) -> String {
+        dir.join(file).display().to_string()
+    }
+
     #[test]
     fn detects_shells_by_executable() {
         assert_eq!(Shell::detect("/bin/bash"), Some(Shell::Bash));
@@ -202,11 +208,12 @@ mod tests {
 
     #[test]
     fn bash_login_shells_run_the_profile_from_the_wrapper() {
+        let init = within(&dir(), "bash-init.bash");
         let i = Shell::Bash.injection(&args(&["-l"]), &dir(), None).unwrap();
-        assert_eq!(i.args, ["--init-file", "/data/shell-integration/bash-init.bash"]);
+        assert_eq!(i.args, ["--init-file", init.as_str()]);
         assert_eq!(i.env, [("REDSHELL_SHELL_LOGIN", "1".to_owned())]);
         let i = Shell::Bash.injection(&args(&["-i"]), &dir(), None).unwrap();
-        assert_eq!(i.args, ["--init-file", "/data/shell-integration/bash-init.bash", "-i"]);
+        assert_eq!(i.args, ["--init-file", init.as_str(), "-i"]);
         assert!(i.env.is_empty());
     }
 
@@ -216,10 +223,7 @@ mod tests {
         assert_eq!(i.args, ["-l"]);
         assert_eq!(
             i.env,
-            [
-                ("ZDOTDIR", "/data/shell-integration/zsh".to_owned()),
-                ("REDSHELL_USER_ZDOTDIR", "/home/u/.config/zsh".to_owned())
-            ]
+            [("ZDOTDIR", within(&dir(), "zsh")), ("REDSHELL_USER_ZDOTDIR", "/home/u/.config/zsh".to_owned())]
         );
         assert_eq!(Shell::Zsh.injection(&[], &dir(), None).unwrap().env.len(), 1);
     }
@@ -227,13 +231,19 @@ mod tests {
     #[test]
     fn fish_sources_the_script_after_its_config() {
         let i = Shell::Fish.injection(&args(&["-l"]), Path::new("/it's"), None).unwrap();
-        assert_eq!(i.args, ["-l", "--init-command", r"source '/it\'s/redshell.fish'"]);
+        let expected = if cfg!(windows) { r"source '/it\'s\\redshell.fish'" } else { r"source '/it\'s/redshell.fish'" };
+        assert_eq!(i.args, ["-l", "--init-command", expected]);
     }
 
     #[test]
     fn powershell_keeps_its_profile_and_flags() {
         let i = Shell::Pwsh.injection(&args(&["-NoLogo"]), Path::new("/O'Neil"), None).unwrap();
-        assert_eq!(i.args, ["-NoLogo", "-NoExit", "-Command", "try { . '/O''Neil/redshell.ps1' } catch {}"]);
+        let expected = if cfg!(windows) {
+            r"try { . '/O''Neil\redshell.ps1' } catch {}"
+        } else {
+            "try { . '/O''Neil/redshell.ps1' } catch {}"
+        };
+        assert_eq!(i.args, ["-NoLogo", "-NoExit", "-Command", expected]);
         assert!(i.env.is_empty());
     }
 
