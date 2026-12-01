@@ -233,8 +233,13 @@ pub fn mux_for(kind: MultiplexerKind) -> Box<dyn Multiplexer> {
 pub fn shell_join(args: &[String]) -> String {
     args.iter()
         .map(|a| {
-            // `#` starts a comment and `{a,b}` brace-expands, so neither is safe bare.
-            if !a.is_empty() && a.chars().all(|c| c.is_ascii_alphanumeric() || "-_./=:@%+,".contains(c)) {
+            // `#` starts a comment and `{a,b}` brace-expands, so neither is safe
+            // bare; zsh expands a leading `=` to a command path (`=vim`), which
+            // would break tmux's exact-match targets.
+            if !a.is_empty()
+                && !a.starts_with('=')
+                && a.chars().all(|c| c.is_ascii_alphanumeric() || "-_./=:@%+,".contains(c))
+            {
                 a.clone()
             } else {
                 format!("'{}'", a.replace('\'', r"'\''"))
@@ -510,6 +515,13 @@ mod tests {
     fn shell_join_quotes_comment_and_brace_chars() {
         let args: Vec<String> = ["tmux", "new-session", "-s", "#1", "{a,b}", "it's", ""].map(String::from).into();
         assert_eq!(shell_join(&args), r"tmux new-session -s '#1' '{a,b}' 'it'\''s' ''");
+    }
+
+    #[test]
+    fn shell_join_quotes_leading_equals() {
+        assert_eq!(shell_join(&Tmux.attach("vim")), "tmux attach-session -t '=vim'");
+        assert_eq!(shell_join(&Tmux.new_window("a").unwrap()), "tmux new-window -t '=a:'");
+        assert_eq!(shell_join(&["a=b".to_owned()]), "a=b");
     }
 
     #[test]
