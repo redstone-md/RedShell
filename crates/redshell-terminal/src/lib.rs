@@ -11,8 +11,8 @@
 //! * [`links`] finds OSC 8 hyperlinks and URLs under the mouse.
 //! * [`input`] encodes keys and pastes into xterm byte sequences.
 //! * [`mouse`] encodes mouse reports in the protocol a program enabled.
-//! * [`osc`] picks up shell integration marks (OSC 7 / OSC 133); prompt
-//!   positions are kept in the grid for prompt-to-prompt navigation.
+//! * [`osc`] picks up shell integration marks (OSC 7 / OSC 9;9 / OSC 133);
+//!   prompt positions are kept in the grid for prompt-to-prompt navigation.
 
 pub mod engine;
 pub mod input;

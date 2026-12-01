@@ -143,7 +143,7 @@ mod tests {
         ] {
             assert_eq!(NativeRef::parse(&r.to_string()), Some(r));
         }
-        // The format written by RedShell 0.0.2.
+        // The format written by RedShell 0.0.1.
         let old = NativeRef::parse("tmux-native:ssh:box:main").unwrap();
         assert_eq!((old.key.as_str(), old.session.as_str()), ("ssh:box", "main"));
     }
