@@ -16,6 +16,7 @@ use gpui::{
     Window, canvas, div, fill, font, point, px, size,
 };
 use redshell_core::settings::CursorStyle;
+use redshell_core::shell_integration::ShellIntegration;
 use redshell_core::{LaunchKind, LaunchProfile, SessionId};
 use redshell_terminal::{
     CursorShape, ExternalFeed, ExternalIo, GridSize, KeyMods, Link, MouseAction, MouseReport, SearchDirection,
@@ -224,6 +225,12 @@ impl TerminalView {
                 spec.env.entry(k.clone()).or_insert_with(|| v.clone());
             }
             spec.env.insert("REDSHELL_SESSION".into(), session.to_string());
+            if settings.terminal.shell_integration
+                && request.profile.kind == LaunchKind::Shell
+                && let Err(err) = ShellIntegration::new(&state.paths.data_dir).apply(&mut spec)
+            {
+                log::warn!("shell integration not loaded: {err}");
+            }
             match Terminal::spawn(&spec, opts) {
                 Ok(t) => (Some(Rc::new(t)), None),
                 Err(err) => (None, Some(format!("{err:#}"))),

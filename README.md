@@ -132,12 +132,19 @@ themselves, such as Claude Code, vim or htop, receive left clicks, drags and the
 `Shift` (on macOS also `Option`) to select text in them as usual, and `Shift` with the wheel to
 scroll RedShell's own scrollback. `Ctrl` with the wheel changes the font size.
 
-## Shell integration (optional)
+## Shell integration
 
-Source the script for your shell from [`shell-integration/`](shell-integration). It reports the
-working directory (OSC 7) and exact command boundaries (OSC 133). Prompt marks also enable
-*Jump to Previous/Next Prompt*. Without it, RedShell falls back to reading the prompt line when
-you press Enter.
+New tabs running bash, zsh, fish or PowerShell load RedShell's integration script from
+[`shell-integration/`](shell-integration) automatically, after your own startup files, so there is
+no profile to edit. It reports the working directory (OSC 7, or OSC 9;9 from PowerShell) and exact
+command boundaries (OSC 133). Prompt marks also enable *Jump to Previous/Next Prompt*. Prompts
+that already report the directory with OSC 9;9, such as oh-my-posh and Starship on Windows, are
+understood as well. Without integration, RedShell falls back to reading the prompt line when you
+press Enter.
+
+Turn it off with `terminal.shell_integration = false`; the
+[configuration reference](docs/CONFIG.md#shell-integration) explains how each shell is started.
+When a shell starts with arguments of your own (say `bash --norc`), source the script yourself:
 
 ```sh
 # ~/.bashrc

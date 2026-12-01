@@ -1,7 +1,9 @@
 # RedShell shell integration for bash.
 # Reports the working directory (OSC 7) and command boundaries (OSC 133)
 # so RedShell records exact commands and restores tabs in the right folder.
-# Add to ~/.bashrc:  [ -n "$REDSHELL_SESSION" ] && source /path/to/redshell.bash
+# RedShell loads it automatically (terminal.shell_integration); to load it
+# yourself, add to ~/.bashrc:
+#   [ -n "$REDSHELL_SESSION" ] && source /path/to/redshell.bash
 
 [ -n "${__redshell_loaded:-}" ] && return
 __redshell_loaded=1

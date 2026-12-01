@@ -145,6 +145,7 @@ pub fn reset_section(settings: &mut Settings, section: &str) {
             a.bold_is_bright = da.bold_is_bright;
             settings.terminal.copy_on_select = d.terminal.copy_on_select;
             settings.terminal.visual_bell = d.terminal.visual_bell;
+            settings.terminal.shell_integration = d.terminal.shell_integration;
             settings.terminal.scrollback_lines = d.terminal.scrollback_lines;
         }
         "Safety" => {

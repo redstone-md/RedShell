@@ -69,6 +69,32 @@ so their text stays readable; an `opaque` window paints everything solid.
 | `copy_on_select` | `false` | |
 | `visual_bell` | `true` | |
 | `term` | `"xterm-256color"` | |
+| `shell_integration` | `true` | Loads RedShell's integration into bash, zsh, fish and PowerShell (see below). |
+
+### Shell integration
+
+With `shell_integration = true`, new local tabs running bash, zsh, fish, `pwsh` or `powershell`
+load the matching script from [`shell-integration/`](../shell-integration) after the shell's
+usual startup files. The scripts are built into RedShell and written to
+`<data dir>/shell-integration`. It reports the working directory and the prompt and command
+boundaries, as VS Code's terminal does:
+
+* **bash** starts with `--init-file` pointing at a wrapper that runs `~/.bashrc`, or for a
+  login shell `/etc/profile` and the first of `~/.bash_profile`, `~/.bash_login` and
+  `~/.profile`.
+* **zsh** starts with `ZDOTDIR` pointing at wrappers that run your own `.zshenv`, `.zprofile`
+  and `.zshrc` from your `ZDOTDIR` (or home). `ZDOTDIR` is back to yours once `.zshrc` has run.
+* **fish** gets `--init-command`, which runs after `config.fish`.
+* **PowerShell** gets `-NoExit -Command` to dot-source the script after your profile. When
+  the execution policy forbids scripts (Windows PowerShell's default `Restricted`), the shell
+  starts without integration, just as it skips your profile.
+
+RedShell only injects when `shell_args` is empty or holds nothing but `-l`/`--login`/`-i`
+(`-NoLogo`/`-Login` for PowerShell). With any other argument, such as `-c`, `--norc` or
+`-NoProfile`, the command line is used exactly as written. Other shells (cmd.exe, nu, WSL)
+are never changed. On Windows, bash means Git Bash, MSYS2 or Cygwin; the `bash.exe` files that
+launch WSL are left alone. fish 4 marks prompts by itself, so its script only adds what fish
+leaves out. Sourcing a script yourself still works; it loads only once.
 
 ## `[safety]`
 

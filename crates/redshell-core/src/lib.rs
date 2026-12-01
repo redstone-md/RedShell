@@ -20,6 +20,7 @@ pub mod observer;
 pub mod paths;
 pub mod settings;
 pub mod shell;
+pub mod shell_integration;
 pub mod update;
 
 pub use command::{CommandDescriptor, CommandId, CommandRegistry};

@@ -266,6 +266,9 @@ pub struct TerminalSettings {
     pub visual_bell: bool,
     /// `TERM` exported to child processes.
     pub term: String,
+    /// Load RedShell's integration script into bash, zsh, fish and
+    /// PowerShell automatically (see [`crate::shell_integration`]).
+    pub shell_integration: bool,
 }
 
 impl Default for TerminalSettings {
@@ -279,6 +282,7 @@ impl Default for TerminalSettings {
             copy_on_select: false,
             visual_bell: true,
             term: "xterm-256color".into(),
+            shell_integration: true,
         }
     }
 }
@@ -553,6 +557,7 @@ sidebar_sections = ["sessions", "hosts"]  # sessions | shells | agents | hosts |
 # shell = "/bin/zsh"
 scrollback_lines = 20000
 copy_on_select = false
+shell_integration = true         # report folders and prompts from bash, zsh, fish and PowerShell
 
 [safety]
 confirm_close_tab = "always"     # always | running | never

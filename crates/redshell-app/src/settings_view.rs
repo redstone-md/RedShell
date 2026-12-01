@@ -665,6 +665,12 @@ impl SettingsView {
                 cx,
             ),
             setting_row(
+                "Shell integration",
+                Some("Tracks the folder and prompts of bash, zsh, fish and PowerShell in new tabs"),
+                toggle("shell-integration", s.terminal.shell_integration, |s, v| s.terminal.shell_integration = v),
+                cx,
+            ),
+            setting_row(
                 "Bold text uses bright colours",
                 None,
                 toggle("bold-bright", a.bold_is_bright, |s, v| s.appearance.bold_is_bright = v),
