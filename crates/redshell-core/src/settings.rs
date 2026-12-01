@@ -141,7 +141,8 @@ pub struct AppearanceSettings {
     pub padding: f32,
     pub cursor_style: CursorStyle,
     pub cursor_blink: bool,
-    /// Opacity of the terminal background colour (0..=1).
+    /// Opacity of the terminal background colour (0..=1) in a transparent or
+    /// blurred window; an opaque window ignores it.
     pub background_opacity: f32,
     pub window_background: WindowBackground,
     /// Optional image painted behind the terminal grid.

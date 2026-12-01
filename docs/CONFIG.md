@@ -37,10 +37,10 @@ options on that page. The *Keybindings* page lists every command with its curren
 | `padding` | `12` | Padding inside each pane, in px. |
 | `cursor_style` | `"block"` | `block`, `bar`, `underline` or `hollow`. |
 | `cursor_blink` | `true` | |
-| `background_opacity` | `1.0` | Terminal background alpha. |
-| `window_background` | `"opaque"` | `opaque`, `transparent` or `blurred`. |
-| `background_image` | unset | Path to an image painted behind the grid. `~/` is expanded. |
-| `background_image_opacity` | `0.12` | |
+| `background_opacity` | `1.0` | How opaque the terminal background is in a `transparent` or `blurred` window. Has no effect in an `opaque` one. |
+| `window_background` | `"opaque"` | `opaque`, `transparent` or `blurred` (acrylic on Windows, vibrancy on macOS, the KWin blur on Wayland; on X11 it is the same as `transparent`). Applies without a restart. |
+| `background_image` | unset | Path to an image shown behind the terminal text, across every pane of the tab. `~/` is expanded. |
+| `background_image_opacity` | `0.12` | How strongly the image shows over the terminal background colour. |
 | `background_image_fit` | `"cover"` | `cover`, `contain`, `fill` or `none`. |
 | `tab_bar` | `"top"` | `top`, `bottom` or `hidden`. |
 | `show_sidebar` | `true` | |
@@ -48,6 +48,13 @@ options on that page. The *Keybindings* page lists every command with its curren
 | `sidebar_sections` | `["sessions", "hosts"]` | Sidebar sections, shown in this order: `sessions` (open tabs), `shells`, `agents`, `hosts` (SSH), `multiplexer` (local tmux/screen sessions) and `recent` (closed recorded sessions). Unknown names are ignored. |
 | `show_status_bar` | `true` | |
 | `inactive_pane_dim` | `0.35` | How much unfocused split panes are dimmed. |
+
+The terminal area is layered like Windows Terminal: the theme's terminal background colour,
+then the background image at `background_image_opacity`, then the text. Cells with the default
+background are left unpainted, so the image shows through everywhere except under coloured
+cells and the selection. In a `transparent` or `blurred` window the background colour is
+painted at `background_opacity`, and the tab bar, sidebar and status bar slightly more opaque
+so their text stays readable; an `opaque` window paints everything solid.
 
 ## `[terminal]`
 

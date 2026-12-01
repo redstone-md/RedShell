@@ -472,14 +472,6 @@ impl SettingsView {
         ));
         out.push(section_label("Window", cx).into_any_element());
         out.push(setting_row(
-            "Background opacity",
-            Some("Terminal background; combine with a transparent or blurred window"),
-            stepper("opacity", format!("{:.0}", a.background_opacity * 100.0), "%", |s, d| {
-                s.appearance.background_opacity += d as f32 * 0.05
-            }),
-            cx,
-        ));
-        out.push(setting_row(
             "Window background",
             None,
             Segmented::new(
@@ -502,6 +494,16 @@ impl SettingsView {
             }),
             cx,
         ));
+        if a.window_background != WindowBackground::Opaque {
+            out.push(setting_row(
+                "Background opacity",
+                Some("Lower values let more of the desktop show through"),
+                stepper("opacity", format!("{:.0}", a.background_opacity * 100.0), "%", |s, d| {
+                    s.appearance.background_opacity += d as f32 * 0.05
+                }),
+                cx,
+            ));
+        }
         let has_image = a.background_image.is_some();
         out.push(setting_row(
             "Background image",
@@ -509,7 +511,7 @@ impl SettingsView {
                 &a.background_image
                     .as_ref()
                     .map(|p| p.display().to_string())
-                    .unwrap_or_else(|| "Painted behind the terminal grid".into()),
+                    .unwrap_or_else(|| "Shown behind the terminal text in every pane".into()),
             ),
             div()
                 .flex()
