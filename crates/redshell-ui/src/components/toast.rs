@@ -1,5 +1,6 @@
 //! Transient notifications (sonner-style stack, bottom right).
 
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -12,7 +13,7 @@ use crate::theme::ThemeExt;
 
 type ActionFn = Rc<dyn Fn(&mut Window, &mut App)>;
 
-/// A button on a toast (e.g. "Copy").
+/// A button on a toast (e.g. "Copy"). Clicking it also dismisses the toast.
 #[derive(Clone)]
 pub struct ToastAction {
     pub label: SharedString,
@@ -50,14 +51,14 @@ pub struct Toast {
     pub kind: ToastKind,
     pub title: SharedString,
     pub body: Option<SharedString>,
-    pub action: Option<ToastAction>,
+    pub actions: Vec<ToastAction>,
     pub created: Instant,
 }
 
 impl Toast {
-    /// Toasts with an action stay longer, so there is time to use it.
+    /// Toasts with actions stay longer, so there is time to use them.
     pub fn lifetime(&self) -> Duration {
-        if self.action.is_some() { Toasts::LIFETIME * 2 } else { Toasts::LIFETIME }
+        if self.actions.is_empty() { Toasts::LIFETIME } else { Toasts::LIFETIME * 2 }
     }
 }
 
@@ -65,53 +66,58 @@ impl Toast {
 #[derive(Debug, Default)]
 pub struct Toasts {
     next: u64,
-    items: Vec<Toast>,
+    /// Shared with the action buttons, which remove their toast when clicked.
+    items: Rc<RefCell<Vec<Toast>>>,
 }
 
 impl Toasts {
     pub const LIFETIME: Duration = Duration::from_millis(4200);
 
     pub fn push(&mut self, kind: ToastKind, title: impl Into<SharedString>, body: Option<String>) {
-        self.push_with_action(kind, title, body, None);
+        self.push_with_action(kind, title, body, []);
     }
 
+    /// Pushes a toast with buttons (`Some(action)` for a single one).
     pub fn push_with_action(
         &mut self,
         kind: ToastKind,
         title: impl Into<SharedString>,
         body: Option<String>,
-        action: Option<ToastAction>,
+        actions: impl IntoIterator<Item = ToastAction>,
     ) {
         self.next += 1;
-        self.items.push(Toast {
+        let mut items = self.items.borrow_mut();
+        items.push(Toast {
             id: self.next,
             kind,
             title: title.into(),
             body: body.map(Into::into),
-            action,
+            actions: actions.into_iter().collect(),
             created: Instant::now(),
         });
-        if self.items.len() > 4 {
-            self.items.remove(0);
+        if items.len() > 4 {
+            items.remove(0);
         }
     }
 
     /// Drops expired toasts; returns whether anything changed.
     pub fn prune(&mut self) -> bool {
-        let before = self.items.len();
-        self.items.retain(|t| t.created.elapsed() < t.lifetime());
-        before != self.items.len()
+        let mut items = self.items.borrow_mut();
+        let before = items.len();
+        items.retain(|t| t.created.elapsed() < t.lifetime());
+        before != items.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.items.is_empty()
+        self.items.borrow().is_empty()
     }
 
     pub fn render(&self, cx: &App) -> impl IntoElement + use<> {
         let t = cx.theme();
         let ui = *t.ui();
+        let items = self.items.borrow();
         div().absolute().bottom(px(40.)).right(px(16.)).flex().flex_col().gap(px(8.)).w(px(340.)).children(
-            self.items.iter().map(|toast| {
+            items.iter().map(|toast| {
                 let (accent, icon) = match toast.kind {
                     ToastKind::Info => (ui.foreground, IconName::Info),
                     ToastKind::Success => (ui.chart_2, IconName::Check),
@@ -138,18 +144,9 @@ impl Toasts {
                             .flex_1()
                             .min_w_0()
                             .child(div().font_weight(FontWeight::SEMIBOLD).child(toast.title.clone()))
-                            .children(toast.body.clone().map(|b| div().text_color(ui.muted_foreground).child(b))),
+                            .children(toast.body.clone().map(|b| div().text_color(ui.muted_foreground).child(b)))
+                            .when(!toast.actions.is_empty(), |d| d.child(self.render_actions(toast))),
                     )
-                    .children(toast.action.clone().map(|action| {
-                        let run = action.run.clone();
-                        div().flex_none().child(
-                            Button::new(("toast-action", toast.id as usize))
-                                .label(action.label)
-                                .size(ButtonSize::Xs)
-                                .variant(ButtonVariant::Outline)
-                                .on_click(move |_, window, cx| run(window, cx)),
-                        )
-                    }))
                     .with_animation(
                         ("toast-in", toast.id as usize),
                         Animation::new(Duration::from_millis(220)).with_easing(ease_out_quint()),
@@ -157,5 +154,24 @@ impl Toasts {
                     )
             }),
         )
+    }
+
+    /// The toast's buttons, in a row under its text. Their ids only need to
+    /// be unique within the toast, whose own id scopes them.
+    fn render_actions(&self, toast: &Toast) -> impl IntoElement + use<> {
+        let id = toast.id;
+        div().flex().flex_wrap().gap(px(6.)).pt(px(6.)).children(toast.actions.iter().enumerate().map(|(i, action)| {
+            let run = action.run.clone();
+            let items = self.items.clone();
+            Button::new(("toast-action", i))
+                .label(action.label.clone())
+                .size(ButtonSize::Xs)
+                .variant(ButtonVariant::Outline)
+                .on_click(move |_, window, cx| {
+                    run(window, cx);
+                    items.borrow_mut().retain(|t| t.id != id);
+                    window.refresh();
+                })
+        }))
     }
 }
