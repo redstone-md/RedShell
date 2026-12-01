@@ -16,7 +16,7 @@ use redshell_ui::{Button, ButtonSize, ButtonVariant, IconName, ListItem, ThemeEx
 
 use super::{DragGhost, Workspace};
 use crate::commands::CommandTarget;
-use crate::state::{AppState, update_settings};
+use crate::state::{AppState, Surfaces, update_settings};
 
 /// Drag payload of the sidebar's resize handle.
 #[derive(Clone)]
@@ -28,6 +28,7 @@ impl Workspace {
         let ui = *t.ui();
         let appearance = &cx.global::<AppState>().settings.appearance;
         let width = px(self.sidebar_drag.unwrap_or(appearance.sidebar_width));
+        let surface = Surfaces::new(appearance).chrome(ui.sidebar);
         let sections = appearance.sidebar_sections.clone();
         let body: Vec<AnyElement> = sections.into_iter().map(|s| self.render_sidebar_section(s, cx)).collect();
 
@@ -38,7 +39,7 @@ impl Workspace {
             .flex_none()
             .w(width)
             .h_full()
-            .bg(ui.sidebar)
+            .bg(surface)
             .text_color(ui.sidebar_foreground)
             .border_r_1()
             .border_color(ui.sidebar_border)
