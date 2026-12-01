@@ -743,12 +743,15 @@ impl SettingsView {
     fn safety(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let s = cx.global::<AppState>().settings.safety.clone();
         let check_updates = cx.global::<AppState>().settings.updates.check;
-        // "Several tabs" means nothing more than "If running" for one tab.
-        let policy = |id: &'static str, several: bool, v: ConfirmPolicy, set: fn(&mut Settings, ConfirmPolicy)| {
-            let mut choices = opts([("always", "Always"), ("running", "If running"), ("never", "Never")]);
-            if several {
-                choices.insert(1, ("multiple_tabs".into(), "Several tabs".into()));
-            }
+        // Every closing offers every policy: "Several tabs" also asks when
+        // closing more than one tab at once (Close Other Tabs).
+        let policy = |id: &'static str, v: ConfirmPolicy, set: fn(&mut Settings, ConfirmPolicy)| {
+            let choices = opts([
+                ("always", "Always"),
+                ("multiple_tabs", "Several tabs"),
+                ("running", "If running"),
+                ("never", "Never"),
+            ]);
             Segmented::new(id, choices, policy_str(v))
                 .on_select(move |v, _w, cx| update_settings(cx, |s| set(s, parse_policy(&v))))
         };
@@ -756,24 +759,24 @@ impl SettingsView {
             section_label("Confirm before closing", cx).into_any_element(),
             setting_row(
                 "Closing a tab",
+                Some("Several tabs: also when closing more than one at once"),
+                policy("p-tab", s.confirm_close_tab, |s, p| s.safety.confirm_close_tab = p),
+                cx,
+            ),
+            setting_row(
+                "Closing a window",
+                Some("Several tabs: also when more than one tab is open"),
+                policy("p-win", s.confirm_close_window, |s, p| s.safety.confirm_close_window = p),
+                cx,
+            ),
+            setting_row(
+                "Quitting RedShell",
                 Some(if cfg!(target_os = "macos") {
                     "Confirm with a click or Cmd+Enter; Enter and Esc cancel"
                 } else {
                     "Confirm with a click or Ctrl+Enter; Enter and Esc cancel"
                 }),
-                policy("p-tab", false, s.confirm_close_tab, |s, p| s.safety.confirm_close_tab = p),
-                cx,
-            ),
-            setting_row(
-                "Closing a window",
-                Some("Several tabs: asks when more than one tab is open or a program is running"),
-                policy("p-win", true, s.confirm_close_window, |s, p| s.safety.confirm_close_window = p),
-                cx,
-            ),
-            setting_row(
-                "Quitting RedShell",
-                None,
-                policy("p-quit", true, s.confirm_quit, |s, p| s.safety.confirm_quit = p),
+                policy("p-quit", s.confirm_quit, |s, p| s.safety.confirm_quit = p),
                 cx,
             ),
             setting_row(
