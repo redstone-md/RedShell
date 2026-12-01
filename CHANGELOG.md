@@ -106,6 +106,9 @@ other option; apart from these four, those values match the new defaults and can
 - tmux sessions attached natively come back after a restart. A tab attached to a session that
   has since ended shows tmux's error instead of creating a new session, re-attaching `work` no
   longer picks `work2`, and a failed attach says why.
+- Tabs come back after a restart with their split panes, the name you gave them and the same
+  tab and pane active, instead of every pane opening as a tab of its own. A tab's name belongs
+  to the tab, so it stays when you split it or click another of its panes.
 - The background image shows behind the text again, transparent and blurred windows no longer
   stack their backgrounds, the sidebar and title bar follow the window's transparency, and
   changing `window_background` applies without a restart.

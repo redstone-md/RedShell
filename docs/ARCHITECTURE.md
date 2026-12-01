@@ -62,15 +62,22 @@ sessions(id, profile_json, title, cwd, started_at, ended_at, exit_code, bytes, c
 chunks(session_id, seq, ts_ms, kind[out|in|resize], data BLOB)   -- byte-exact recording
 commands(session_id, ts_ms, command, cwd)
 search_index FTS5(session_id, kind, ts_ms, body)                  -- stripped output, commands, titles
+open_tabs(position, layout, name, active)                         -- layout: JSON split tree of session ids
 ```
+
+The schema is versioned with `PRAGMA user_version`: changes after the base schema are listed in
+`MIGRATIONS` in `store.rs` and each runs once, so a database from an older release is updated
+when it is opened.
 
 A dedicated writer thread batches inserts into one transaction about every 250 ms (a flush
 request commits at once). Recorders never block the terminal's I/O thread: if more than 64 MiB
 of output is waiting for the writer (it indexes roughly 50 MiB/s), further chunks are left out
 of the history until it catches up, so memory stays bounded. On startup,
 sessions marked `open_tab` are reopened, and their recorded output (the last 4 MiB) is replayed
-before the new process starts, followed by a dim *restored* separator. `restore::plan` decides
-per tab: multiplexer tabs skip the replay because tmux and screen redraw themselves on attach, a
+before the new process starts, followed by a dim *restored* separator. Each tab comes back
+with its `open_tabs` layout, name and active pane; panes that cannot come back are left out of
+the layout, and sessions no layout holds (a database from before layouts were saved) open as a
+tab each. `restore::plan` decides per pane: multiplexer panes skip the replay because tmux and screen redraw themselves on attach, a
 session the user picked is re-attached without being created (`attach-session -t =NAME`), and a
 native tmux session is attached once in control mode, which brings back all of its windows. The
 session a tab belongs to is read back from its profile id (`redshell_remote::session_ref`).

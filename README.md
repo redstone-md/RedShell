@@ -58,8 +58,9 @@ showing short paths with `~` for your home folder. Split a tab into panes, drag 
 them to resize, and double-click it to make them equal again. Right-click a tab to rename,
 duplicate or split it, or to close it, the other tabs or the tabs to its right.
 
-Open tabs survive restarts, crashes and `kill -9`: they come back in the same folder with their
-scrollback replayed, and tabs attached to a tmux or screen session re-attach to it live. The
+Open tabs survive restarts, crashes and `kill -9`: they come back with their split panes and
+names, in the same folder with their scrollback replayed, and tabs attached to a tmux or screen
+session re-attach to it live. The
 window itself reopens with the size and position you left it at.
 
 ![A tab split into three panes: a git log on the left, a test run on the right and a deploy below it](docs/screenshots/splits.png)
