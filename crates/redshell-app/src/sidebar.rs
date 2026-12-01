@@ -110,18 +110,24 @@ impl Workspace {
         let rows = match section {
             SidebarSection::Sessions => self.session_rows(cx),
             SidebarSection::Shells => {
-                let shells = cx
+                let shells: Vec<_> = cx
                     .global::<AppState>()
                     .all_profiles()
-                    .into_iter()
-                    .filter(|p| matches!(p.kind, LaunchKind::Shell | LaunchKind::Plugin));
+                    .iter()
+                    .filter(|p| matches!(p.kind, LaunchKind::Shell | LaunchKind::Plugin))
+                    .cloned()
+                    .collect();
                 profile_rows(shells, cx)
             }
             SidebarSection::Agents => {
-                let agents = cx.global::<AppState>().profiles_of(LaunchKind::Agent).into_iter().filter(|p| p.available);
+                let agents: Vec<_> =
+                    cx.global::<AppState>().profiles_of(LaunchKind::Agent).filter(|p| p.available).cloned().collect();
                 profile_rows(agents, cx)
             }
-            SidebarSection::Hosts => profile_rows(cx.global::<AppState>().profiles_of(LaunchKind::Ssh), cx),
+            SidebarSection::Hosts => {
+                let hosts: Vec<_> = cx.global::<AppState>().profiles_of(LaunchKind::Ssh).cloned().collect();
+                profile_rows(hosts, cx)
+            }
             SidebarSection::Multiplexer => self.mux_rows(cx),
             SidebarSection::Recent => self.recent_rows(cx),
         };

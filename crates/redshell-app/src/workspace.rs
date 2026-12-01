@@ -1496,7 +1496,7 @@ impl CommandTarget for Workspace {
                 self.open_picker(PickerKind::Commands, "Commands", "Type a command…", items, None, window, cx);
             }
             "palette.launch" => {
-                let items = Self::profile_items(cx.global::<AppState>().all_profiles());
+                let items = Self::profile_items(cx.global::<AppState>().all_profiles().to_vec());
                 self.open_picker(
                     PickerKind::Launch,
                     "Open",
@@ -1508,7 +1508,8 @@ impl CommandTarget for Workspace {
                 );
             }
             "agent.launch" => {
-                let items = Self::profile_items(cx.global::<AppState>().profiles_of(LaunchKind::Agent));
+                let items =
+                    Self::profile_items(cx.global::<AppState>().profiles_of(LaunchKind::Agent).cloned().collect());
                 self.open_picker(
                     PickerKind::Launch,
                     "AI agents",
@@ -1520,7 +1521,8 @@ impl CommandTarget for Workspace {
                 );
             }
             "ssh.connect" => {
-                let items = Self::profile_items(cx.global::<AppState>().profiles_of(LaunchKind::Ssh));
+                let items =
+                    Self::profile_items(cx.global::<AppState>().profiles_of(LaunchKind::Ssh).cloned().collect());
                 self.open_picker(PickerKind::Launch, "SSH hosts", "Connect to…", items, None, window, cx);
             }
             "theme.select" => {

@@ -28,6 +28,8 @@ pub struct AppState {
     /// A recording the next new window opens instead of a fresh shell
     /// ("open in new window" from the history lists).
     pub pending_recording: Option<redshell_core::SessionId>,
+    /// Every launchable profile, see [`AppState::all_profiles`].
+    profiles: Vec<LaunchProfile>,
     settings_mtime: Option<SystemTime>,
     themes_mtime: Option<SystemTime>,
 }
@@ -73,7 +75,11 @@ impl redshell_plugin::Plugin for BuiltinSnippets {
 
 impl AppState {
     pub fn load() -> Self {
-        let paths = AppPaths::discover();
+        Self::load_from(AppPaths::discover())
+    }
+
+    /// Loads everything from the files below `paths`.
+    fn load_from(paths: AppPaths) -> Self {
         let mut problems = Vec::new();
         if let Err(err) = paths.ensure() {
             problems.push(format!("cannot create config directories: {err}"));
@@ -118,7 +124,7 @@ impl AppState {
         let settings_mtime = mtime(&paths.settings_file());
         let themes_mtime = dir_mtime(&paths.themes_dir());
 
-        Self {
+        let mut state = Self {
             paths,
             settings,
             problems,
@@ -128,9 +134,12 @@ impl AppState {
             agents,
             ssh,
             pending_recording: None,
+            profiles: Vec::new(),
             settings_mtime,
             themes_mtime,
-        }
+        };
+        state.refresh_profiles();
+        state
     }
 
     /// Picks the theme id for the current OS appearance.
@@ -172,8 +181,27 @@ impl AppState {
         MuxClient::new(target, self.settings.multiplexer.preferred)
     }
 
-    /// Every launchable profile from every provider.
-    pub fn all_profiles(&self) -> Vec<LaunchProfile> {
+    /// Every launchable profile from every provider: the default shell, the
+    /// other shells installed here, agents, SSH hosts and plugin profiles.
+    ///
+    /// Detecting shells searches `PATH` for several programs, so the list is
+    /// built by [`Self::refresh_profiles`] whenever something it depends on
+    /// changes (loading, reloading or changing settings) and never while
+    /// rendering.
+    pub fn all_profiles(&self) -> &[LaunchProfile] {
+        &self.profiles
+    }
+
+    pub fn profiles_of(&self, kind: LaunchKind) -> impl Iterator<Item = &LaunchProfile> {
+        self.profiles.iter().filter(move |p| p.kind == kind)
+    }
+
+    pub fn find_profile(&self, id: &str) -> Option<LaunchProfile> {
+        self.profiles.iter().find(|p| p.id == id).cloned()
+    }
+
+    /// Rebuilds the cached [`Self::all_profiles`] list.
+    fn refresh_profiles(&mut self) {
         let mut out = vec![self.default_profile()];
         // Other shells that exist on this machine.
         let candidates: &[&str] = if cfg!(windows) {
@@ -195,15 +223,7 @@ impl AppState {
         out.extend(self.agents.profiles());
         out.extend(self.ssh.profiles());
         out.extend(self.plugins.contributions().profiles.iter().cloned());
-        out
-    }
-
-    pub fn profiles_of(&self, kind: LaunchKind) -> Vec<LaunchProfile> {
-        self.all_profiles().into_iter().filter(|p| p.kind == kind).collect()
-    }
-
-    pub fn find_profile(&self, id: &str) -> Option<LaunchProfile> {
-        self.all_profiles().into_iter().find(|p| p.id == id)
+        self.profiles = out;
     }
 
     pub fn emit(&mut self, event: AppEvent) {
@@ -238,8 +258,18 @@ impl AppState {
         self.themes = themes;
         self.agents = AgentRegistry::detect(&self.settings.agents);
         self.ssh = SshProvider::new(&self.settings.ssh);
+        self.refresh_profiles();
         self.settings_mtime = mtime(&self.paths.settings_file());
         self.themes_mtime = dir_mtime(&self.paths.themes_dir());
+    }
+
+    /// Mutates the settings, sanitizes and saves them, and refreshes what
+    /// is derived from them.
+    pub fn update_settings(&mut self, f: impl FnOnce(&mut Settings)) {
+        f(&mut self.settings);
+        self.settings = std::mem::take(&mut self.settings).sanitized();
+        self.save();
+        self.refresh_profiles();
     }
 
     /// Persists the current settings (and remembers the mtime so the watcher
@@ -262,11 +292,7 @@ pub fn apply_theme(cx: &mut App) {
 
 /// Mutates settings, saves them and re-applies everything that depends on them.
 pub fn update_settings(cx: &mut App, f: impl FnOnce(&mut Settings)) {
-    cx.update_global::<AppState, _>(|state, _| {
-        f(&mut state.settings);
-        state.settings = std::mem::take(&mut state.settings).sanitized();
-        state.save();
-    });
+    cx.update_global::<AppState, _>(|state, _| state.update_settings(f));
     after_settings_change(cx);
 }
 
@@ -405,6 +431,28 @@ mod tests {
             assert!(s.chrome(BASE).a >= s.terminal(BASE).a);
         }
         assert_eq!(surfaces(WindowBackground::Transparent, 1.0).chrome(BASE).a, 1.0);
+    }
+
+    /// The default shell profile, which leads the cached list.
+    fn first_program(state: &AppState) -> String {
+        state.all_profiles()[0].command.program.clone()
+    }
+
+    #[test]
+    fn profile_cache_follows_settings_changes() {
+        let home = tempfile::tempdir().unwrap();
+        let mut state = AppState::load_from(AppPaths::rooted(home.path()));
+        state.update_settings(|s| s.terminal.shell = Some("/opt/first-shell".into()));
+        assert_eq!(first_program(&state), "/opt/first-shell");
+        assert!(state.find_profile("shell:first-shell").is_some());
+
+        // An edit of config.toml on disk is picked up by a reload.
+        let mut edited = state.settings.clone();
+        edited.terminal.shell = Some("/opt/second-shell".into());
+        edited.save(&state.paths.settings_file()).unwrap();
+        state.reload();
+        assert_eq!(first_program(&state), "/opt/second-shell");
+        assert!(state.find_profile("shell:first-shell").is_none());
     }
 
     #[test]

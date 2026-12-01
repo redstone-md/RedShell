@@ -4632,6 +4632,7 @@ dependencies = [
  "redshell-theme",
  "redshell-ui",
  "semver",
+ "tempfile",
  "tokio",
  "uuid",
  "which 8.0.6",
