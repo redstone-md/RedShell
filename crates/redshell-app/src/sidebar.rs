@@ -13,12 +13,12 @@ use redshell_core::display_path::PathDisplay;
 use redshell_core::settings::{AppearanceSettings, SidebarSection};
 use redshell_core::{LaunchKind, LaunchProfile, SessionId};
 use redshell_history::SessionRecord;
-use redshell_remote::MuxSession;
-use redshell_ui::{Button, ButtonSize, ButtonVariant, IconName, ListItem, ThemeExt, alpha};
+use redshell_remote::{MuxSession, MuxTarget};
+use redshell_ui::{Button, ButtonSize, ButtonVariant, IconName, ListItem, StyledExt, ThemeExt, alpha};
 
-use super::{DragGhost, PATH_LABEL_MAX_CHARS, Workspace};
+use super::{DragGhost, PATH_LABEL_MAX_CHARS, Tab, Workspace};
 use crate::commands::CommandTarget;
-use crate::mux_listings;
+use crate::mux_listings::{self, ListingError, SidebarHost, sidebar_hosts};
 use crate::state::{AppState, Surfaces, update_settings};
 
 /// Drag payload of the sidebar's resize handle.
@@ -170,49 +170,80 @@ impl Workspace {
     }
 
     /// Lists the sessions the multiplexer section shows, while it is
-    /// visible. The timer lists a target only when it is due (see
-    /// [`redshell_remote::MuxTarget::poll_interval`]); `on_request` (the user just showed the
-    /// section) also lists one that is never polled, such as WSL.
+    /// visible: this computer's and those of the [`sidebar_hosts`]. The
+    /// timer lists a target only when it is due (see
+    /// [`MuxTarget::poll_interval`]); `on_request` (the user just showed the
+    /// section) also lists those never polled, such as WSL.
     pub(super) fn refresh_mux_sessions(&self, on_request: bool, cx: &mut Context<Self>) {
         let state = cx.global::<AppState>();
         if !state.settings.appearance.visible_sidebar_sections().contains(&SidebarSection::Multiplexer) {
             return;
         }
         let local = state.local_mux();
-        if !local.locally_available() {
-            return;
-        }
-        match local.target.poll_interval(true) {
-            _ if on_request => mux_listings::refresh("local", cx),
-            Some(interval) => mux_listings::refresh_if_due("local", interval, cx),
-            None => {}
+        let local = local.locally_available().then(|| ("local".to_owned(), local.target, true));
+        let hosts = self.sidebar_hosts(cx).into_iter().filter_map(|host| {
+            let key = host.key();
+            Some((key.clone(), state.mux_client(&key)?.target, host.in_use))
+        });
+        let targets: Vec<(String, MuxTarget, bool)> = local.into_iter().chain(hosts).collect();
+        for (key, target, in_use) in targets {
+            match target.poll_interval(in_use) {
+                _ if on_request => mux_listings::refresh(&key, cx),
+                Some(interval) => mux_listings::refresh_if_due(&key, interval, cx),
+                None => {}
+            }
         }
     }
 
+    /// The SSH hosts whose sessions the sidebar shows, see [`sidebar_hosts`].
+    fn sidebar_hosts(&self, cx: &App) -> Vec<SidebarHost> {
+        let state = cx.global::<AppState>();
+        let views: Vec<_> = self.tabs.iter().flat_map(Tab::views).collect();
+        let profiles = views.iter().map(|v| &v.read(cx).profile);
+        sidebar_hosts(profiles, &state.settings.multiplexer, &state.ssh)
+    }
+
+    /// This computer's sessions, then those of each SSH host under its
+    /// name. A host whose listing failed shows why; one without sessions,
+    /// or without the multiplexer, is left out.
     fn mux_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let listing = cx.global::<AppState>().mux_listings.get("local");
-        let sessions: Vec<MuxSession> =
-            listing.and_then(|l| l.sessions.as_ref()).into_iter().flatten().map(|l| l.session.clone()).collect();
-        sessions
-            .iter()
-            .map(|s| {
-                let name = s.name.clone();
-                ListItem::new(SharedString::from(format!("mux-{}", s.name)), s.name.clone())
-                    .icon(IconName::LayoutGrid)
-                    .subtitle(format!(
-                        "{} window{}{}",
-                        s.windows,
-                        if s.windows == 1 { "" } else { "s" },
-                        if s.attached { " · attached" } else { "" }
-                    ))
-                    .dense(true)
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        let p = cx.global::<AppState>().local_mux().attach_profile(&name);
-                        this.open_profile(p, w, cx);
-                    }))
-                    .into_any_element()
+        let state = cx.global::<AppState>();
+        let known = |key: &str| {
+            let listing = state.mux_listings.get(key);
+            let sessions = listing.and_then(|l| l.sessions.as_ref()).into_iter().flatten();
+            let error = listing.and_then(|l| l.error.as_ref()).filter(|e| !matches!(e, ListingError::NotInstalled(_)));
+            (sessions.map(|l| l.session.clone()).collect::<Vec<_>>(), error.map(|e| e.message().to_owned()))
+        };
+        let local = known("local").0;
+        let local_label = match state.local_mux().target {
+            MuxTarget::Local => "This computer".to_owned(),
+            other => other.label(),
+        };
+        let hosts: Vec<_> = self
+            .sidebar_hosts(cx)
+            .into_iter()
+            .map(|host| {
+                let key = host.key();
+                let known = known(&key);
+                (key, host.name, known)
             })
-            .collect()
+            .filter(|(_, _, (sessions, error))| !sessions.is_empty() || error.is_some())
+            .collect();
+
+        let mut rows = Vec::new();
+        if !hosts.is_empty() && !local.is_empty() {
+            rows.push(group_label(local_label, cx));
+        }
+        rows.extend(local.iter().map(|s| mux_row("local", s, cx)));
+        if local.is_empty() && hosts.iter().all(|(_, _, (sessions, _))| sessions.is_empty()) {
+            rows.extend(empty_hint(SidebarSection::Multiplexer, cx));
+        }
+        for (key, name, (sessions, error)) in hosts {
+            rows.push(group_label(name, cx));
+            rows.extend(sessions.iter().map(|s| mux_row(&key, s, cx)));
+            rows.extend(error.map(|e| muted_line(e, cx)));
+        }
+        rows
     }
 
     fn recent_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -248,6 +279,55 @@ fn profile_rows(profiles: impl IntoIterator<Item = LaunchProfile>, cx: &mut Cont
         .collect()
 }
 
+/// A multiplexer session on target `key`; clicking attaches it in a new
+/// tab, as the session manager's Attach does.
+fn mux_row(key: &str, s: &MuxSession, cx: &mut Context<Workspace>) -> AnyElement {
+    let (key, name) = (key.to_owned(), s.name.clone());
+    ListItem::new(SharedString::from(format!("mux-{key}-{name}")), s.name.clone())
+        .icon(IconName::LayoutGrid)
+        .subtitle(format!(
+            "{} window{}{}",
+            s.windows,
+            if s.windows == 1 { "" } else { "s" },
+            if s.attached { " · attached" } else { "" }
+        ))
+        .dense(true)
+        .on_click(cx.listener(move |this, _, w, cx| {
+            if let Some(client) = cx.global::<AppState>().mux_client(&key) {
+                this.open_profile(client.attach_profile(&name), w, cx);
+            }
+        }))
+        .into_any_element()
+}
+
+/// The name of a machine above its sessions.
+fn group_label(text: String, cx: &App) -> AnyElement {
+    let t = cx.theme();
+    div()
+        .px(px(10.))
+        .pt(px(6.))
+        .pb(px(2.))
+        .text_size(t.text_xs())
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(t.ui().muted_foreground)
+        .truncate_line()
+        .child(SharedString::from(text))
+        .into_any_element()
+}
+
+/// One muted line, cut off at the sidebar's edge (a host that could not be listed).
+fn muted_line(text: String, cx: &App) -> AnyElement {
+    let t = cx.theme();
+    div()
+        .px(px(10.))
+        .py(px(2.))
+        .text_size(t.text_xs())
+        .text_color(alpha(t.ui().muted_foreground, 0.8))
+        .truncate_line()
+        .child(SharedString::from(text))
+        .into_any_element()
+}
+
 /// The button at the right of a section header, if the section has one.
 fn section_action(section: SidebarSection, cx: &mut Context<Workspace>) -> Option<Button> {
     let (id, icon, tooltip, command) = match section {
@@ -276,7 +356,7 @@ fn empty_hint(section: SidebarSection, cx: &mut Context<Workspace>) -> Option<An
             "Sessions are listed when you open the manager.",
             Some(hint_button("hint-mux", "Manage sessions", "mux.manage", cx)),
         ),
-        SidebarSection::Multiplexer => ("No sessions running.", None),
+        SidebarSection::Multiplexer => ("No sessions running here or on the hosts you're connected to.", None),
         SidebarSection::Recent if !cx.global::<AppState>().settings.history.enabled => {
             ("Recording is off.", Some(enable_recording_button(cx)))
         }

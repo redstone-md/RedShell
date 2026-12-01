@@ -3,11 +3,13 @@
 //! every window. Both show what is known right away while a listing runs in
 //! the background, and a failed listing keeps the sessions listed before it.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
 
 use gpui::App;
-use redshell_remote::{MuxListing, NotInstalled};
+use redshell_core::LaunchProfile;
+use redshell_core::settings::MultiplexerSettings;
+use redshell_remote::{MuxListing, MuxTarget, NotInstalled, SshProvider};
 
 use crate::state::AppState;
 
@@ -118,11 +120,80 @@ pub fn refresh_if_due(key: &str, interval: Duration, cx: &mut App) {
     }
 }
 
+/// An SSH host whose sessions the sidebar shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SidebarHost {
+    pub name: String,
+    /// A tab is open on the host, so the timer keeps its listing fresh.
+    /// Other hosts are listed only when the user shows the section.
+    pub in_use: bool,
+}
+
+impl SidebarHost {
+    /// Its target key, as [`AppState::mux_client`] takes it.
+    pub fn key(&self) -> String {
+        format!("ssh:{}", self.name)
+    }
+}
+
+/// The SSH hosts the sidebar lists sessions for, by name: every host a tab
+/// runs on (`open` holds the profiles of all open panes: SSH tabs and tmux
+/// or screen sessions there, attached either way), and every host set up
+/// to `attach_session`.
+pub fn sidebar_hosts<'a>(
+    open: impl IntoIterator<Item = &'a LaunchProfile>,
+    settings: &MultiplexerSettings,
+    ssh: &SshProvider,
+) -> Vec<SidebarHost> {
+    let configured = ssh.hosts().iter().filter(|p| p.host.attach_session.is_some());
+    let mut hosts: BTreeMap<String, bool> = configured.map(|p| (p.host.name.clone(), false)).collect();
+    for profile in open {
+        if let Some(MuxTarget::Remote(p)) = MuxTarget::of_profile(profile, settings, ssh) {
+            hosts.insert(p.host.name, true);
+        }
+    }
+    hosts.into_iter().map(|(name, in_use)| SidebarHost { name, in_use }).collect()
+}
+
 #[cfg(test)]
 mod tests {
-    use redshell_remote::MuxSession;
+    use redshell_core::settings::{MultiplexerKind, SshHost, SshSettings};
+    use redshell_core::{CommandSpec, LaunchKind};
+    use redshell_remote::{MuxClient, MuxSession};
 
     use super::*;
+
+    #[test]
+    fn sidebar_hosts_are_those_in_use_and_those_that_attach_a_session() {
+        let host = |name: &str, attach: Option<&str>| SshHost {
+            name: name.into(),
+            host: format!("{name}.example.com"),
+            attach_session: attach.map(Into::into),
+            ..Default::default()
+        };
+        let hosts = vec![host("idle", None), host("dev", Some("main")), host("prod", None), host("db", None)];
+        let ssh = SshProvider::new(&SshSettings { hosts, import_ssh_config: false, ..Default::default() });
+        let settings = MultiplexerSettings::default();
+        let profile = |id: &str, kind| LaunchProfile {
+            id: id.into(),
+            kind,
+            command: CommandSpec::new("ssh"),
+            ..Default::default()
+        };
+        let prod =
+            MuxClient::new(MuxTarget::Remote(Box::new(ssh.find("prod").unwrap().clone())), MultiplexerKind::Tmux);
+        let open = [
+            profile("ssh:db", LaunchKind::Ssh),
+            prod.attach_profile("work"),
+            profile("tmux-native:ssh:db:main", LaunchKind::Multiplexer),
+            profile("ssh:gone", LaunchKind::Ssh),
+            profile("shell:bash", LaunchKind::Shell),
+        ];
+
+        let listed = sidebar_hosts(&open, &settings, &ssh);
+        let listed: Vec<_> = listed.iter().map(|h| (h.name.as_str(), h.in_use)).collect();
+        assert_eq!(listed, [("db", true), ("dev", false), ("prod", true)]);
+    }
 
     const MINUTE: Duration = Duration::from_secs(60);
 
