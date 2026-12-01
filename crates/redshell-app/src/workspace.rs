@@ -12,7 +12,7 @@ use gpui::{
 use redshell_core::display_path::PathDisplay;
 use redshell_core::settings::{AppearanceSettings, ConfirmPolicy, SidebarSection, TabBarPosition, WindowsMuxBackend};
 use redshell_core::{AppEvent, CommandSpec, LaunchKind, LaunchProfile, SessionId};
-use redshell_history::SessionRecord;
+use redshell_history::{HistoryStore, SavedTab, SessionRecord};
 use redshell_plugin::PluginAction;
 use redshell_ui::{
     ActiveTheme, BadgeVariant, Button, ButtonSize, ButtonVariant, Icon, IconName, IconSize, InputEvent, Menu, Modal,
@@ -28,7 +28,7 @@ use crate::mux_view::{MuxEvent, MuxManager};
 use crate::panes::{Axis, PaneNode, divider_positions};
 use crate::picker::{ItemAction, Picker, PickerEvent, PickerItem, PickerKind};
 use crate::plugins_view::PluginList;
-use crate::restore::{self, RestoreStep};
+use crate::restore::{self, PaneStep, RestoreStep, TabLayout};
 use crate::search::{SearchEvent, SessionSearch, human_bytes};
 use crate::settings_view::{SettingsEvent, SettingsView};
 use crate::state::{AppState, Surfaces, after_settings_change, apply_theme, update_settings};
@@ -246,12 +246,26 @@ impl Workspace {
 
     pub fn open(&mut self, request: LaunchRequest, window: &mut Window, cx: &mut Context<Self>) {
         let view = self.make_view(request, window, cx);
+        self.add_tab(PaneNode::Leaf(view.clone()), view, None, window, cx);
+    }
+
+    /// Adds a tab of `root` after the active tab and shows it, with the pane
+    /// `active` focused. Returns the tab's id.
+    fn add_tab(
+        &mut self,
+        root: Panes,
+        active: Entity<TerminalView>,
+        name: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> usize {
         let id = self.next_tab_id;
         self.next_tab_id += 1;
         let insert_at = if self.tabs.is_empty() { 0 } else { self.active + 1 };
-        self.tabs.insert(insert_at, Tab { id, root: PaneNode::Leaf(view.clone()), active: view.clone(), name: None });
+        self.tabs.insert(insert_at, Tab { id, root, active, name });
         self.activate(insert_at, window, cx);
         self.persist(window, cx);
+        id
     }
 
     /// Opens a local shell tab: the first tab of a window that has nothing
@@ -805,11 +819,24 @@ impl Workspace {
 
     // ----- persistence -----------------------------------------------------------
 
-    /// Sessions to reopen next start: every live pane, plus the saved panes
-    /// of native tmux sessions still being re-attached.
-    fn live_session_ids(&self, cx: &App) -> Vec<SessionId> {
-        let views = self.tabs.iter().flat_map(Tab::views).filter(|v| !v.read(cx).read_only);
-        views.map(|v| v.read(cx).session).chain(self.native.pending_sessions()).collect()
+    /// The tabs to reopen next start, each with the layout of its live panes
+    /// (recordings are not reopened), and the sessions to reopen: those
+    /// panes plus the saved panes of native tmux sessions still being
+    /// re-attached (they come back as a tab each, see `restore::plan`).
+    fn saved_tabs(&self, cx: &App) -> (Vec<SavedTab<TabLayout>>, Vec<SessionId>) {
+        let tabs: Vec<_> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, tab)| {
+                let root =
+                    tab.root.clone().filter_map(|v| Some(v.read(cx)).filter(|v| !v.read_only).map(|v| v.session))?;
+                let layout = TabLayout { root, active: tab.active.read(cx).session };
+                Some(SavedTab { layout, name: tab.name.clone(), active: i == self.active })
+            })
+            .collect();
+        let sessions = tabs.iter().flat_map(|t| t.layout.root.leaves()).chain(self.native.pending_sessions()).collect();
+        (tabs, sessions)
     }
 
     /// Records the open tabs of every window, so they come back on restart.
@@ -829,9 +856,11 @@ impl Workspace {
         window_state::save(window, cx);
     }
 
+    /// Saves the open tabs of every window; this window's go first (its
+    /// active tab is the one shown next start) unless `include_self` is off.
     fn persist_tabs(&self, window: &Window, include_self: bool, cx: &mut App) {
         let Some(history) = cx.global::<AppState>().history.clone() else { return };
-        let mut ids = if include_self { self.live_session_ids(cx) } else { Vec::new() };
+        let (mut tabs, mut sessions) = if include_self { self.saved_tabs(cx) } else { Default::default() };
         let me = window.window_handle().window_id();
         for handle in cx.windows() {
             if handle.window_id() == me {
@@ -840,7 +869,9 @@ impl Workspace {
             if let Some(ws) = handle.downcast::<Workspace>()
                 && let Ok(other) = ws.read(cx)
             {
-                ids.extend(other.live_session_ids(cx));
+                let (t, s) = other.saved_tabs(cx);
+                tabs.extend(t);
+                sessions.extend(s);
             }
         }
         for v in self.tabs.iter().flat_map(Tab::views) {
@@ -849,7 +880,7 @@ impl Workspace {
                 history.set_cwd(v.session, &cwd.display().to_string());
             }
         }
-        if let Err(err) = history.set_open_tabs::<()>(&ids, &[]) {
+        if let Err(err) = history.set_open_tabs(&sessions, &tabs) {
             log::error!("persisting tabs: {err:#}");
         }
     }
@@ -862,37 +893,59 @@ impl Workspace {
         let Some(history) = state.history.clone() else { return };
         let replay = state.settings.history.restore_scrollback;
         let records = history.open_tabs().unwrap_or_default();
+        let saved = history.saved_tabs().unwrap_or_default();
         self.restoring = true;
-        for step in restore::plan(records) {
-            let request = match step {
-                RestoreStep::Relaunch { record, last_cwd, replay: replays } => {
-                    let mut profile = record.profile.clone();
-                    if last_cwd
-                        && let Some(cwd) = record.cwd.as_ref().map(std::path::PathBuf::from).filter(|p| p.is_dir())
-                    {
-                        profile.command.cwd = Some(cwd);
-                    }
-                    let prelude = (replay && replays).then(|| restore_prelude(&history, &record));
-                    LaunchRequest { profile, session: Some(record.id), prelude, read_only: false }
-                }
-                RestoreStep::Reattach { record, mux } => {
-                    let state = cx.global::<AppState>();
-                    // When the SSH host is gone from the settings, its saved
-                    // command still knows how to reach it.
-                    let profile = mux
-                        .client(&state.settings.multiplexer, &state.ssh)
-                        .map_or_else(|| record.profile.clone(), |client| client.reattach_profile(&mux.session));
-                    LaunchRequest { profile, session: Some(record.id), prelude: None, read_only: false }
-                }
+        let mut shown = None;
+        for step in restore::plan(records, saved) {
+            let (panes, active_pane, name, active) = match step {
+                RestoreStep::Tab { panes, active_pane, name, active } => (panes, active_pane, name, active),
                 RestoreStep::Native { native, sessions } => {
                     self.restore_native(native, sessions, window, cx);
                     continue;
                 }
             };
-            self.open(request, window, cx);
+            let root = panes.map(|pane| {
+                let request = Self::restore_request(pane, replay, &history, cx);
+                self.make_view(request, window, cx)
+            });
+            let views = root.leaves();
+            let Some(first) = views.first().cloned() else { continue };
+            let focused = views.into_iter().find(|v| v.read(cx).session == active_pane).unwrap_or(first);
+            let id = self.add_tab(root, focused, name, window, cx);
+            if active && shown.is_none() {
+                shown = Some(id);
+            }
         }
         self.restoring = false;
+        if let Some(id) = shown {
+            self.activate_tab_id(id, window, cx);
+        }
         self.persist(window, cx);
+    }
+
+    /// What reopens one saved pane. `replay` is whether restored panes
+    /// replay their scrollback (`history.restore_scrollback`).
+    fn restore_request(pane: PaneStep, replay: bool, history: &HistoryStore, cx: &App) -> LaunchRequest {
+        match pane {
+            PaneStep::Relaunch { record, last_cwd, replay: replays } => {
+                let mut profile = record.profile.clone();
+                if last_cwd && let Some(cwd) = record.cwd.as_ref().map(std::path::PathBuf::from).filter(|p| p.is_dir())
+                {
+                    profile.command.cwd = Some(cwd);
+                }
+                let prelude = (replay && replays).then(|| restore_prelude(history, &record));
+                LaunchRequest { profile, session: Some(record.id), prelude, read_only: false }
+            }
+            PaneStep::Reattach { record, mux } => {
+                let state = cx.global::<AppState>();
+                // When the SSH host is gone from the settings, its saved
+                // command still knows how to reach it.
+                let profile = mux
+                    .client(&state.settings.multiplexer, &state.ssh)
+                    .map_or_else(|| record.profile.clone(), |client| client.reattach_profile(&mux.session));
+                LaunchRequest { profile, session: Some(record.id), prelude: None, read_only: false }
+            }
+        }
     }
 
     fn open_recording(&mut self, id: SessionId, live: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -1593,7 +1646,7 @@ fn install_command(description: &str) -> Option<String> {
 }
 
 /// Recorded output (tail) + mode reset + a dim separator.
-fn restore_prelude(history: &redshell_history::HistoryStore, record: &SessionRecord) -> Vec<u8> {
+fn restore_prelude(history: &HistoryStore, record: &SessionRecord) -> Vec<u8> {
     let mut bytes = history.load_output(record.id).unwrap_or_default();
     if bytes.len() > MAX_PRELUDE {
         bytes.drain(..bytes.len() - MAX_PRELUDE);
