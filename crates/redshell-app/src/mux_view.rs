@@ -8,8 +8,8 @@ use gpui::{
 use redshell_core::LaunchProfile;
 use redshell_remote::{MuxSession, MuxWindow};
 use redshell_ui::{
-    ActiveTheme, Button, ButtonSize, ButtonVariant, Icon, IconName, IconSize, InputEvent, ListItem, Modal, TextInput,
-    ThemeExt, alpha, section_label,
+    ActiveTheme, Button, ButtonSize, ButtonVariant, Icon, IconName, IconSize, InputEvent, ListItem, Modal, StyledExt,
+    TextInput, ThemeExt, alpha, section_label,
 };
 
 use crate::state::AppState;
@@ -222,8 +222,7 @@ impl Render for MuxManager {
                                         .child(
                                             div()
                                                 .font_weight(FontWeight::SEMIBOLD)
-                                                .whitespace_nowrap()
-                                                .text_ellipsis()
+                                                .truncate_line()
                                                 .child(SharedString::from(s.name.clone())),
                                         )
                                         .child(

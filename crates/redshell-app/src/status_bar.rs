@@ -1,5 +1,7 @@
 //! The status bar under the panes.
 
+use redshell_ui::StyledExt;
+
 use super::*;
 
 impl Workspace {
@@ -51,7 +53,7 @@ impl Workspace {
                     .items_center()
                     .gap(px(6.))
                     .children(kind.map(|k| Icon::new(k.into()).size(IconSize::XSmall)))
-                    .child(div().min_w_0().whitespace_nowrap().text_ellipsis().child(SharedString::from(left))),
+                    .child(div().min_w_0().truncate_line().child(SharedString::from(left))),
             )
             .children(pane.map(SharedString::from))
             .when(!size.is_empty(), |d| {

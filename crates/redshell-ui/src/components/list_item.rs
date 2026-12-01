@@ -9,6 +9,7 @@ use gpui::{
 };
 
 use crate::components::icon::{Icon, IconName};
+use crate::styled::StyledExt;
 use crate::theme::{ThemeExt, alpha, space};
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
@@ -178,15 +179,9 @@ impl RenderOnce for ListItem {
                 .flex_1()
                 .min_w_0()
                 .overflow_hidden()
-                .child(div().w_full().font_weight(FontWeight::MEDIUM).whitespace_nowrap().text_ellipsis().child(title))
+                .child(div().w_full().font_weight(FontWeight::MEDIUM).truncate_line().child(title))
                 .children(self.subtitle.map(|s| {
-                    div()
-                        .w_full()
-                        .text_size(t.text_xs())
-                        .text_color(ui.muted_foreground)
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .child(s)
+                    div().w_full().text_size(t.text_xs()).text_color(ui.muted_foreground).truncate_line().child(s)
                 })),
         )
         .children(self.end)
