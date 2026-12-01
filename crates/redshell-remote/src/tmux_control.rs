@@ -572,6 +572,8 @@ struct Inner {
     routes: Mutex<HashMap<u32, Route>>,
     child: Mutex<Option<Child>>,
     connected: AtomicBool,
+    /// Why the client went away (tmux's message, e.g. `can't find session`).
+    exit_reason: Mutex<Option<String>>,
 }
 
 /// How [`ControlClient::connect`] reaches the session.
@@ -634,6 +636,7 @@ impl ControlClient {
             routes: Mutex::new(HashMap::new()),
             child: Mutex::new(Some(child)),
             connected: AtomicBool::new(true),
+            exit_reason: Mutex::new(None),
         });
 
         let errors = Arc::new(Mutex::new(String::new()));
@@ -652,9 +655,9 @@ impl ControlClient {
             std::thread::Builder::new().name("redshell-tmux-cc".into()).spawn(move || {
                 let reason = read_loop(stdout, &inner, &tx);
                 inner.connected.store(false, Ordering::Release);
-                // Ends every pane stream and fails every waiting request.
+                // Ends every pane stream; waiting requests fail once the
+                // reason is known, so they can report it.
                 inner.routes.lock().clear();
-                inner.pending.lock().clear();
                 *inner.stdin.lock() = None;
                 if let Some(mut child) = inner.child.lock().take() {
                     let _ = child.wait();
@@ -665,6 +668,8 @@ impl ControlClient {
                     let err = errors.lock().trim().to_owned();
                     (!err.is_empty()).then_some(err)
                 });
+                inner.exit_reason.lock().clone_from(&reason);
+                inner.pending.lock().clear();
                 let _ = tx.send(ControlEvent::Exit(reason));
             })?;
         }
@@ -724,10 +729,11 @@ impl ControlClient {
 
     /// Sends a command and waits for a successful reply.
     pub fn call(&self, command: &str, timeout: Duration) -> anyhow::Result<Reply> {
-        let reply = self
-            .request(command)?
-            .recv_timeout(timeout)
-            .map_err(|_| anyhow::anyhow!("tmux did not answer `{command}`"))?;
+        let reply =
+            self.request(command)?.recv_timeout(timeout).map_err(|_| match self.inner.exit_reason.lock().clone() {
+                Some(reason) => anyhow::anyhow!("{reason}"),
+                None => anyhow::anyhow!("tmux did not answer `{command}`"),
+            })?;
         anyhow::ensure!(reply.ok, "{}", reply.message());
         Ok(reply)
     }
@@ -847,6 +853,9 @@ fn read_loop(stdout: impl Read, inner: &Inner, events: &Sender<ControlEvent>) ->
     let mut parser = ControlParser::new();
     let mut line = Vec::with_capacity(4096);
     let mut exit = None;
+    // The error of the command that started the client (`attach-session`
+    // on a missing session): the real reason when tmux exits right after.
+    let mut startup_error = None;
     loop {
         line.clear();
         match reader.read_until(b'\n', &mut line) {
@@ -879,6 +888,9 @@ fn read_loop(stdout: impl Read, inner: &Inner, events: &Sender<ControlEvent>) ->
             }
             Some(Message::Reply(reply)) => {
                 if !reply.from_client {
+                    if !reply.ok {
+                        startup_error = Some(reply.message());
+                    }
                     continue;
                 }
                 let Some(pending) = inner.pending.lock().pop_front() else { continue };
@@ -908,7 +920,7 @@ fn read_loop(stdout: impl Read, inner: &Inner, events: &Sender<ControlEvent>) ->
             }
         }
     }
-    exit.flatten().or(Some("tmux control client exited".into())).filter(|_| true)
+    exit.flatten().or(startup_error).or(Some("tmux control client exited".into()))
 }
 
 #[cfg(test)]
@@ -1166,7 +1178,8 @@ parse error: unknown command: foo\n\
         let missing = &name[..name.len() - 1];
         let _cleanup_missing = Cleanup(missing.to_owned());
         let other = ControlClient::connect(&MuxTarget::Local, missing, AttachMode::Attach).unwrap();
-        assert!(other.list_windows().is_err(), "attached to a session that does not exist");
+        let err = other.list_windows().expect_err("attached to a session that does not exist");
+        assert!(format!("{err}").contains("can't find session"), "{err:#}");
         assert!(!tmux(&["has-session", "-t", &exact_session(missing)]).status.success(), "created {missing}");
 
         client.detach_pane(pane);
