@@ -565,17 +565,20 @@ mod tests {
         let client = MuxClient::new(MuxTarget::Local, MultiplexerKind::Tmux);
         let name = format!("redshell-test-{}", std::process::id());
         let longer = format!("{name}-longer");
+        // `longer` stays alive until the end: killing a server's last session
+        // makes it exit, and starting a session while it is still exiting
+        // fails with "server exited unexpectedly".
         client.create_detached(&longer).unwrap();
         client.create_detached(&name).unwrap();
         // Killing a session that no longer exists must not hit one sharing its prefix.
         client.kill(&name).unwrap();
         assert!(client.kill(&name).is_err());
         assert!(client.sessions().unwrap().iter().any(|s| s.name == longer));
-        client.kill(&longer).unwrap();
         client.create_detached(&name).unwrap();
         assert!(client.sessions().unwrap().iter().any(|s| s.name == name));
         assert!(!client.windows(&name).unwrap().is_empty());
         client.kill(&name).unwrap();
         assert!(!client.sessions().unwrap().iter().any(|s| s.name == name));
+        client.kill(&longer).unwrap();
     }
 }
