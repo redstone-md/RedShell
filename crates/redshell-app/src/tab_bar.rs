@@ -11,9 +11,6 @@ use super::*;
 /// more open; past that the strip scrolls.
 const TAB_MIN_WIDTH: Pixels = px(100.);
 const TAB_MAX_WIDTH: Pixels = px(240.);
-/// Longest path shown in a tab before it is cut down to its last components.
-const PATH_LABEL_MAX_CHARS: usize = 24;
-const SEPARATORS: [char; 2] = ['/', '\\'];
 
 /// Drag payload of a tab in the tab bar; also renders the drag preview.
 #[derive(Debug, Clone)]
@@ -109,9 +106,11 @@ impl Workspace {
     /// however many tabs are open.
     fn render_tab_strip(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let switches_only = self.strip_switches_only();
-        let home = dirs::home_dir();
-        let home = home.as_deref().and_then(std::path::Path::to_str);
-        let labels: Vec<String> = self.tabs.iter().map(|tab| tab_label(&tab.active.read(cx).title(), home)).collect();
+        let labels: Vec<String> = self
+            .tabs
+            .iter()
+            .map(|tab| PathDisplay::user().compact(&tab.active.read(cx).title(), PATH_LABEL_MAX_CHARS))
+            .collect();
         let tabs: Vec<_> = self
             .tabs
             .iter()
@@ -177,7 +176,8 @@ impl Workspace {
         let exited = view.exited.is_some() && !view.read_only;
         let panes = tab.views().len();
         let tab_id = tab.id;
-        let tip_meta = [view.cwd.clone(), Some(view.profile.name.clone())]
+        let cwd = view.cwd.as_deref().map(|cwd| PathDisplay::user().tilde(cwd).into_owned());
+        let tip_meta = [cwd, Some(view.profile.name.clone())]
             .into_iter()
             .flatten()
             .filter(|s| !s.is_empty() && *s != title)
@@ -447,112 +447,9 @@ fn chrome_surface(cx: &App) -> Hsla {
     Surfaces::new(&cx.global::<AppState>().settings.appearance).chrome(cx.theme().ui().sidebar)
 }
 
-/// The text a tab shows for `title`. A path has the `home` directory
-/// replaced by `~`, and one still longer than [`PATH_LABEL_MAX_CHARS`] keeps
-/// only its last components (`…/deep/folder`), the part that tells tabs
-/// apart. Other titles are returned unchanged.
-fn tab_label(title: &str, home: Option<&str>) -> String {
-    if !is_path(title) {
-        return title.to_owned();
-    }
-    let path = home.and_then(|home| replace_home(title, home)).unwrap_or_else(|| title.to_owned());
-    path_tail(&path, PATH_LABEL_MAX_CHARS)
-}
-
-/// `/…`, `~…`, `\\server\…` or a drive path such as `C:\…`.
-fn is_path(s: &str) -> bool {
-    let mut chars = s.chars();
-    match (chars.next(), chars.next(), chars.next()) {
-        (Some(first), ..) if first == '~' || SEPARATORS.contains(&first) => true,
-        (Some(drive), Some(':'), next) => drive.is_ascii_alphabetic() && next.is_none_or(|c| SEPARATORS.contains(&c)),
-        _ => false,
-    }
-}
-
-/// `path` with a leading `home` replaced by `~`, matching whole components.
-/// A Windows home (with a drive or `\`) matches case-insensitively and with
-/// either separator.
-fn replace_home(path: &str, home: &str) -> Option<String> {
-    let home = home.trim_end_matches(SEPARATORS);
-    if home.is_empty() {
-        return None;
-    }
-    let windows = home.contains(['\\', ':']);
-    let same = |a: char, b: char| {
-        a == b || windows && (a.eq_ignore_ascii_case(&b) || SEPARATORS.contains(&a) && SEPARATORS.contains(&b))
-    };
-    let (head, rest) = (path.get(..home.len())?, &path[home.len()..]);
-    let matches = head.chars().zip(home.chars()).all(|(a, b)| same(a, b));
-    (matches && rest.chars().next().is_none_or(|c| SEPARATORS.contains(&c))).then(|| format!("~{rest}"))
-}
-
-/// `path` cut to `…` and as many trailing components as fit in `max`
-/// characters. The last component is kept whole even when it alone is
-/// longer; the tab truncates that end itself.
-fn path_tail(path: &str, max: usize) -> String {
-    let len = path.chars().count();
-    if len <= max {
-        return path.to_owned();
-    }
-    let trimmed = path.trim_end_matches(SEPARATORS);
-    let mut tail: Option<&str> = None;
-    for (at, _) in trimmed.rmatch_indices(SEPARATORS) {
-        let candidate = &trimmed[at..];
-        if tail.is_some() && candidate.chars().count() + 1 > max {
-            break;
-        }
-        tail = Some(candidate);
-    }
-    match tail {
-        Some(tail) if tail.chars().count() + 1 < len => format!("…{tail}"),
-        _ => path.to_owned(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn other_titles_are_kept() {
-        for title in ["bash", "vim notes.txt", "Windows PowerShell", "user@host: ~/src", ""] {
-            assert_eq!(tab_label(title, Some("/home/me")), title);
-        }
-    }
-
-    #[test]
-    fn home_becomes_a_tilde() {
-        assert_eq!(tab_label("/home/me/src", Some("/home/me")), "~/src");
-        assert_eq!(tab_label("/home/me", Some("/home/me/")), "~");
-        assert_eq!(tab_label("/home/meow/src", Some("/home/me")), "/home/meow/src");
-        assert_eq!(tab_label("/home/ME/src", Some("/home/me")), "/home/ME/src");
-    }
-
-    #[test]
-    fn windows_home_ignores_case_and_separator_style() {
-        let home = Some(r"C:\Users\me");
-        assert_eq!(tab_label(r"C:\Users\Me\projects", home), r"~\projects");
-        assert_eq!(tab_label("c:/users/me/projects", home), "~/projects");
-        assert_eq!(tab_label(r"D:\Users\me\projects", home), r"D:\Users\me\projects");
-    }
-
-    #[test]
-    fn long_paths_keep_their_last_components() {
-        assert_eq!(
-            tab_label("/tmp/rs-long/a-very-long-directory-name/another-quite-long-directory/and-more", None),
-            "…/and-more"
-        );
-        assert_eq!(tab_label(r"C:\Users\me\projects\very\deep\folder", None), r"…\very\deep\folder");
-        assert_eq!(tab_label(r"C:\Users\me\projects\very\deep\folder", Some(r"C:\Users\me")), r"…\very\deep\folder");
-        assert_eq!(tab_label("~/src/redshell/crates/redshell-app/src/", None), "…/redshell-app/src");
-    }
-
-    #[test]
-    fn an_overlong_last_component_is_kept_whole() {
-        assert_eq!(tab_label("/srv/an-extremely-long-directory-name", None), "…/an-extremely-long-directory-name");
-        assert_eq!(tab_label("/an-extremely-long-directory-name", None), "/an-extremely-long-directory-name");
-        assert_eq!(tab_label(r"C:\an-extremely-long-directory-name", None), r"…\an-extremely-long-directory-name");
-    }
 
     #[test]
     fn close_others_keeps_only_the_clicked_tab() {
@@ -570,11 +467,5 @@ mod tests {
     fn a_closed_tab_selects_nothing() {
         assert!(CloseScope::Others.select(&[4, 7], 5).is_empty());
         assert!(CloseScope::ToTheRight.select(&[4, 7], 5).is_empty());
-    }
-
-    #[test]
-    fn recognises_paths() {
-        assert!(is_path("/") && is_path("~") && is_path(r"\\server\share") && is_path("C:") && is_path("d:/x"));
-        assert!(!is_path("bash") && !is_path("C:x") && !is_path("1:/x") && !is_path(""));
     }
 }

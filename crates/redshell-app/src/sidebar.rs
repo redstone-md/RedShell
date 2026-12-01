@@ -9,12 +9,13 @@ use gpui::{
     AnyElement, App, ClickEvent, Context, DragMoveEvent, FontWeight, MouseButton, MouseUpEvent, SharedString, Window,
     div, px,
 };
+use redshell_core::display_path::PathDisplay;
 use redshell_core::settings::{AppearanceSettings, SidebarSection};
 use redshell_core::{LaunchKind, LaunchProfile, SessionId};
 use redshell_history::SessionRecord;
 use redshell_ui::{Button, ButtonSize, ButtonVariant, IconName, ListItem, ThemeExt, ToastKind, alpha};
 
-use super::{DragGhost, Workspace};
+use super::{DragGhost, PATH_LABEL_MAX_CHARS, Workspace};
 use crate::commands::CommandTarget;
 use crate::state::{AppState, Surfaces, update_settings};
 
@@ -143,8 +144,16 @@ impl Workspace {
             .map(|(i, tab)| {
                 let tab_id = tab.id;
                 let v = tab.active.read(cx);
-                let sub = v.cwd.clone().unwrap_or_else(|| v.profile.description.clone());
-                ListItem::new(("side-tab", tab.id), v.title())
+                let paths = PathDisplay::user();
+                let title = paths.compact(&v.title(), PATH_LABEL_MAX_CHARS);
+                // The folder, unless the title already is it.
+                let sub = v
+                    .cwd
+                    .as_deref()
+                    .map(|cwd| paths.compact(cwd, PATH_LABEL_MAX_CHARS))
+                    .filter(|cwd| *cwd != title)
+                    .unwrap_or_else(|| v.profile.description.clone());
+                ListItem::new(("side-tab", tab.id), title)
                     .icon(v.kind().into())
                     .subtitle(sub)
                     .dense(true)

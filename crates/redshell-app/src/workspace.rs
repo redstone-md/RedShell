@@ -9,6 +9,7 @@ use gpui::{
     AnyElement, App, Context, DismissEvent, Entity, EntityId, FocusHandle, Focusable, MouseButton, ObjectFit,
     SharedString, Subscription, Task, Window, WindowAppearance, div, img, px,
 };
+use redshell_core::display_path::PathDisplay;
 use redshell_core::settings::{AppearanceSettings, ConfirmPolicy, SidebarSection, TabBarPosition, WindowsMuxBackend};
 use redshell_core::{AppEvent, CommandSpec, LaunchKind, LaunchProfile, SessionId};
 use redshell_history::SessionRecord;
@@ -44,6 +45,10 @@ mod status_bar;
 mod tab_bar;
 #[path = "tmux_native.rs"]
 mod tmux_native;
+
+/// Longest path shown as a tab or sidebar label before it is cut down to its
+/// last components.
+const PATH_LABEL_MAX_CHARS: usize = 24;
 
 /// Maximum scrollback replayed into a restored tab.
 const MAX_PRELUDE: usize = 4 * 1024 * 1024;
@@ -434,8 +439,9 @@ impl Workspace {
         self.tabs.get(self.active).map(|t| &t.active)
     }
 
+    /// The full title of `tab`, a path in it with the home directory as `~`.
     fn tab_title(tab: &Tab, cx: &App) -> String {
-        tab.active.read(cx).title()
+        PathDisplay::user().tilde(&tab.active.read(cx).title()).into_owned()
     }
 
     fn split(&mut self, axis: Axis, window: &mut Window, cx: &mut Context<Self>) {

@@ -15,6 +15,7 @@ use gpui::{
     ScrollWheelEvent, SharedString, StrikethroughStyle, Subscription, Task, TextRun, UTF16Selection, UnderlineStyle,
     Window, canvas, div, fill, font, point, px, size,
 };
+use redshell_core::display_path::PathDisplay;
 use redshell_core::settings::{AppearanceSettings, CursorStyle};
 use redshell_core::shell_integration::ShellIntegration;
 use redshell_core::{LaunchKind, LaunchProfile, SessionId};
@@ -397,7 +398,7 @@ impl TerminalView {
             return t.clone();
         }
         if let Some(cwd) = &self.cwd {
-            return short_path(cwd);
+            return PathDisplay::user().tilde(cwd).into_owned();
         }
         self.profile.name.clone()
     }
@@ -965,35 +966,6 @@ fn link_modifier(m: &Modifiers) -> bool {
     if cfg!(target_os = "macos") { m.platform } else { m.control && !m.alt }
 }
 
-/// `path` with the home directory shown as `~`.
-fn short_path(path: &str) -> String {
-    match dirs::home_dir() {
-        Some(home) => shorten_home(path, &home, cfg!(windows)),
-        None => path.to_owned(),
-    }
-}
-
-/// Replaces a leading `home` with `~`, matching whole path components
-/// (`/home/al` is not a prefix of `/home/alice`), case-insensitively where
-/// the file system usually is.
-fn shorten_home(path: &str, home: &std::path::Path, ignore_case: bool) -> String {
-    let same = |a: std::path::Component, b: std::path::Component| {
-        let (a, b) = (a.as_os_str().to_string_lossy(), b.as_os_str().to_string_lossy());
-        if ignore_case { a.to_lowercase() == b.to_lowercase() } else { a == b }
-    };
-    let mut rest = std::path::Path::new(path).components();
-    let home_parts: Vec<_> = home.components().collect();
-    if home_parts.is_empty() || !home_parts.iter().all(|h| rest.next().is_some_and(|p| same(p, *h))) {
-        return path.to_owned();
-    }
-    let rest = rest.as_path();
-    if rest.as_os_str().is_empty() {
-        "~".to_owned()
-    } else {
-        format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display())
-    }
-}
-
 /// Where a run of text sits on the grid.
 #[derive(Clone, Copy)]
 struct GridCell {
@@ -1499,18 +1471,6 @@ impl Render for TerminalView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::{MAIN_SEPARATOR, Path};
-
-    #[test]
-    fn home_is_shortened_by_whole_components() {
-        let home = Path::new("/home/al");
-        assert_eq!(shorten_home("/home/al", home, false), "~");
-        assert_eq!(shorten_home("/home/al/src", home, false), format!("~{MAIN_SEPARATOR}src"));
-        assert_eq!(shorten_home("/home/alice/x", home, false), "/home/alice/x");
-        assert_eq!(shorten_home("/HOME/AL/x", home, false), "/HOME/AL/x");
-        assert_eq!(shorten_home("/HOME/AL/x", home, true), format!("~{MAIN_SEPARATOR}x"));
-        assert_eq!(shorten_home("/etc", home, false), "/etc");
-    }
 
     #[test]
     fn wheel_notches_take_the_platform_lines() {

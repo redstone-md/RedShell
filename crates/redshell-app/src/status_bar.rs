@@ -55,7 +55,7 @@ impl Workspace {
                 let v = view.read(cx);
                 let mut left = v.profile.name.clone();
                 if let Some(cwd) = &v.cwd {
-                    left.push_str(&format!("  ·  {cwd}"));
+                    left.push_str(&format!("  ·  {}", PathDisplay::user().tilde(cwd)));
                 }
                 let (kind, grid, pane) = (v.kind(), v.grid_size(), view.entity_id().as_u64());
                 let size = grid.and_then(|g| {
