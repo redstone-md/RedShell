@@ -100,13 +100,19 @@ impl SettingsFile {
 /// Replaces `path` with `text` through a temporary file in the same folder
 /// and a rename, so a crash never leaves half a file behind (and the watcher
 /// never reads one). A symlinked config, as dotfiles setups use, is written
-/// through to its target instead of being replaced by a plain file.
+/// through to its target instead of being replaced by a plain file, and the
+/// file keeps its permissions (a `chmod 600` config stays private).
 fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
     let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    let permissions = fs::metadata(&target).map(|m| m.permissions()).ok();
     let mut tmp = target.clone().into_os_string();
     tmp.push(".tmp");
     let tmp = PathBuf::from(tmp);
     let written = fs::File::create(&tmp).and_then(|mut file| {
+        // Before the text goes in, so it is never readable by more users.
+        if let Some(permissions) = permissions {
+            file.set_permissions(permissions)?;
+        }
         file.write_all(text.as_bytes())?;
         file.sync_all()
     });
@@ -195,6 +201,19 @@ mod tests {
         assert!(file.error().is_none());
         file.save_changes(&settings, &changed(|s| s.appearance.theme = "dracula".into())).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), MINE.replace("nord", "dracula"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_private_config_stays_private() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(&path, MINE).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        let (file, settings) = SettingsFile::open(path.clone());
+        file.save_changes(&settings, &changed(|s| s.appearance.show_sidebar = false)).unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
     }
 
     #[cfg(unix)]
