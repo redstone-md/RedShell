@@ -201,11 +201,13 @@ fn key_for_on(platform: Platform, id: &str, keymap: &BTreeMap<String, String>) -
         .or_else(|| keymap.iter().find(|(_, v)| v.as_str() == id).map(|(k, _)| k.clone()))
 }
 
-/// Key context in which a command's bindings fire. None fire while a modal
-/// overlay is open (the workspace context then also carries `Overlay`), and
-/// the clipboard keys leave text fields such as the find bar to themselves.
+/// Key context in which a command's bindings fire. Apart from quitting and
+/// fullscreen, none fire while a modal overlay is open (the workspace context
+/// then also carries `Overlay`), and the clipboard keys leave text fields
+/// such as the find bar to themselves.
 fn binding_context(id: &str) -> &'static str {
     match id {
+        "app.quit" | "view.toggle_fullscreen" => "Workspace",
         "terminal.copy" | "terminal.copy_or_interrupt" | "terminal.paste" | "terminal.select_all" => {
             "Workspace && !Overlay && !TextInput"
         }
@@ -273,6 +275,7 @@ mod tests {
         assert!(fires("tab.new", &find_bar));
         assert!(!fires("tab.new", &["Workspace Overlay", "TextInput"]));
         assert!(!fires("tab.new", &["Workspace Overlay", "Terminal"]));
+        assert!(fires("app.quit", &["Workspace Overlay", "TextInput"]));
         assert!(fires("terminal.paste", &terminal));
         assert!(!fires("terminal.paste", &find_bar));
     }
