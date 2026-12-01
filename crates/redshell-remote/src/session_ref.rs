@@ -58,11 +58,7 @@ impl MuxRef {
     /// A client for the target this session lives on, or `None` when its
     /// SSH host is no longer configured.
     pub fn client(&self, settings: &MultiplexerSettings, ssh: &SshProvider) -> Option<MuxClient> {
-        let target = match self.target.as_str() {
-            "local" => MuxTarget::Local,
-            "wsl" => MuxTarget::Wsl { distribution: settings.wsl_distribution.clone() },
-            other => MuxTarget::Remote(Box::new(ssh.find(other.strip_prefix("ssh:")?)?.clone())),
-        };
+        let target = MuxTarget::from_id_part(&self.target, settings, ssh)?;
         Some(MuxClient::new(target, self.kind))
     }
 }

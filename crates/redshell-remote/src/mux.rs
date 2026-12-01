@@ -12,7 +12,7 @@ use redshell_core::settings::{MultiplexerKind, MultiplexerSettings, WindowsMuxBa
 use redshell_core::{CommandSpec, LaunchKind, LaunchProfile};
 
 use crate::session_ref::MuxRef;
-use crate::ssh::SshProfile;
+use crate::ssh::{SshProfile, SshProvider};
 
 /// A multiplexer session.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -292,6 +292,16 @@ impl MuxTarget {
         }
     }
 
+    /// The target named by a profile id part (`local`, `wsl` or
+    /// `ssh:<host>`), or `None` when its SSH host is no longer configured.
+    pub(crate) fn from_id_part(part: &str, settings: &MultiplexerSettings, ssh: &SshProvider) -> Option<Self> {
+        Some(match part {
+            "local" => Self::Local,
+            "wsl" => Self::Wsl { distribution: settings.wsl_distribution.clone() },
+            other => Self::Remote(Box::new(ssh.find(other.strip_prefix("ssh:")?)?.clone())),
+        })
+    }
+
     fn id_part(&self) -> String {
         match self {
             Self::Local => "local".into(),
@@ -331,18 +341,26 @@ impl MuxTarget {
     }
 }
 
-/// Runs a batch command and returns stdout (non-zero exit is tolerated:
-/// `screen -ls` exits 1 when sessions exist, `tmux ls` exits 1 when none do).
-fn run(spec: &CommandSpec) -> anyhow::Result<String> {
+/// A process for a one-shot `spec`, without a console window on Windows.
+pub(crate) fn batch_command(spec: &CommandSpec) -> Command {
     let mut cmd = Command::new(&spec.program);
-    cmd.args(&spec.args).envs(&spec.env).stdin(std::process::Stdio::null());
+    cmd.args(&spec.args).envs(&spec.env);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    let out = cmd.output().map_err(|e| anyhow::anyhow!("`{}`: {e}", spec.program))?;
+    cmd
+}
+
+/// Runs a batch command and returns stdout (non-zero exit is tolerated:
+/// `screen -ls` exits 1 when sessions exist, `tmux ls` exits 1 when none do).
+fn run(spec: &CommandSpec) -> anyhow::Result<String> {
+    let out = batch_command(spec)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| anyhow::anyhow!("`{}`: {e}", spec.program))?;
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
     if !out.status.success() && stdout.trim().is_empty() {
         let stderr = String::from_utf8_lossy(&out.stderr);
