@@ -8,22 +8,51 @@ use std::collections::BTreeMap;
 
 use gpui::{App, KeyBinding};
 
+/// The platform whose key conventions the defaults follow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Platform {
+    MacOs,
+    Linux,
+    Windows,
+}
+
+impl Platform {
+    pub const CURRENT: Self = if cfg!(target_os = "macos") {
+        Self::MacOs
+    } else if cfg!(windows) {
+        Self::Windows
+    } else {
+        Self::Linux
+    };
+}
+
 /// Static command metadata.
 #[derive(Debug, Clone, Copy)]
 pub struct CommandDef {
     pub id: &'static str,
     pub category: &'static str,
     pub title: &'static str,
-    /// Default keystrokes on macOS and on Linux/Windows.
-    pub mac: Option<&'static str>,
-    pub other: Option<&'static str>,
+    /// Default keystrokes on macOS and on Linux/Windows, the one shown in
+    /// the UI first. [`WINDOWS_KEYS`] replaces `other` where Windows differs.
+    mac: &'static [&'static str],
+    other: &'static [&'static str],
 }
 
 impl CommandDef {
-    pub fn default_key(&self) -> Option<&'static str> {
-        if cfg!(target_os = "macos") { self.mac } else { self.other }
+    /// Default keystrokes on `platform`, the one shown in the UI first.
+    pub fn default_keys(&self, platform: Platform) -> &'static [&'static str] {
+        match platform {
+            Platform::MacOs => self.mac,
+            Platform::Linux => self.other,
+            Platform::Windows => {
+                WINDOWS_KEYS.iter().find(|(id, _)| *id == self.id).map_or(self.other, |(_, keys)| *keys)
+            }
+        }
     }
 }
+
+/// Windows defaults that differ from Linux, following Windows Terminal.
+const WINDOWS_KEYS: &[(&str, &[&str])] = &[];
 
 /// Runs any command by id; used for plugin commands bound in `[keybindings]`.
 #[derive(Clone, PartialEq, Debug, Default, gpui::Action)]
@@ -64,74 +93,81 @@ macro_rules! commands {
 }
 
 commands! {
-    NewTab => "tab.new", "Tab", "New Tab", Some("cmd-t"), Some("ctrl-shift-t");
-    CloseTab => "tab.close", "Tab", "Close Tab", Some("cmd-w"), Some("ctrl-shift-w");
-    DuplicateTab => "tab.duplicate", "Tab", "Duplicate Tab", None, None;
-    RenameTab => "tab.rename", "Tab", "Rename Tab…", Some("cmd-shift-r"), Some("ctrl-shift-r");
-    NextTab => "tab.next", "Tab", "Next Tab", Some("cmd-shift-]"), Some("ctrl-tab");
-    PrevTab => "tab.prev", "Tab", "Previous Tab", Some("cmd-shift-["), Some("ctrl-shift-tab");
-    MoveTabLeft => "tab.move_left", "Tab", "Move Tab Left", None, Some("ctrl-shift-pageup");
-    MoveTabRight => "tab.move_right", "Tab", "Move Tab Right", None, Some("ctrl-shift-pagedown");
-    ActivateTab1 => "tab.activate_1", "Tab", "Go to Tab 1", Some("cmd-1"), Some("alt-1");
-    ActivateTab2 => "tab.activate_2", "Tab", "Go to Tab 2", Some("cmd-2"), Some("alt-2");
-    ActivateTab3 => "tab.activate_3", "Tab", "Go to Tab 3", Some("cmd-3"), Some("alt-3");
-    ActivateTab4 => "tab.activate_4", "Tab", "Go to Tab 4", Some("cmd-4"), Some("alt-4");
-    ActivateTab5 => "tab.activate_5", "Tab", "Go to Tab 5", Some("cmd-5"), Some("alt-5");
-    ActivateTab6 => "tab.activate_6", "Tab", "Go to Tab 6", Some("cmd-6"), Some("alt-6");
-    ActivateTab7 => "tab.activate_7", "Tab", "Go to Tab 7", Some("cmd-7"), Some("alt-7");
-    ActivateTab8 => "tab.activate_8", "Tab", "Go to Tab 8", Some("cmd-8"), Some("alt-8");
-    ActivateTab9 => "tab.activate_9", "Tab", "Go to Last Tab", Some("cmd-9"), Some("alt-9");
-    SplitRight => "pane.split_right", "Pane", "Split Right", Some("cmd-d"), Some("ctrl-shift-d");
-    SplitDown => "pane.split_down", "Pane", "Split Down", Some("cmd-shift-d"), Some("ctrl-shift-alt-d");
-    FocusNextPane => "pane.focus_next", "Pane", "Focus Next Pane", Some("cmd-]"), Some("ctrl-shift-]");
-    FocusPrevPane => "pane.focus_prev", "Pane", "Focus Previous Pane", Some("cmd-["), Some("ctrl-shift-[");
-    ClosePane => "pane.close", "Pane", "Close Pane", Some("cmd-alt-w"), Some("ctrl-shift-alt-w");
-    CommandPalette => "palette.commands", "View", "Command Palette", Some("cmd-shift-p"), Some("ctrl-shift-p");
-    LaunchPalette => "palette.launch", "Launch", "Open Profile…", Some("cmd-o"), Some("ctrl-shift-o");
-    LaunchAgent => "agent.launch", "Launch", "Launch AI Agent…", Some("cmd-shift-i"), Some("ctrl-shift-i");
-    ConnectSsh => "ssh.connect", "Launch", "Connect to SSH Host…", Some("cmd-shift-s"), Some("ctrl-shift-s");
-    SelectTheme => "theme.select", "Appearance", "Select Theme…", Some("cmd-k cmd-t"), Some("ctrl-k ctrl-t");
-    ImportTheme => "theme.import_clipboard", "Appearance", "Import tweakcn Theme from Clipboard", None, None;
-    InsertSnippet => "snippet.insert", "Terminal", "Insert Snippet…", Some("cmd-shift-e"), Some("ctrl-shift-e");
-    SearchSessions => "session.search", "History", "Search All Sessions…", Some("cmd-shift-f"), Some("ctrl-shift-f");
-    BrowseHistory => "session.history", "History", "Browse Session History…", Some("cmd-shift-h"), Some("ctrl-shift-h");
-    ExportSession => "session.export", "History", "Export Session (asciicast)", None, None;
-    RestartSession => "session.restart", "Terminal", "Restart Session", None, None;
-    ClearScrollback => "terminal.clear", "Terminal", "Clear Scrollback", Some("cmd-k"), Some("ctrl-shift-k");
-    Copy => "terminal.copy", "Terminal", "Copy", Some("cmd-c"), Some("ctrl-shift-c");
-    Paste => "terminal.paste", "Terminal", "Paste", Some("cmd-v"), Some("ctrl-shift-v");
-    SelectAll => "terminal.select_all", "Terminal", "Select All", Some("cmd-a"), Some("ctrl-shift-a");
-    ScrollPageUp => "terminal.page_up", "Terminal", "Scroll Page Up", Some("shift-pageup"), Some("shift-pageup");
-    ScrollPageDown => "terminal.page_down", "Terminal", "Scroll Page Down", Some("shift-pagedown"), Some("shift-pagedown");
-    ScrollToTop => "terminal.scroll_top", "Terminal", "Scroll to Top", Some("cmd-home"), Some("ctrl-shift-home");
-    ScrollToBottom => "terminal.scroll_bottom", "Terminal", "Scroll to Bottom", Some("cmd-end"), Some("ctrl-shift-end");
-    Find => "terminal.find", "Terminal", "Find in Terminal…", Some("cmd-f"), Some("ctrl-shift-g");
-    FindNext => "terminal.find_next", "Terminal", "Find Next (Older)", Some("cmd-g"), None;
-    FindPrev => "terminal.find_prev", "Terminal", "Find Previous (Newer)", Some("cmd-shift-g"), None;
-    PrevPrompt => "terminal.prev_prompt", "Terminal", "Jump to Previous Prompt", Some("cmd-up"), Some("ctrl-shift-z");
-    NextPrompt => "terminal.next_prompt", "Terminal", "Jump to Next Prompt", Some("cmd-down"), Some("ctrl-shift-x");
-    ZoomIn => "view.zoom_in", "View", "Increase Font Size", Some("cmd-="), Some("ctrl-=");
-    ZoomOut => "view.zoom_out", "View", "Decrease Font Size", Some("cmd--"), Some("ctrl--");
-    ZoomReset => "view.zoom_reset", "View", "Reset Font Size", Some("cmd-0"), Some("ctrl-0");
-    ToggleSidebar => "view.toggle_sidebar", "View", "Toggle Sidebar", Some("cmd-b"), Some("ctrl-shift-b");
-    ToggleFullscreen => "view.toggle_fullscreen", "View", "Toggle Fullscreen", Some("cmd-ctrl-f"), Some("f11");
-    OpenSettings => "settings.open", "Settings", "Open Settings", Some("cmd-,"), Some("ctrl-,");
-    EditConfig => "settings.edit_file", "Settings", "Edit config.toml", None, None;
-    ReloadConfig => "settings.reload", "Settings", "Reload Configuration", None, None;
-    OpenConfigDir => "settings.reveal", "Settings", "Reveal Config Folder", None, None;
-    ManageMux => "mux.manage", "Multiplexer", "Manage tmux / screen Sessions…", Some("cmd-shift-m"), Some("ctrl-shift-m");
-    AttachNative => "mux.attach_native", "Multiplexer", "Attach tmux Session Natively…", None, None;
-    ShowPlugins => "plugins.list", "Plugins", "Show Loaded Plugins", None, None;
-    NewWindow => "app.new_window", "App", "New Window", Some("cmd-n"), Some("ctrl-shift-n");
-    CheckForUpdates => "app.check_updates", "App", "Check for Updates", None, None;
-    Quit => "app.quit", "App", "Quit RedShell", Some("cmd-q"), Some("ctrl-shift-q");
+    NewTab => "tab.new", "Tab", "New Tab", &["cmd-t"], &["ctrl-shift-t"];
+    CloseTab => "tab.close", "Tab", "Close Tab", &["cmd-w"], &["ctrl-shift-w"];
+    DuplicateTab => "tab.duplicate", "Tab", "Duplicate Tab", &[], &[];
+    RenameTab => "tab.rename", "Tab", "Rename Tab…", &["cmd-shift-r"], &["ctrl-shift-r"];
+    NextTab => "tab.next", "Tab", "Next Tab", &["cmd-shift-]"], &["ctrl-tab"];
+    PrevTab => "tab.prev", "Tab", "Previous Tab", &["cmd-shift-["], &["ctrl-shift-tab"];
+    MoveTabLeft => "tab.move_left", "Tab", "Move Tab Left", &[], &["ctrl-shift-pageup"];
+    MoveTabRight => "tab.move_right", "Tab", "Move Tab Right", &[], &["ctrl-shift-pagedown"];
+    ActivateTab1 => "tab.activate_1", "Tab", "Go to Tab 1", &["cmd-1"], &["alt-1"];
+    ActivateTab2 => "tab.activate_2", "Tab", "Go to Tab 2", &["cmd-2"], &["alt-2"];
+    ActivateTab3 => "tab.activate_3", "Tab", "Go to Tab 3", &["cmd-3"], &["alt-3"];
+    ActivateTab4 => "tab.activate_4", "Tab", "Go to Tab 4", &["cmd-4"], &["alt-4"];
+    ActivateTab5 => "tab.activate_5", "Tab", "Go to Tab 5", &["cmd-5"], &["alt-5"];
+    ActivateTab6 => "tab.activate_6", "Tab", "Go to Tab 6", &["cmd-6"], &["alt-6"];
+    ActivateTab7 => "tab.activate_7", "Tab", "Go to Tab 7", &["cmd-7"], &["alt-7"];
+    ActivateTab8 => "tab.activate_8", "Tab", "Go to Tab 8", &["cmd-8"], &["alt-8"];
+    ActivateTab9 => "tab.activate_9", "Tab", "Go to Last Tab", &["cmd-9"], &["alt-9"];
+    SplitRight => "pane.split_right", "Pane", "Split Right", &["cmd-d"], &["ctrl-shift-d"];
+    SplitDown => "pane.split_down", "Pane", "Split Down", &["cmd-shift-d"], &["ctrl-shift-alt-d"];
+    FocusNextPane => "pane.focus_next", "Pane", "Focus Next Pane", &["cmd-]"], &["ctrl-shift-]"];
+    FocusPrevPane => "pane.focus_prev", "Pane", "Focus Previous Pane", &["cmd-["], &["ctrl-shift-["];
+    ClosePane => "pane.close", "Pane", "Close Pane", &["cmd-alt-w"], &["ctrl-shift-alt-w"];
+    CommandPalette => "palette.commands", "View", "Command Palette", &["cmd-shift-p"], &["ctrl-shift-p"];
+    LaunchPalette => "palette.launch", "Launch", "Open Profile…", &["cmd-o"], &["ctrl-shift-o"];
+    LaunchAgent => "agent.launch", "Launch", "Launch AI Agent…", &["cmd-shift-i"], &["ctrl-shift-i"];
+    ConnectSsh => "ssh.connect", "Launch", "Connect to SSH Host…", &["cmd-shift-s"], &["ctrl-shift-s"];
+    SelectTheme => "theme.select", "Appearance", "Select Theme…", &["cmd-k cmd-t"], &["ctrl-k ctrl-t"];
+    ImportTheme => "theme.import_clipboard", "Appearance", "Import tweakcn Theme from Clipboard", &[], &[];
+    InsertSnippet => "snippet.insert", "Terminal", "Insert Snippet…", &["cmd-shift-e"], &["ctrl-shift-e"];
+    SearchSessions => "session.search", "History", "Search All Sessions…", &["cmd-shift-f"], &["ctrl-shift-f"];
+    BrowseHistory => "session.history", "History", "Browse Session History…", &["cmd-shift-h"], &["ctrl-shift-h"];
+    ExportSession => "session.export", "History", "Export Session (asciicast)", &[], &[];
+    RestartSession => "session.restart", "Terminal", "Restart Session", &[], &[];
+    ClearScrollback => "terminal.clear", "Terminal", "Clear Scrollback", &["cmd-k"], &["ctrl-shift-k"];
+    Copy => "terminal.copy", "Terminal", "Copy", &["cmd-c"], &["ctrl-shift-c"];
+    Paste => "terminal.paste", "Terminal", "Paste", &["cmd-v"], &["ctrl-shift-v"];
+    SelectAll => "terminal.select_all", "Terminal", "Select All", &["cmd-a"], &["ctrl-shift-a"];
+    ScrollPageUp => "terminal.page_up", "Terminal", "Scroll Page Up", &["shift-pageup"], &["shift-pageup"];
+    ScrollPageDown => "terminal.page_down", "Terminal", "Scroll Page Down", &["shift-pagedown"], &["shift-pagedown"];
+    ScrollToTop => "terminal.scroll_top", "Terminal", "Scroll to Top", &["cmd-home"], &["ctrl-shift-home"];
+    ScrollToBottom => "terminal.scroll_bottom", "Terminal", "Scroll to Bottom", &["cmd-end"], &["ctrl-shift-end"];
+    Find => "terminal.find", "Terminal", "Find in Terminal…", &["cmd-f"], &["ctrl-shift-g"];
+    FindNext => "terminal.find_next", "Terminal", "Find Next (Older)", &["cmd-g"], &[];
+    FindPrev => "terminal.find_prev", "Terminal", "Find Previous (Newer)", &["cmd-shift-g"], &[];
+    PrevPrompt => "terminal.prev_prompt", "Terminal", "Jump to Previous Prompt", &["cmd-up"], &["ctrl-shift-z"];
+    NextPrompt => "terminal.next_prompt", "Terminal", "Jump to Next Prompt", &["cmd-down"], &["ctrl-shift-x"];
+    ZoomIn => "view.zoom_in", "View", "Increase Font Size", &["cmd-="], &["ctrl-="];
+    ZoomOut => "view.zoom_out", "View", "Decrease Font Size", &["cmd--"], &["ctrl--"];
+    ZoomReset => "view.zoom_reset", "View", "Reset Font Size", &["cmd-0"], &["ctrl-0"];
+    ToggleSidebar => "view.toggle_sidebar", "View", "Toggle Sidebar", &["cmd-b"], &["ctrl-shift-b"];
+    ToggleFullscreen => "view.toggle_fullscreen", "View", "Toggle Fullscreen", &["cmd-ctrl-f"], &["f11"];
+    OpenSettings => "settings.open", "Settings", "Open Settings", &["cmd-,"], &["ctrl-,"];
+    EditConfig => "settings.edit_file", "Settings", "Edit config.toml", &[], &[];
+    ReloadConfig => "settings.reload", "Settings", "Reload Configuration", &[], &[];
+    OpenConfigDir => "settings.reveal", "Settings", "Reveal Config Folder", &[], &[];
+    ManageMux => "mux.manage", "Multiplexer", "Manage tmux / screen Sessions…", &["cmd-shift-m"], &["ctrl-shift-m"];
+    AttachNative => "mux.attach_native", "Multiplexer", "Attach tmux Session Natively…", &[], &[];
+    ShowPlugins => "plugins.list", "Plugins", "Show Loaded Plugins", &[], &[];
+    NewWindow => "app.new_window", "App", "New Window", &["cmd-n"], &["ctrl-shift-n"];
+    CheckForUpdates => "app.check_updates", "App", "Check for Updates", &[], &[];
+    Quit => "app.quit", "App", "Quit RedShell", &["cmd-q"], &["ctrl-shift-q"];
 }
 
 /// Default bindings merged with the user's `[keybindings]` table.
-/// A user entry with an empty command removes the default for that key.
+/// A user entry with an empty command removes the default for that key;
+/// binding a command replaces all of its default keys.
 pub fn keymap(overrides: &BTreeMap<String, String>) -> BTreeMap<String, String> {
-    let mut map: BTreeMap<String, String> =
-        COMMANDS.iter().filter_map(|c| c.default_key().map(|k| (k.to_owned(), c.id.to_owned()))).collect();
+    keymap_for(Platform::CURRENT, overrides)
+}
+
+fn keymap_for(platform: Platform, overrides: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    let mut map: BTreeMap<String, String> = COMMANDS
+        .iter()
+        .flat_map(|c| c.default_keys(platform).iter().map(|k| ((*k).to_owned(), c.id.to_owned())))
+        .collect();
     for (key, id) in overrides {
         if id.is_empty() {
             map.remove(key);
@@ -143,9 +179,20 @@ pub fn keymap(overrides: &BTreeMap<String, String>) -> BTreeMap<String, String> 
     map
 }
 
-/// The binding shown in the UI for a command.
+/// The binding shown in the UI for a command: its first default key while
+/// that is still bound, otherwise any key bound to it.
 pub fn key_for(id: &str, keymap: &BTreeMap<String, String>) -> Option<String> {
-    keymap.iter().find(|(_, v)| v.as_str() == id).map(|(k, _)| k.clone())
+    key_for_on(Platform::CURRENT, id, keymap)
+}
+
+fn key_for_on(platform: Platform, id: &str, keymap: &BTreeMap<String, String>) -> Option<String> {
+    let bound = |key: &str| keymap.get(key).is_some_and(|v| v == id);
+    COMMANDS
+        .iter()
+        .find(|c| c.id == id)
+        .and_then(|c| c.default_keys(platform).iter().find(|k| bound(k)))
+        .map(|k| (*k).to_owned())
+        .or_else(|| keymap.iter().find(|(_, v)| v.as_str() == id).map(|(k, _)| k.clone()))
 }
 
 /// (Re)installs keybindings.
@@ -171,4 +218,43 @@ pub fn install_keybindings(cx: &mut App, overrides: &BTreeMap<String, String>) {
     }
     bindings.extend(redshell_ui::TextInput::key_bindings());
     cx.bind_keys(bindings);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PLATFORMS: [Platform; 3] = [Platform::MacOs, Platform::Linux, Platform::Windows];
+
+    #[test]
+    fn default_keys_never_collide() {
+        for platform in PLATFORMS {
+            let mut seen = BTreeMap::new();
+            for c in COMMANDS {
+                for key in c.default_keys(platform) {
+                    if let Some(other) = seen.insert(*key, c.id) {
+                        panic!("{platform:?}: `{key}` is bound to both {other} and {}", c.id);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn windows_keys_name_real_commands() {
+        for (id, _) in WINDOWS_KEYS {
+            assert!(COMMANDS.iter().any(|c| c.id == *id), "unknown command {id}");
+        }
+    }
+
+    #[test]
+    fn overrides_replace_and_remove_defaults() {
+        let overrides =
+            BTreeMap::from([("ctrl-t".to_owned(), "tab.new".to_owned()), ("ctrl-shift-w".to_owned(), String::new())]);
+        let map = keymap_for(Platform::Linux, &overrides);
+        assert_eq!(map.get("ctrl-t").map(String::as_str), Some("tab.new"));
+        assert!(!map.contains_key("ctrl-shift-t"));
+        assert!(!map.contains_key("ctrl-shift-w"));
+        assert_eq!(key_for_on(Platform::Linux, "tab.new", &map).as_deref(), Some("ctrl-t"));
+    }
 }
