@@ -16,7 +16,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -25,7 +25,7 @@ use anyhow::Context as _;
 use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
 use parking_lot::Mutex;
 
-use crate::mux::{MuxTarget, SEP, exact_session};
+use crate::mux::{MuxTarget, SEP, batch_command, exact_session};
 
 // ----- protocol ----------------------------------------------------------------
 
@@ -610,20 +610,14 @@ impl ControlClient {
     /// Starts `tmux -C` on `target` and attaches to `session`.
     pub fn connect(target: &MuxTarget, session: &str, mode: AttachMode) -> anyhow::Result<Self> {
         let spec = target.batch(Self::argv(session, mode));
-        let mut cmd = Command::new(&spec.program);
-        cmd.args(&spec.args).envs(&spec.env).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut cmd = batch_command(&spec);
+        cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         if matches!(target, MuxTarget::Local) {
             // A nested client would refuse to start, and tmux wants a TERM.
             cmd.env_remove("TMUX");
             if std::env::var_os("TERM").is_none() {
                 cmd.env("TERM", "xterm-256color");
             }
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
         }
         let mut child = cmd.spawn().with_context(|| format!("failed to start `{}`", spec.display()))?;
         let stdout = child.stdout.take().context("tmux stdout")?;
@@ -1111,7 +1105,7 @@ parse error: unknown command: foo\n\
     /// an enclosing tmux).
     #[cfg(unix)]
     fn tmux(args: &[&str]) -> std::process::Output {
-        Command::new("tmux").args(args).env_remove("TMUX").output().unwrap()
+        std::process::Command::new("tmux").args(args).env_remove("TMUX").output().unwrap()
     }
 
     /// Kills a test's tmux session when the test ends.
