@@ -15,24 +15,30 @@ mod settings_view;
 mod state;
 mod terminal_view;
 mod update;
+mod window_state;
 mod workspace;
 
-use gpui::{App, AppContext as _, Application, Bounds, WindowBounds, WindowOptions, px, size};
+use gpui::{App, AppContext as _, Application, Window, WindowOptions};
 use redshell_core::AppEvent;
 use redshell_ui::TitleBar;
 
 use crate::state::{AppState, after_settings_change, window_background_appearance};
 use crate::workspace::Workspace;
 
-/// Opens a workspace window. Only the first window restores saved tabs.
-pub fn open_window(restore: bool, cx: &mut App) {
+/// Opens a workspace window. The first one (`beside` is `None`) restores
+/// the saved tabs and window bounds; later ones cascade from `beside`.
+pub fn open_window(beside: Option<&Window>, cx: &mut App) {
     let background = window_background_appearance(cx.global::<AppState>().settings.appearance.window_background);
-    let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
+    let bounds = match beside {
+        Some(window) => window_state::beside(window, cx),
+        None => window_state::initial(cx),
+    };
+    let restore = beside.is_none();
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_bounds: Some(bounds),
         titlebar: Some(TitleBar::titlebar_options("RedShell")),
         window_background: background,
-        window_min_size: Some(size(px(480.), px(320.))),
+        window_min_size: Some(window_state::MIN_SIZE),
         app_id: Some("dev.redshell.RedShell".into()),
         ..Default::default()
     };
@@ -59,7 +65,7 @@ fn main() {
         })
         .detach();
 
-        open_window(true, cx);
+        open_window(None, cx);
         cx.activate(true);
     });
 }

@@ -4632,6 +4632,8 @@ dependencies = [
  "redshell-theme",
  "redshell-ui",
  "semver",
+ "serde",
+ "serde_json",
  "tempfile",
  "tokio",
  "uuid",

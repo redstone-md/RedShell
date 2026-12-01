@@ -30,6 +30,7 @@ use crate::settings_view::{SettingsEvent, SettingsView};
 use crate::state::{AppState, Surfaces, after_settings_change, apply_theme, update_settings};
 use crate::terminal_view::{LaunchRequest, TerminalView, TerminalViewEvent};
 use crate::update::{self, Updater};
+use crate::window_state;
 
 #[path = "sidebar.rs"]
 mod sidebar;
@@ -574,6 +575,7 @@ impl Workspace {
 
     fn quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.persist(window, cx);
+        window_state::save(window, cx);
         cx.global_mut::<AppState>().emit(AppEvent::Quitting);
         if let Some(h) = &cx.global::<AppState>().history {
             h.flush();
@@ -711,6 +713,7 @@ impl Workspace {
     fn persist_closing_window(&self, window: &Window, cx: &mut App) {
         let last = cx.windows().len() <= 1;
         self.persist_tabs(window, last, cx);
+        window_state::save(window, cx);
     }
 
     fn persist_tabs(&self, window: &Window, include_self: bool, cx: &mut App) {
@@ -1176,7 +1179,7 @@ impl Workspace {
             ItemAction::OpenInNewWindow => {
                 self.close_overlay(window, cx);
                 cx.global_mut::<AppState>().pending_recording = Some(session);
-                crate::open_window(false, cx);
+                crate::open_window(Some(window), cx);
             }
             ItemAction::Delete => {
                 if self.open_sessions(cx).contains(&session) {
@@ -1817,7 +1820,7 @@ impl CommandTarget for Workspace {
             }
             "mux.attach_native" => self.open_native_picker(window, cx),
             "plugins.list" => self.set_overlay(Overlay::Plugins, None, cx),
-            "app.new_window" => crate::open_window(false, cx),
+            "app.new_window" => crate::open_window(Some(window), cx),
             "app.check_updates" => self.check_for_updates(cx),
             "app.quit" => self.request_quit(window, cx),
             other => log::warn!("unhandled command {other}"),

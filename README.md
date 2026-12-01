@@ -127,6 +127,10 @@ middle-click a tab to close it (with the usual confirmation). Right-click a tab 
 duplicate or split it, or to close it, the other tabs or the tabs to its right; closing several
 tabs asks once.
 
+RedShell opens where you left it: the size, position and maximised or full-screen state of the
+last window you closed are kept in `data/window.json`, and a new window opens slightly offset
+from the one you opened it from.
+
 In the terminal, drag to select text (double-click selects a word, triple-click a line), right-click
 to copy the selection or paste when there is none, and middle-click to paste. The selection stays
 put while programs redraw and clears when you click or type. Programs that use the mouse
