@@ -41,20 +41,42 @@ impl FromRequestParts<Shared> for Client {
 }
 
 /// The client's address: the peer, or what `X-Forwarded-For` says when the
-/// peer is a trusted proxy (the rightmost address no trusted proxy added).
+/// peer is a trusted proxy. The hops are read from the right, each added by
+/// the one before: trusted proxies are skipped, and the first other address
+/// is the client. A hop that does not read as an address stops the walk at
+/// the last trusted proxy, since whatever lies left of it was not vouched for.
 pub fn client(config: &ServerConfig, parts: &Parts) -> Client {
     let peer = parts.extensions.get::<ConnectInfo<SocketAddr>>().map(|c| c.0.ip());
     let mut ip = peer.unwrap_or(IpAddr::from([0, 0, 0, 0]));
     if config.trusted_proxies.contains(&ip) {
-        let forwarded = parts.headers.get_all("x-forwarded-for").iter().filter_map(|v| v.to_str().ok());
-        let hops: Vec<IpAddr> = forwarded.flat_map(|v| v.split(',')).filter_map(|h| h.trim().parse().ok()).collect();
-        if let Some(real) = hops.iter().rev().find(|h| !config.trusted_proxies.contains(h)) {
-            ip = *real;
+        let headers: Vec<&str> =
+            parts.headers.get_all("x-forwarded-for").iter().filter_map(|v| v.to_str().ok()).collect();
+        for hop in headers.iter().rev().flat_map(|v| v.rsplit(',')) {
+            let Some(hop) = hop_address(hop) else { break };
+            ip = hop;
+            if !config.trusted_proxies.contains(&hop) {
+                break;
+            }
         }
     }
     let user_agent =
         parts.headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).map(|ua| ua.chars().take(200).collect());
     Client { ip: ip.to_string(), user_agent }
+}
+
+/// One `X-Forwarded-For` hop: `ip`, `ip:port`, `[v6]` or `[v6]:port`.
+fn hop_address(hop: &str) -> Option<IpAddr> {
+    let hop = hop.trim();
+    if let Ok(ip) = hop.parse() {
+        return Some(ip);
+    }
+    if let Some(bracketed) = hop.strip_prefix('[') {
+        let (ip, rest) = bracketed.split_once(']')?;
+        return (rest.is_empty() || rest.strip_prefix(':').is_some_and(|p| p.parse::<u16>().is_ok()))
+            .then(|| ip.parse().ok())
+            .flatten();
+    }
+    hop.parse::<SocketAddr>().ok().map(|a| a.ip())
 }
 
 /// Refuses cross-site state changes; see the module docs.
@@ -213,9 +235,20 @@ mod tests {
             req.extensions_mut().insert(ConnectInfo(peer.parse::<SocketAddr>().unwrap()));
             req.into_parts().0
         };
-        let trusting = config("[server]\ntrusted_proxies = [\"127.0.0.1\"]\n");
-        assert_eq!(client(&trusting, &parts("127.0.0.1:1", "6.6.6.6, 100.64.0.7")).ip, "100.64.0.7");
-        assert_eq!(client(&trusting, &parts("127.0.0.1:1", "junk")).ip, "127.0.0.1");
+        let trusting = config("[server]\ntrusted_proxies = [\"127.0.0.1\", \"10.0.0.2\"]\n");
+        let ip = |peer: &str, forwarded: &str| client(&trusting, &parts(peer, forwarded)).ip;
+        assert_eq!(ip("127.0.0.1:1", "6.6.6.6, 100.64.0.7"), "100.64.0.7");
+        assert_eq!(ip("127.0.0.1:1", "6.6.6.6, 100.64.0.7, 10.0.0.2"), "100.64.0.7", "trusted hops skipped");
+        assert_eq!(ip("127.0.0.1:1", "junk"), "127.0.0.1");
+        assert_eq!(ip("127.0.0.1:1", "6.6.6.6, junk, 10.0.0.2"), "10.0.0.2", "stops at the last trusted hop");
+        assert_eq!(ip("127.0.0.1:1", "6.6.6.6, junk"), "127.0.0.1");
+        assert_eq!(ip("127.0.0.1:1", "100.64.0.7:51234"), "100.64.0.7");
+        assert_eq!(ip("127.0.0.1:1", "[2001:db8::7]:443"), "2001:db8::7");
+        assert_eq!(ip("127.0.0.1:1", "[2001:db8::7]"), "2001:db8::7");
+        assert_eq!(ip("127.0.0.1:1", "2001:db8::7"), "2001:db8::7");
+        assert_eq!(ip("127.0.0.1:1", "[2001:db8::7]x"), "127.0.0.1");
+        assert_eq!(ip("127.0.0.1:1", ""), "127.0.0.1");
+        assert_eq!(ip("6.6.6.6:1", "100.64.0.7"), "6.6.6.6", "an untrusted peer speaks for itself");
         assert_eq!(client(&config(""), &parts("127.0.0.1:1", "100.64.0.7")).ip, "127.0.0.1");
     }
 
