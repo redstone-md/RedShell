@@ -86,11 +86,21 @@ pub struct Auth {
     setup: Mutex<Option<SetupCode>>,
     /// Where setup links point.
     base_url: String,
+    /// Password checks run one at a time: each takes 19 MiB, and a burst of
+    /// guesses must meet the backoff the previous guess earned.
+    password_checks: tokio::sync::Semaphore,
 }
 
 impl Auth {
     pub fn new(store: Arc<Store>, bus: Bus, base_url: String) -> Self {
-        Self { store, bus, limiter: Limiter::default(), setup: Mutex::new(None), base_url }
+        Self {
+            store,
+            bus,
+            limiter: Limiter::default(),
+            setup: Mutex::new(None),
+            base_url,
+            password_checks: tokio::sync::Semaphore::new(1),
+        }
     }
 
     pub fn setup_required(&self) -> anyhow::Result<bool> {
@@ -120,6 +130,7 @@ impl Auth {
 
     /// Creates the first account with the code from the setup link.
     pub async fn setup(&self, req: SetupRequest, client: &Client) -> Result<SignedIn, AuthError> {
+        let _turn = self.password_checks.acquire().await.map_err(anyhow::Error::from)?;
         let ip_key = format!("ip:{}", client.ip);
         self.limiter.check(&ip_key, Instant::now()).map_err(AuthError::RateLimited)?;
         let valid = self
@@ -129,7 +140,9 @@ impl Auth {
             .is_some_and(|s| s.expires > Instant::now() && secret::same_secret(&s.code, &req.code));
         if !valid {
             self.limiter.failure(&ip_key, Instant::now());
-            return Err(AuthError::Forbidden("the setup link is not valid; restart the server for a new one".into()));
+            return Err(AuthError::Forbidden(
+                "the setup link is not valid; open the newest one in the server log".into(),
+            ));
         }
         if !self.setup_required()? {
             return Err(AuthError::Conflict("setup is already done".into()));
@@ -150,11 +163,13 @@ impl Auth {
     /// Password sign-in. Unknown users and wrong passwords fail alike, in
     /// time too; repeated failures are throttled per IP and per name.
     pub async fn sign_in(&self, req: SignInRequest, client: &Client) -> Result<SignedIn, AuthError> {
+        let _turn = self.password_checks.acquire().await.map_err(anyhow::Error::from)?;
         let now = Instant::now();
         let keys = [format!("ip:{}", client.ip), format!("user:{}", req.username.to_lowercase())];
         for key in &keys {
             if let Err(wait) = self.limiter.check(key, now) {
-                self.store.audit(AuditEvent::SignInThrottled, None, Some(&req.username), Some(&client.ip), key);
+                // Logged, not audited: throttled attempts are free to make.
+                log::warn!("sign-in as {:?} from {} throttled ({key})", req.username, client.ip);
                 return Err(AuthError::RateLimited(wait));
             }
         }
@@ -257,6 +272,7 @@ impl Auth {
         req: ChangePasswordRequest,
         client: &Client,
     ) -> Result<(), AuthError> {
+        let _turn = self.password_checks.acquire().await.map_err(anyhow::Error::from)?;
         let user = &principal.user;
         let key = format!("user:{}", user.username.to_lowercase());
         self.limiter.check(&key, Instant::now()).map_err(AuthError::RateLimited)?;
@@ -359,7 +375,28 @@ mod tests {
         assert!(matches!(auth.sign_in(attempt("ghost"), &elsewhere).await, Err(AuthError::InvalidCredentials)));
         let events = auth.store.audit_events();
         assert_eq!(events.iter().filter(|(e, _)| e == "sign_in_failed").count(), 4);
-        assert!(events.iter().any(|(e, _)| e == "sign_in_throttled"));
+    }
+
+    #[tokio::test]
+    async fn a_burst_of_guesses_meets_the_backoff() {
+        let auth = Arc::new(auth());
+        auth.store.create_user("me", &password::hash("long password".into()).await.unwrap()).unwrap();
+        let guesses = (0..8).map(|i| {
+            let auth = auth.clone();
+            tokio::spawn(async move {
+                let req = SignInRequest { username: "me".into(), password: format!("guess {i}"), device_name: None };
+                auth.sign_in(req, &client()).await
+            })
+        });
+        let mut wrong = 0;
+        for guess in guesses {
+            match guess.await.unwrap() {
+                Err(AuthError::InvalidCredentials) => wrong += 1,
+                Err(AuthError::RateLimited(_)) => {}
+                other => panic!("{:?}", other.map(|s| s.user)),
+            }
+        }
+        assert_eq!(wrong, 3, "only the free attempts are checked");
     }
 
     #[tokio::test]
