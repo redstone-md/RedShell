@@ -10,6 +10,7 @@
 //! * `sessions` – PTY sessions, their output fan-out and snapshots.
 //! * `agents` – Claude Code and Codex hooks on a loopback listener, and
 //!   the approvals they hold open.
+//! * `hosts` – the SSH hosts the hosts API edits in `config.toml`.
 //! * `web` – the REST API, the WebSocket and the embedded PWA.
 //!
 //! The wire types live in `redshell-protocol`; `docs/REMOTE.md` describes
@@ -20,6 +21,7 @@ mod auth;
 mod bus;
 pub mod cli;
 pub mod config;
+mod hosts;
 mod sessions;
 mod store;
 mod web;
@@ -33,6 +35,7 @@ use anyhow::Context as _;
 use crate::agents::Approvals;
 use crate::auth::Auth;
 use crate::bus::Bus;
+use crate::config::LiveSettings;
 pub use crate::config::ServerConfig;
 use crate::sessions::{Ctx, Sessions};
 use crate::store::Store;
@@ -79,7 +82,7 @@ impl RunningServer {
             tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.context("binding the hook listener")?;
         let hook_addr = hook_listener.local_addr()?;
         let ctx = Arc::new(Ctx {
-            settings: config.settings.clone(),
+            settings: LiveSettings::new(config.file(), config.settings.clone()),
             config_dir: config.dir.clone(),
             runtime_dir,
             bus: bus.clone(),

@@ -267,6 +267,48 @@ async fn static_pages_carry_security_headers() {
 }
 
 #[tokio::test]
+async fn hosts_are_saved_in_the_config_and_offered_at_once() {
+    let h = Harness::start("").await;
+    h.setup().await;
+    let token = h.device_token().await;
+    let hosts = || h.http.get(h.url("/api/hosts")).bearer_auth(&token).send();
+    let send = |method: reqwest::Method, path: &str, body: Value| {
+        h.http.request(method, h.url(path)).bearer_auth(&token).json(&body).send()
+    };
+    let profiles = || async {
+        let list: Vec<Value> =
+            h.http.get(h.url("/api/profiles")).bearer_auth(&token).send().await.unwrap().json().await.unwrap();
+        list.into_iter().filter_map(|p| p["id"].as_str().map(str::to_owned)).collect::<Vec<_>>()
+    };
+
+    let host = json!({"name": "box", "host": "box.lan", "port": 2222, "group": "lab", "origin": "redshell"});
+    let created = send(reqwest::Method::POST, "/api/hosts", host.clone()).await.unwrap();
+    assert_eq!(created.status(), StatusCode::CREATED);
+    assert!(profiles().await.contains(&"ssh:box".to_owned()), "offered without a restart");
+    let listed: Value = hosts().await.unwrap().json().await.unwrap();
+    assert_eq!((listed[0]["name"].as_str(), listed[0]["origin"].as_str()), (Some("box"), Some("redshell")));
+    let config = std::fs::read_to_string(h.dir.path().join("config.toml")).unwrap();
+    assert!(config.starts_with("[server]\n") && config.contains("[[ssh.hosts]]\nname = \"box\""), "{config}");
+
+    let taken = send(reqwest::Method::POST, "/api/hosts", host).await.unwrap();
+    assert_eq!(taken.status(), StatusCode::CONFLICT);
+    let dash = send(reqwest::Method::POST, "/api/hosts", json!({"name": "x", "host": "-oProxyCommand=sh"})).await;
+    assert_eq!(dash.unwrap().status(), StatusCode::BAD_REQUEST);
+    let secret = json!({"name": "pw", "host": "pw.lan", "password": "hunter2"});
+    assert!(send(reqwest::Method::POST, "/api/hosts", secret).await.unwrap().status().is_client_error());
+
+    let renamed = send(reqwest::Method::PUT, "/api/hosts/box", json!({"name": "pi", "host": "pi.lan"})).await.unwrap();
+    assert_eq!(renamed.status(), StatusCode::OK);
+    assert!(profiles().await.contains(&"ssh:pi".to_owned()));
+    assert!(!profiles().await.contains(&"ssh:box".to_owned()));
+    let gone = h.http.delete(h.url("/api/hosts/pi")).bearer_auth(&token).send().await.unwrap();
+    assert_eq!(gone.status(), StatusCode::OK);
+    let missing = h.http.delete(h.url("/api/hosts/pi")).bearer_auth(&token).send().await.unwrap();
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    assert_eq!(hosts().await.unwrap().json::<Value>().await.unwrap(), json!([]));
+}
+
+#[tokio::test]
 async fn folders_list_subfolders_only() {
     let h = Harness::start("").await;
     h.setup().await;

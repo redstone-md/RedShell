@@ -10,8 +10,11 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context as _, bail};
+use parking_lot::{Mutex, RwLock};
 use redshell_core::Settings;
 use redshell_core::settings::SettingsFile;
+
+const CONFIG_FILE: &str = "config.toml";
 
 /// Written when the config directory has no `config.toml` yet.
 const TEMPLATE: &str = r#"# redshell-server configuration: the desktop's config.toml format.
@@ -62,7 +65,7 @@ impl ServerConfig {
     pub fn load(dir: &Path) -> anyhow::Result<Self> {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
         restrict_dir(dir)?;
-        let path = dir.join("config.toml");
+        let path = dir.join(CONFIG_FILE);
         if !path.exists() {
             std::fs::write(&path, TEMPLATE).with_context(|| format!("writing {}", path.display()))?;
         }
@@ -106,6 +109,10 @@ impl ServerConfig {
         })
     }
 
+    pub fn file(&self) -> PathBuf {
+        self.dir.join(CONFIG_FILE)
+    }
+
     pub fn database(&self) -> PathBuf {
         self.dir.join("server.sqlite3")
     }
@@ -143,6 +150,57 @@ pub fn origin_of(url: &str) -> anyhow::Result<String> {
     Ok(format!("{scheme}://{authority}"))
 }
 
+/// `config.toml` while the server runs: the settings new sessions start
+/// with, and changes written back into the file in place, its comments and
+/// layout kept (`redshell-core`'s settings edit path).
+pub struct LiveSettings {
+    path: PathBuf,
+    current: RwLock<Settings>,
+    /// One edit at a time, from reading the file to writing it.
+    editing: Mutex<()>,
+}
+
+/// Why a settings change did not happen.
+#[derive(Debug, thiserror::Error)]
+pub enum EditError<E> {
+    /// The change itself was refused.
+    #[error(transparent)]
+    Refused(E),
+    /// The file could not be read or written.
+    #[error(transparent)]
+    Failed(#[from] anyhow::Error),
+}
+
+impl LiveSettings {
+    pub fn new(path: PathBuf, settings: Settings) -> Self {
+        Self { path, current: RwLock::new(settings), editing: Mutex::new(()) }
+    }
+
+    pub fn get(&self) -> Settings {
+        self.current.read().clone()
+    }
+
+    /// Applies `change` to the file as it is on disk now, writes the
+    /// difference back and makes the result current, so the server also
+    /// takes up other changes made to the file since it started. A file
+    /// that does not load is left alone.
+    pub fn edit<R, E>(&self, change: impl FnOnce(&mut Settings) -> Result<R, E>) -> Result<R, EditError<E>> {
+        let _turn = self.editing.lock();
+        if !self.path.exists() {
+            return Err(anyhow::anyhow!("{} is gone", self.path.display()).into());
+        }
+        let (file, old) = SettingsFile::open(self.path.clone());
+        if let Some(error) = file.error() {
+            return Err(anyhow::anyhow!("{error}").into());
+        }
+        let mut new = old.clone();
+        let result = change(&mut new).map_err(EditError::Refused)?;
+        file.save_changes(&old, &new)?;
+        *self.current.write() = new.sanitized();
+        Ok(result)
+    }
+}
+
 /// Makes `dir` private to the server's user (0700).
 pub(crate) fn restrict_dir(dir: &Path) -> anyhow::Result<()> {
     #[cfg(unix)]
@@ -174,6 +232,30 @@ mod tests {
         assert!(config(tls).unwrap().tls.is_some());
         assert!(config("[server]\ntls_cert = \"c.pem\"\n").is_err());
         assert!(config("[server]\nlisten = \"localhost\"\n").is_err());
+    }
+
+    #[test]
+    fn edits_keep_the_file_and_apply_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(CONFIG_FILE);
+        let mine = "# mine\n[ssh]\nimport_ssh_config = false # keep\n";
+        std::fs::write(&path, mine).unwrap();
+        let live = LiveSettings::new(path.clone(), Settings::default());
+        let refused: Result<(), _> = live.edit(|_| Err("no"));
+        assert!(matches!(refused, Err(EditError::Refused("no"))));
+        let host =
+            redshell_core::settings::SshHost { name: "box".into(), host: "box.lan".into(), ..Default::default() };
+        live.edit(|s| {
+            s.ssh.hosts.push(host);
+            Ok::<_, ()>(())
+        })
+        .unwrap();
+        assert_eq!(live.get().ssh.hosts[0].name, "box");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with(mine), "{text}");
+        assert!(text.contains("[[ssh.hosts]]") && text.contains("name = \"box\""), "{text}");
+        std::fs::write(&path, "[ssh\n").unwrap();
+        assert!(matches!(live.edit(|_| Ok::<_, ()>(())), Err(EditError::Failed(_))), "a broken file is left alone");
     }
 
     #[test]

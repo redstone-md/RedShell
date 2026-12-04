@@ -20,6 +20,8 @@ pub enum AuditEvent {
     UserAdded,
     UserRemoved,
     ApprovalAnswered,
+    HostSaved,
+    HostRemoved,
 }
 
 impl AuditEvent {
@@ -35,6 +37,8 @@ impl AuditEvent {
             Self::UserAdded => "user_added",
             Self::UserRemoved => "user_removed",
             Self::ApprovalAnswered => "approval_answered",
+            Self::HostSaved => "host_saved",
+            Self::HostRemoved => "host_removed",
         }
     }
 }

@@ -6,6 +6,8 @@ use axum::response::{IntoResponse, Response};
 use redshell_protocol::{ApiError, ErrorCode};
 
 use crate::auth::AuthError;
+use crate::config::EditError;
+use crate::hosts::HostError;
 use crate::sessions::CreateError;
 
 #[derive(Debug)]
@@ -79,6 +81,17 @@ impl From<AuthError> for Failure {
             AuthError::Forbidden(_) => Self::new(ErrorCode::Forbidden, message),
             AuthError::Conflict(_) => Self::new(ErrorCode::Conflict, message),
             AuthError::Internal(err) => err.into(),
+        }
+    }
+}
+
+impl From<EditError<HostError>> for Failure {
+    fn from(err: EditError<HostError>) -> Self {
+        match err {
+            EditError::Refused(err @ HostError::NameTaken(_)) => Self::new(ErrorCode::Conflict, err.to_string()),
+            EditError::Refused(err @ HostError::NotFound(_)) => Self::new(ErrorCode::NotFound, err.to_string()),
+            EditError::Refused(err) => Self::bad_request(err.to_string()),
+            EditError::Failed(err) => err.into(),
         }
     }
 }

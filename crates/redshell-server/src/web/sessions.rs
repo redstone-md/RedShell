@@ -19,7 +19,7 @@ use crate::store::AuditEvent;
 const MAX_FOLDERS: usize = 200;
 
 pub async fn profiles(State(app): State<Shared>) -> ApiResult<Vec<Profile>> {
-    let settings = app.sessions.ctx().settings.clone();
+    let settings = app.sessions.ctx().settings.get();
     Ok(Json(tokio::task::spawn_blocking(move || launch::profiles(&settings)).await.map_err(anyhow::Error::from)?))
 }
 

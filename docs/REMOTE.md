@@ -194,6 +194,19 @@ another. After `approval_timeout_secs` a request is settled with no decision.
 Agent states: `idle` (started), `working`, `needs_approval`, `needs_input` (Claude's idle and
 question prompts), `finished` (with the last message).
 
+## SSH hosts
+
+The hosts API reads and writes the server's `[[ssh.hosts]]` in `config.toml`, in place: comments
+and the rest of the file stay as they are, and new sessions and `GET /api/profiles` use a change
+at once. Each edit starts from the file as it is on disk, so changes you made to the file by
+hand since the server started apply too; a file that does not load is never written. This is
+how the desktop sends a host to the server. `SshHost` has no field for a secret, and a body with
+any field it does not have is refused. A host is checked as the desktop's host editor checks
+it: a unique name that does not start with `-`, an address that does not start with `-` (or
+none when the name is a `~/.ssh/config` alias), a port from 1 to 65535. Saving a host that is
+only in the server user's `~/.ssh/config` (`PUT` under its own name) writes an entry with the
+fields that differ, which ssh layers over the file's own.
+
 ## Security model
 
 - No default account and no default password; the first account comes from the setup link in
@@ -260,6 +273,10 @@ break an older client.
 | `GET /api/approvals` | → `Approval[]` waiting for an answer |
 | `POST /api/approvals/{id}` | `ApprovalAnswer` → `{}` |
 | `GET /api/fs/folders?path=<absolute>` | → `FolderListing`: up to 200 subfolders, for path completion |
+| `GET /api/hosts` | → `SshHost[]`: saved hosts (`origin: "redshell"`), then those only in `~/.ssh/config` (`"ssh_config"`) |
+| `POST /api/hosts` | `SshHost` → `SshHost` (201) |
+| `PUT /api/hosts/{name}` | `SshHost` → `SshHost`: saves over `name`, renaming it if the body says so |
+| `DELETE /api/hosts/{name}` | → `{}` |
 | `GET /api/ws` | WebSocket upgrade |
 
 ### WebSocket

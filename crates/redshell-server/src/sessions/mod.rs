@@ -12,7 +12,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use parking_lot::RwLock;
-use redshell_core::Settings;
 use redshell_protocol::{CreateSessionRequest, EventKind, SessionInfo, SessionKind, User};
 
 pub use output::Feed;
@@ -20,12 +19,14 @@ pub use session::{AgentHook, Session};
 
 use crate::agents::{self, Approvals};
 use crate::bus::{Bus, BusEvent};
+use crate::config::LiveSettings;
 use crate::now_ms;
 use crate::store::Store;
 
 /// What sessions share with the rest of the server.
 pub struct Ctx {
-    pub settings: Settings,
+    /// `config.toml`, which the hosts API edits while sessions run.
+    pub settings: LiveSettings,
     pub config_dir: PathBuf,
     pub runtime_dir: PathBuf,
     pub bus: Bus,
@@ -69,7 +70,7 @@ impl Sessions {
 
     pub fn create(&self, req: CreateSessionRequest, user: &User) -> Result<SessionInfo, CreateError> {
         let mut launch =
-            launch::resolve(&req, &self.ctx.settings, &self.ctx.config_dir).map_err(CreateError::BadRequest)?;
+            launch::resolve(&req, &self.ctx.settings.get(), &self.ctx.config_dir).map_err(CreateError::BadRequest)?;
         let id = uuid::Uuid::new_v4().to_string();
         let hook = agents::prepare(&mut launch, &id, &self.ctx)?;
         let size = (req.cols.unwrap_or(100), req.rows.unwrap_or(30));

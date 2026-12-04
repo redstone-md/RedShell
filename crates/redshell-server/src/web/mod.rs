@@ -7,6 +7,7 @@ mod assets;
 mod auth;
 mod error;
 mod guard;
+mod hosts;
 mod sessions;
 mod ws;
 
@@ -14,7 +15,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::middleware::from_fn_with_state;
-use axum::routing::{delete, get, patch, post};
+use axum::routing::{delete, get, patch, post, put};
 
 use crate::auth::Auth;
 use crate::bus::Bus;
@@ -55,6 +56,8 @@ pub fn router(app: Shared) -> Router {
         .route("/approvals", get(sessions::approvals))
         .route("/approvals/{id}", post(sessions::answer))
         .route("/fs/folders", get(sessions::folders))
+        .route("/hosts", get(hosts::list).post(hosts::create))
+        .route("/hosts/{name}", put(hosts::replace).delete(hosts::remove))
         .route("/ws", get(ws::upgrade))
         .route_layer(from_fn_with_state(app.clone(), guard::require_auth));
     let api = open

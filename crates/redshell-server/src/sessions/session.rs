@@ -94,6 +94,7 @@ impl Session {
         ctx: Arc<Ctx>,
     ) -> anyhow::Result<Arc<Self>> {
         let hub = Arc::new(OutputHub::new());
+        let terminal_settings = ctx.settings.get().terminal;
         let now = now_ms();
         let activity = Arc::new(Activity { at: AtomicI64::new(now), flush_pending: Arc::new(AtomicBool::new(false)) });
         let tap = Tap {
@@ -108,8 +109,8 @@ impl Session {
             &launch.spec,
             TerminalOptions {
                 size: grid(cols, rows),
-                scrollback: ctx.settings.terminal.scrollback_lines,
-                term_env: ctx.settings.terminal.term.clone(),
+                scrollback: terminal_settings.scrollback_lines,
+                term_env: terminal_settings.term,
                 observer: Some(Box::new(tap)),
                 ..Default::default()
             },
