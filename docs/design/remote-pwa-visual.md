@@ -375,7 +375,7 @@ A two-line row inside a group, 68px tall, and the whole row is one target.
   5 + 44 + 45 + 47 + 9 + 4×44 + 9 + 44 + 5 = 384
 ```
 
-The bar holds eight keys at 390px: three modifiers, four arrows and Paste, with two 9px dividers and 5px end padding.
+The bar holds eight keys at 390px, with 6px to spare: three modifiers, four arrows and Paste (the modifiers as wide as their labels need, the rest 44px), with two 9px dividers (a 1px rule and 4px either side) and 5px end padding. On a narrower phone the bar scrolls sideways.
 
 **Key caps:**
 - 32px tall visuals, at least 36px wide (4px side padding around the label), each in a target 8px wider and at least 44×44, so every pair of caps is 8px apart; `--secondary` fill, `--radius-sm`;
