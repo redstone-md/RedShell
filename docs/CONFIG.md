@@ -247,7 +247,10 @@ as up once ssh has run for a moment and fails later if the host refuses the forw
 password dialog, the login). A host with a tunnel up has a small mark in the sidebar. The
 first time a tunnel comes up, and whenever one fails, a notification says so, with ssh's reason for
 a failure. A tunnel is never restarted on its own: start it again once the cause is fixed. Editing
-or removing a forward, or its host, stops its tunnel, and quitting RedShell stops them all.
+or removing a forward, or its host, stops its tunnel, and quitting RedShell stops them all. On
+Linux and Windows they also end when RedShell is killed or crashes; on macOS they keep running
+then, and the next start reports their ports as in use until you end the leftover `ssh -N`
+processes.
 
 Tunnels ask for passwords in the active window like tabs do (with `askpass` on), use `keep_alive_secs`
 (30 seconds when it is 0), exit as soon as their forward can't be set up (`ExitOnForwardFailure`),
