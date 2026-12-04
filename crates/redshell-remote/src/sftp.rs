@@ -13,7 +13,7 @@
 
 use std::collections::VecDeque;
 use std::future::Future;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -422,34 +422,50 @@ impl Sftp {
     /// Copies the remote file or folder `remote` to `local` (which must not
     /// exist yet), reporting each chunk to `progress`. A link at `remote`
     /// is followed; links inside a folder are copied as the files they lead
-    /// to, while links to folders are left out (they may loop). What a
-    /// failed or cancelled copy left of the file it was on is removed.
+    /// to, while links to folders are left out (they may loop). Entries in
+    /// a folder whose names can't be saved safely here (see [`local_name`])
+    /// are skipped: their remote paths are returned. What a failed or
+    /// cancelled copy left of the file it was on is removed.
     pub async fn download(
         &self,
         remote: &str,
         local: &Path,
         cancel: Cancel,
         progress: Progress,
-    ) -> Result<(), SftpError> {
+    ) -> Result<Vec<String>, SftpError> {
         let (remote, local) = (remote.to_owned(), local.to_owned());
         self.call(|sftp| async move {
             let attrs = sftp.session().metadata(remote.as_str()).await?;
+            let mut skipped = Vec::new();
             if attrs.is_dir() {
-                Box::pin(sftp.download_tree(&remote, &local, &cancel, &progress)).await
+                Box::pin(sftp.download_tree(&remote, &local, &cancel, &progress, &mut skipped)).await?;
             } else {
-                sftp.download_file(&remote, &local, &cancel, &progress).await
+                sftp.download_file(&remote, &local, &cancel, &progress).await?;
             }
+            Ok(skipped)
         })
         .await
     }
 
-    async fn download_tree(&self, remote: &str, local: &Path, cancel: &Cancel, progress: &Progress) -> SftpResult {
+    async fn download_tree(
+        &self,
+        remote: &str,
+        local: &Path,
+        cancel: &Cancel,
+        progress: &Progress,
+        skipped: &mut Vec<String>,
+    ) -> SftpResult {
         cancel.check()?;
         tokio::fs::create_dir(local).await.map_err(|err| SftpError::local(local, err))?;
         for child in self.list_here(remote).await? {
-            let target = local.join(local_name(&child.name)?);
+            // The server names these files: nothing it sends may land outside `local`.
+            let target = local_name(&child.name).map(|name| local.join(name));
+            let Some(target) = target.filter(|t| t.parent() == Some(local)) else {
+                skipped.push(child.path);
+                continue;
+            };
             match child.kind {
-                EntryKind::Dir => Box::pin(self.download_tree(&child.path, &target, cancel, progress)).await?,
+                EntryKind::Dir => Box::pin(self.download_tree(&child.path, &target, cancel, progress, skipped)).await?,
                 EntryKind::File | EntryKind::Link { to_dir: false } => {
                     self.download_file(&child.path, &target, cancel, progress).await?
                 }
@@ -612,13 +628,28 @@ fn entry(name: String, path: String, attrs: &russh_sftp::protocol::FileAttribute
     }
 }
 
-/// `name` as a local file name, refused when it could reach outside the
-/// folder it is saved in.
-fn local_name(name: &str) -> Result<&str, SftpError> {
-    if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\']) {
-        return Err(SftpError::Local(format!("“{name}” can't be saved as a file name here")));
-    }
-    Ok(name)
+/// The server-sent `name` as a local file name, or `None` when saving it
+/// could reach outside its folder or mean something else on some system:
+/// anything but one plain path component, separators and drive or stream
+/// colons (`C:x`, `file:stream`), control characters, the trailing dots and
+/// spaces Windows drops, and Windows device names (`NUL`, `com1.txt`). The
+/// rule is the same on every platform, so a download behaves alike
+/// everywhere.
+pub fn local_name(name: &str) -> Option<&str> {
+    let mut parts = Path::new(name).components();
+    let one_part = matches!((parts.next(), parts.next()), (Some(Component::Normal(_)), None));
+    let odd_chars = name.chars().any(|c| c.is_control() || matches!(c, ':' | '/' | '\\'));
+    let trailing = name.ends_with(['.', ' ']);
+    (one_part && !odd_chars && !trailing && !is_device_name(name)).then_some(name)
+}
+
+/// Whether Windows takes `name` for a device, whatever its extension.
+fn is_device_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name).trim_end_matches(' ').to_ascii_uppercase();
+    matches!(
+        stem.as_bytes(),
+        b"CON" | b"PRN" | b"AUX" | b"NUL" | [b'C', b'O', b'M', b'1'..=b'9'] | [b'L', b'P', b'T', b'1'..=b'9']
+    )
 }
 
 /// `name` inside the remote folder `dir`.
@@ -711,10 +742,32 @@ mod tests {
 
     #[test]
     fn remote_names_never_leave_the_download_folder() {
-        for name in ["", ".", "..", "a/b", r"..\x"] {
-            assert!(local_name(name).is_err(), "{name:?}");
+        let refused = [
+            "",
+            ".",
+            "..",
+            "a/b",
+            "/etc",
+            r"..\x",
+            r"C:\x",
+            "C:x",
+            "file:stream",
+            "tab\there",
+            "dots.",
+            "space ",
+            "CON",
+            "nul",
+            "Aux.txt",
+            "com1",
+            "LPT9.tar.gz",
+            "prn .log",
+        ];
+        for name in refused {
+            assert_eq!(local_name(name), None, "{name:?}");
         }
-        assert_eq!(local_name("..hidden").unwrap(), "..hidden");
+        for name in ["..hidden", ".bashrc", "report.pdf", "CONSOLE", "com10", "lpt0", "Notes 2024", "nul_device"] {
+            assert_eq!(local_name(name), Some(name));
+        }
     }
 
     #[test]
@@ -794,7 +847,20 @@ mod tests {
         let local = tempfile::tempdir().unwrap();
         let (moved, progress) = counter();
         let copy = local.path().join("sub");
-        sftp.download(&format!("{}/sub", root(&dir)), &copy, Cancel::default(), progress.clone()).await.unwrap();
+        // Names Windows would read as a stream or a device are left behind and reported.
+        let refused = ["notes:secret", "NUL.txt"];
+        for name in refused {
+            std::fs::write(dir.path().join("sub").join(name), "").unwrap();
+        }
+        let skipped =
+            sftp.download(&format!("{}/sub", root(&dir)), &copy, Cancel::default(), progress.clone()).await.unwrap();
+        let mut skipped: Vec<_> = skipped.iter().map(|p| file_name(p)).collect();
+        skipped.sort();
+        assert_eq!(skipped, ["NUL.txt", "notes:secret"]);
+        assert_eq!(std::fs::read_dir(&copy).unwrap().count(), 1);
+        for name in refused {
+            std::fs::remove_file(dir.path().join("sub").join(name)).unwrap();
+        }
         assert_eq!(std::fs::read(copy.join("b.bin")).unwrap(), vec![7u8; 300_000]);
         assert_eq!(moved.load(Ordering::Relaxed), 300_000);
 
