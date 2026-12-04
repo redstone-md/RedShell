@@ -9,12 +9,15 @@ import { Confirm } from "../../components/Dialog";
 import { Field } from "../../components/Field";
 import { ButtonRow, Group, Row, Section } from "../../components/List";
 import { Screen } from "../../components/Screen";
+import { optionalText, parsePort } from "../../lib/hosts";
 import { useNav } from "../../lib/nav";
 import { toast } from "../../state/ui";
 
-type Draft = Record<"name" | "host" | "user" | "port" | "identity_file" | "jump_host" | "group", string>;
+type TextKey = "name" | "host" | "user" | "port" | "identity_file" | "jump_host" | "group";
 
-const FIELDS: { key: keyof Draft; label: string; mono?: boolean; inputMode?: "numeric" }[] = [
+type Draft = Record<TextKey, string>;
+
+const FIELDS: { key: TextKey; label: string; mono?: boolean; inputMode?: "numeric" }[] = [
   { key: "name", label: "Name" },
   { key: "host", label: "Host", mono: true },
   { key: "user", label: "User", mono: true },
@@ -34,15 +37,20 @@ const toDraft = (host: SshHost | undefined): Draft => ({
   group: host?.group ?? "",
 });
 
-const fromDraft = (draft: Draft): SshHost => ({
+/**
+ * The host to send: the saved one with the form's fields over it, so what the form does not show
+ * (port forwards, extra arguments, multiplexer, tags) survives an edit. Empty fields are left out.
+ */
+const fromDraft = (draft: Draft, saved: SshHost | undefined): SshHost => ({
+  ...saved,
   name: draft.name.trim(),
-  host: draft.host.trim(),
-  user: draft.user.trim() || null,
-  port: draft.port ? Number(draft.port) : null,
-  identity_file: draft.identity_file.trim() || null,
-  jump_host: draft.jump_host.trim() || null,
-  group: draft.group.trim() || null,
-  origin: "redshell",
+  host: optionalText(draft.host),
+  user: optionalText(draft.user),
+  port: parsePort(draft.port) ?? undefined,
+  identity_file: optionalText(draft.identity_file),
+  jump_host: optionalText(draft.jump_host),
+  group: optionalText(draft.group),
+  origin: undefined,
 });
 
 function HostForm({ host }: { host?: SshHost }) {
@@ -51,10 +59,11 @@ function HostForm({ host }: { host?: SshHost }) {
   const nav = useNav();
   const [draft, setDraft] = useState(() => toDraft(host));
   const [removing, setRemoving] = useState(false);
-  const ready = draft.name.trim() !== "" && draft.host.trim() !== "";
+  const portValid = draft.port.trim() === "" || parsePort(draft.port) !== null;
+  const ready = draft.name.trim() !== "" && portValid;
 
   const save = useMutation({
-    mutationFn: () => api.hosts.save(fromDraft(draft), host?.name ?? null),
+    mutationFn: () => api.hosts.save(fromDraft(draft, host), host?.name ?? null),
     onSuccess: async (saved) => {
       await client.invalidateQueries({ queryKey: keys.hosts });
       await client.invalidateQueries({ queryKey: keys.profiles });
@@ -76,6 +85,22 @@ function HostForm({ host }: { host?: SshHost }) {
     if (ready) save.mutate();
   };
 
+  const field = ({ key, label, mono, inputMode }: (typeof FIELDS)[number]) => (
+    <Field
+      key={key}
+      label={label}
+      mono={mono}
+      inputMode={inputMode}
+      autoCapitalize="none"
+      autoCorrect="off"
+      spellCheck={false}
+      value={draft[key]}
+      onChange={(event) => setDraft({ ...draft, [key]: event.target.value })}
+      error={key === "port" && !portValid ? "Use a port from 1 to 65535." : undefined}
+      required={key === "name"}
+    />
+  );
+
   return (
     <Screen
       title={host ? host.name : "New host"}
@@ -88,26 +113,13 @@ function HostForm({ host }: { host?: SshHost }) {
     >
       {host && <Connect host={host} />}
       <form id="host-form" className="flex flex-col gap-3 px-4 pt-2" onSubmit={onSubmit}>
-        {FIELDS.map(({ key, label, mono, inputMode }) => (
-          <Field
-            key={key}
-            label={label}
-            mono={mono}
-            inputMode={inputMode}
-            autoCapitalize="none"
-            autoCorrect="off"
-            spellCheck={false}
-            value={draft[key]}
-            onChange={(event) => setDraft({ ...draft, [key]: event.target.value })}
-            required={key === "name" || key === "host"}
-          />
-        ))}
-        {save.isError && (
-          <p role="alert" className="text-footnote text-destructive">
-            {save.error instanceof ApiRequestError ? save.error.message : "Couldn't save the host. Try again."}
-          </p>
-        )}
+        {FIELDS.map(field)}
       </form>
+      {save.isError && (
+        <p role="alert" className="mt-4 px-5 text-footnote text-destructive">
+          {save.error instanceof ApiRequestError ? save.error.message : "Couldn't save the host. Try again."}
+        </p>
+      )}
       {host && (
         <Section className="mt-8">
           <Group>

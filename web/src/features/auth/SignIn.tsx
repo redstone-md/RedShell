@@ -2,7 +2,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { type SubmitEvent, useEffect, useState } from "react";
 import { Navigate, useNavigate, useSearchParams } from "react-router";
 import { ApiRequestError, NetworkError } from "../../api/http";
-import { keys, useApi, useMe } from "../../api/queries";
+import { keys, useApi, useInfo, useMe } from "../../api/queries";
 import { Button } from "../../components/Button";
 import { Field, PasswordField } from "../../components/Field";
 import { useNow } from "../../lib/hooks";
@@ -30,7 +30,21 @@ export function AppMark({ title }: { title: string }) {
   );
 }
 
-function PasswordForm({ onSignedIn, onUnreachable }: { onSignedIn: () => void; onUnreachable: () => void }) {
+function signInError(error: Error | null): string | null {
+  if (!(error instanceof ApiRequestError) || error.code === "rate_limited") return null;
+  if (error.code === "passkey_required") return "This account signs in with a passkey.";
+  if (error.code === "invalid_credentials" || error.status === 401) return "Username or password is incorrect";
+  return "Couldn't sign in. Try again.";
+}
+
+interface PasswordFormProps {
+  /** Offer saved passkeys in the username field's suggestions. */
+  passkeyAutofill: boolean;
+  onSignedIn: () => void;
+  onUnreachable: () => void;
+}
+
+function PasswordForm({ passkeyAutofill, onSignedIn, onUnreachable }: PasswordFormProps) {
   const api = useApi();
   const client = useQueryClient();
   const [username, setUsername] = useState("");
@@ -58,21 +72,14 @@ function PasswordForm({ onSignedIn, onUnreachable }: { onSignedIn: () => void; o
     if (remaining <= 0) signIn.mutate();
   };
 
-  const error =
-    remaining > 0
-      ? `Too many attempts. Try again in ${clock(remaining)}.`
-      : signIn.error instanceof ApiRequestError && signIn.error.code !== "rate_limited"
-        ? signIn.error.code === "invalid_credentials" || signIn.error.status === 401
-          ? "Username or password is incorrect"
-          : "Couldn't sign in. Try again."
-        : null;
+  const error = remaining > 0 ? `Too many attempts. Try again in ${clock(remaining)}.` : signInError(signIn.error);
 
   return (
     <form className="flex flex-col" onSubmit={onSubmit}>
       <Field
         label="Username"
         name="username"
-        autoComplete="username webauthn"
+        autoComplete={passkeyAutofill ? "username webauthn" : "username"}
         autoCapitalize="none"
         autoCorrect="off"
         spellCheck={false}
@@ -101,6 +108,8 @@ function PasswordForm({ onSignedIn, onUnreachable }: { onSignedIn: () => void; o
 export function SignIn() {
   const api = useApi();
   const me = useMe();
+  const info = useInfo();
+  const passkeys = info.data?.passkeys === true;
   const navigate = useNavigate();
   const next = useNext();
   const [unreachable, setUnreachable] = useState(false);
@@ -111,6 +120,7 @@ export function SignIn() {
   // Conditional mediation waits on the browser's autofill for as long as this screen is open.
   const { mutate: startAutofill } = autofill;
   useEffect(() => {
+    if (!passkeys) return;
     let cancelled = false;
     void api.webauthn.supportsAutofill().then((supported) => {
       if (supported && !cancelled) startAutofill(true);
@@ -119,7 +129,7 @@ export function SignIn() {
       cancelled = true;
       api.webauthn.cancel();
     };
-  }, [api, startAutofill]);
+  }, [api, passkeys, startAutofill]);
 
   if (me.data) return <Navigate to={next} replace />;
   if (unreachable || me.isError) {
@@ -141,27 +151,31 @@ export function SignIn() {
       <div className="mx-auto w-full max-w-[400px]">
         <AppMark title="Sign in to" />
         <div className="mt-8 flex flex-col">
-          <Button
-            variant="primary"
-            size="large"
-            keepLabel
-            pending={passkey.isPending}
-            icon={<PasskeyIcon />}
-            onClick={() => passkey.mutate(false)}
-          >
-            Sign in with passkey
-          </Button>
-          {passkeyFailed && (
-            <p className="mt-2 text-footnote text-destructive">
-              {passkey.error instanceof NetworkError ? "Couldn't reach the server. Try again." : "That passkey didn't work. Try again or use your password."}
-            </p>
+          {passkeys && (
+            <>
+              <Button
+                variant="primary"
+                size="large"
+                keepLabel
+                pending={passkey.isPending}
+                icon={<PasskeyIcon />}
+                onClick={() => passkey.mutate(false)}
+              >
+                Sign in with passkey
+              </Button>
+              {passkeyFailed && (
+                <p className="mt-2 text-footnote text-destructive">
+                  {passkey.error instanceof NetworkError ? "Couldn't reach the server. Try again." : "That passkey didn't work. Try again or use your password."}
+                </p>
+              )}
+              <div className="my-6 flex items-center gap-3 text-footnote text-muted-foreground" aria-hidden>
+                <span className="h-px flex-1 bg-border" />
+                or
+                <span className="h-px flex-1 bg-border" />
+              </div>
+            </>
           )}
-          <div className="my-6 flex items-center gap-3 text-footnote text-muted-foreground" aria-hidden>
-            <span className="h-px flex-1 bg-border" />
-            or
-            <span className="h-px flex-1 bg-border" />
-          </div>
-          <PasswordForm onSignedIn={done} onUnreachable={() => setUnreachable(true)} />
+          <PasswordForm passkeyAutofill={passkeys} onSignedIn={done} onUnreachable={() => setUnreachable(true)} />
         </div>
       </div>
     </div>

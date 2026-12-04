@@ -3,6 +3,7 @@
 
 import { cleanupOutdatedCaches, createHandlerBoundToURL, precacheAndRoute } from "workbox-precaching";
 import { NavigationRoute, registerRoute } from "workbox-routing";
+import type { PushPayload } from "./protocol";
 
 declare const self: ServiceWorkerGlobalScope;
 
@@ -15,24 +16,24 @@ self.addEventListener("message", (event: ExtendableMessageEvent) => {
   if (event.data === "skip-waiting") void self.skipWaiting();
 });
 
-/** What redshell-server pushes (docs/design/remote-pwa-visual.md §4.9). */
-interface PushPayload {
-  title: string;
-  body: string;
-  session: string;
-  /** Approvals ring again even when they replace an older notification of the session. */
-  renotify: boolean;
-}
-
+/** What redshell-server pushes (docs/design/remote-pwa-visual.md §4.9); a test message has no session. */
 function isPushPayload(value: unknown): value is PushPayload {
   return (
     typeof value === "object" &&
     value !== null &&
     "title" in value &&
     typeof value.title === "string" &&
-    "session" in value &&
-    typeof value.session === "string"
+    "tag" in value &&
+    typeof value.tag === "string" &&
+    "url" in value &&
+    typeof value.url === "string"
   );
+}
+
+/** Where a tap leads: the session's `/s/<id>`, or the inbox. Only paths of this app. */
+function target(payload: PushPayload): string {
+  if (payload.session) return `/s/${encodeURIComponent(payload.session)}`;
+  return payload.url.startsWith("/") && !payload.url.startsWith("//") ? payload.url : "/";
 }
 
 self.addEventListener("push", (event: PushEvent) => {
@@ -41,10 +42,10 @@ self.addEventListener("push", (event: PushEvent) => {
   // `renotify` is missing from the DOM typings of NotificationOptions.
   const options: NotificationOptions & { renotify: boolean } = {
     body: payload.body,
-    tag: payload.session,
+    tag: payload.tag,
     icon: "/pwa-192.png",
     badge: "/badge-96.png",
-    data: { url: `/s/${encodeURIComponent(payload.session)}` },
+    data: { url: target(payload) },
     renotify: payload.renotify,
   };
   event.waitUntil(self.registration.showNotification(payload.title, options));

@@ -1,4 +1,4 @@
-import type { Approval, BrowserSession, Device, Passkey, Profile, SessionInfo, SshHost } from "../types";
+import type { Approval, BrowserSession, Device, Passkey, Profile, PushSubscriptionInfo, SessionInfo, SshHost } from "../types";
 import {
   asked,
   claudeScreen,
@@ -275,15 +275,22 @@ export const profiles: Profile[] = [
 ];
 
 export const hosts: SshHost[] = [
-  host("prod-api", "10.0.4.12", "deploy", "Production"),
-  host("staging", "staging.internal", "andy", "Production"),
-  host("nas", "nas.local", "andy", null),
-  { ...host("gpu-box", "192.168.1.40", "andy", null), identity_file: "~/.ssh/id_ed25519", origin: "ssh_config" },
+  {
+    name: "prod-api",
+    host: "10.0.4.12",
+    user: "deploy",
+    group: "Production",
+    forward_agent: true,
+    forwards: [
+      { kind: "local", bind_port: 5432, target_host: "db.internal", target_port: 5432, label: "Postgres", auto_start: true },
+      { kind: "dynamic", bind_port: 1080 },
+    ],
+    origin: "redshell",
+  },
+  { name: "staging", host: "staging.internal", user: "andy", group: "Production", startup_command: "cd /srv/app", origin: "redshell" },
+  { name: "nas", host: "nas.local", user: "andy", origin: "redshell" },
+  { name: "gpu-box", host: "192.168.1.40", user: "andy", identity_file: "~/.ssh/id_ed25519", origin: "ssh_config" },
 ];
-
-function host(name: string, address: string, user: string, group: string | null): SshHost {
-  return { name, host: address, user, port: null, identity_file: null, jump_host: null, group, origin: "redshell" };
-}
 
 /** A small folder tree for "Other folder…" completion (`GET /api/fs/folders`). */
 export const folderTree: Record<string, string[]> = {
@@ -313,6 +320,7 @@ export function browsers(now: number): BrowserSession[] {
   return [
     {
       id: 10,
+      name: "Safari on iPhone",
       created_at: now - 3 * DAY,
       last_seen_at: now,
       expires_at: now + 27 * DAY,
@@ -322,11 +330,28 @@ export function browsers(now: number): BrowserSession[] {
     },
     {
       id: 11,
+      name: "Chrome on Windows",
       created_at: now - 9 * DAY,
       last_seen_at: now - 6 * HOUR,
       expires_at: now + 21 * DAY,
       last_ip: "100.64.0.2",
       user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36",
+      current: false,
+    },
+  ];
+}
+
+/** The account's push subscriptions: another browser's, and this one's at `current` when given. */
+export function pushSubscriptions(now: number, current: string | null): PushSubscriptionInfo[] {
+  const mine: PushSubscriptionInfo[] = current
+    ? [{ endpoint: current, events: ["approval_requested", "needs_input", "finished", "failed"], created_at: now - 3 * DAY, current: true }]
+    : [];
+  return [
+    ...mine,
+    {
+      endpoint: "https://fcm.googleapis.com/fcm/send/mock-workstation",
+      events: ["approval_requested", "needs_input", "failed"],
+      created_at: now - 9 * DAY,
       current: false,
     },
   ];

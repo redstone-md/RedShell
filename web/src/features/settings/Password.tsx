@@ -1,7 +1,7 @@
 import { useMutation } from "@tanstack/react-query";
 import { type SubmitEvent, useState } from "react";
 import { ApiRequestError } from "../../api/http";
-import { useAccountSettings, useApi, useInfo } from "../../api/queries";
+import { useAccount, useApi, useInfo } from "../../api/queries";
 import { Button } from "../../components/Button";
 import { PasswordField } from "../../components/Field";
 import { Screen } from "../../components/Screen";
@@ -11,7 +11,7 @@ import { toast } from "../../state/ui";
 /** Settings → Password: current, new and confirm. In passkey-only mode it explains instead. */
 export function Password() {
   const api = useApi();
-  const settings = useAccountSettings();
+  const account = useAccount();
   const info = useInfo();
   const nav = useNav();
   const [current, setCurrent] = useState("");
@@ -28,7 +28,7 @@ export function Password() {
     },
   });
 
-  if (settings.data?.passkey_only) {
+  if (account.data?.passkey_only) {
     return (
       <Screen title="Password" back="/settings">
         <p className="px-5 pt-4 text-body text-muted-foreground">

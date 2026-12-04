@@ -7,7 +7,6 @@ import { ButtonRow, Footnote, Group, LinkRow, Row, Section } from "../../compone
 import { Screen } from "../../components/Screen";
 import { useNow } from "../../lib/hooks";
 import { useNav } from "../../lib/nav";
-import { describeBrowser } from "../../lib/platform";
 import { longAge } from "../../lib/time";
 import { toast } from "../../state/ui";
 
@@ -29,7 +28,7 @@ function useSignedIn(): { list: SignedIn[]; loaded: boolean } {
     ...(browsers.data ?? []).map((b) => ({
       kind: "browser" as const,
       id: b.id,
-      name: describeBrowser(b.user_agent),
+      name: b.name,
       lastSeen: b.last_seen_at,
       created: b.created_at,
       ip: b.last_ip,

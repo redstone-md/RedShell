@@ -14,7 +14,7 @@ export function useApi(): Api {
 export const keys = {
   info: ["info"],
   me: ["me"],
-  accountSettings: ["account-settings"],
+  account: ["account"],
   sessions: ["sessions"],
   approvals: ["approvals"],
   profiles: ["profiles"],
@@ -24,6 +24,7 @@ export const keys = {
   devices: ["devices"],
   browsers: ["browsers"],
   pairing: (code: string) => ["pairing", code],
+  push: ["push"],
 } as const;
 
 /** Server info: open to everyone, needed before sign-in. */
@@ -61,13 +62,12 @@ export function useApprovals() {
   return useQuery({ queryKey: keys.approvals, queryFn: api.approvals.list, staleTime: Infinity });
 }
 
-/** Passkey-only sign-in (next server phase). */
-export function useAccountSettings() {
+/** The account: passkey-only sign-in, how many passkeys, and whether the server offers them. */
+export function useAccount() {
   const api = useApi();
-  return useQuery({ queryKey: keys.accountSettings, queryFn: api.accountSettings.get });
+  return useQuery({ queryKey: keys.account, queryFn: api.account.get });
 }
 
-/** Passkeys (next server phase). */
 export function usePasskeys() {
   const api = useApi();
   return useQuery({ queryKey: keys.passkeys, queryFn: api.passkeys.list });
@@ -99,7 +99,7 @@ export function useFolders(path: string) {
   });
 }
 
-/** SSH hosts (next server phase). */
+/** The server's `[[ssh.hosts]]`, then the hosts only in its `~/.ssh/config`. */
 export function useHosts() {
   const api = useApi();
   return useQuery({ queryKey: keys.hosts, queryFn: api.hosts.list });

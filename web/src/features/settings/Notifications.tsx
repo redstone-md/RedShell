@@ -1,10 +1,21 @@
 import { Share } from "lucide-react";
-import type { NotificationEvents } from "../../api/types";
+import { useState } from "react";
+import type { PushEvent, PushSubscriptionInfo } from "../../api/types";
 import { Button } from "../../components/Button";
-import { Group, Row, Section } from "../../components/List";
+import { Confirm } from "../../components/Dialog";
+import { ButtonRow, Group, Row, Section } from "../../components/List";
 import { Screen } from "../../components/Screen";
 import { Switch } from "../../components/Switch";
-import { type PushState, useDisablePush, useEnablePush, useNotifyEvents, usePushState, useTestPush } from "../../pwa/push";
+import { useNow } from "../../lib/hooks";
+import { day } from "../../lib/time";
+import {
+  type PushState,
+  useEnablePush,
+  usePushStatus,
+  useSetEvents,
+  useTestPush,
+  useUnsubscribe,
+} from "../../pwa/push";
 import { toast } from "../../state/ui";
 
 const STATE: Record<PushState, { value: string; note?: string }> = {
@@ -18,12 +29,23 @@ const STATE: Record<PushState, { value: string; note?: string }> = {
   unsupported: { value: "Unavailable", note: "This browser can't receive notifications." },
 };
 
-const EVENTS: { key: keyof NotificationEvents; label: string }[] = [
-  { key: "approvals", label: "Approvals" },
-  { key: "input", label: "Waiting for input" },
-  { key: "finished", label: "Finished" },
-  { key: "failed", label: "Failed" },
-];
+const EVENTS = [
+  { event: "approval_requested", label: "Approvals" },
+  { event: "needs_input", label: "Waiting for input" },
+  { event: "finished", label: "Finished" },
+  { event: "failed", label: "Failed" },
+  { event: "notification", label: "Program notifications" },
+] as const satisfies readonly { event: PushEvent; label: string }[];
+
+/** The push service tells which browser a subscription belongs to. */
+function browserOf(endpoint: string): string {
+  const host = URL.parse(endpoint)?.hostname ?? "";
+  if (host.endsWith("push.apple.com")) return "Safari";
+  if (host.endsWith("mozilla.com")) return "Firefox";
+  if (host.endsWith("notify.windows.com")) return "Edge";
+  if (host.endsWith("googleapis.com")) return "Chrome";
+  return host || "Browser";
+}
 
 /** The install hint for iPhone Safari: Share → Add to Home Screen. */
 export function InstallHint() {
@@ -35,14 +57,74 @@ export function InstallHint() {
   );
 }
 
+/** What this browser is sent, one switch per kind of event, kept on its server subscription. */
+function EventSwitches({ subscription }: { subscription: PushSubscriptionInfo }) {
+  const setEvents = useSetEvents();
+  const toggle = (event: PushEvent, on: boolean) => {
+    const events = on ? [...subscription.events, event] : subscription.events.filter((e) => e !== event);
+    setEvents.mutate(
+      { endpoint: subscription.endpoint, events },
+      { onError: () => toast("Couldn't change notifications.", "error") },
+    );
+  };
+  return (
+    <Section title="Notify me about">
+      <Group>
+        {EVENTS.map(({ event, label }) => (
+          <Row
+            key={event}
+            as="label"
+            label={label}
+            trailing={<Switch checked={subscription.events.includes(event)} onCheckedChange={(on) => toggle(event, on)} />}
+          />
+        ))}
+      </Group>
+    </Section>
+  );
+}
+
+/** The account's other browsers with notifications on; each can be stopped from here. */
+function OtherBrowsers({ subscriptions }: { subscriptions: PushSubscriptionInfo[] }) {
+  const now = useNow(60_000);
+  const unsubscribe = useUnsubscribe();
+  const [stopping, setStopping] = useState<PushSubscriptionInfo | null>(null);
+  if (subscriptions.length === 0) return null;
+  return (
+    <Section title="Other browsers">
+      <Group>
+        {subscriptions.map((sub) => (
+          <ButtonRow
+            key={sub.endpoint}
+            label={browserOf(sub.endpoint)}
+            subtitle={`Since ${day(sub.created_at, now)} · ${sub.events.length} of ${EVENTS.length} kinds`}
+            chevron
+            onClick={() => setStopping(sub)}
+          />
+        ))}
+      </Group>
+      {stopping && (
+        <Confirm
+          title={`Stop notifications to ${browserOf(stopping.endpoint)}?`}
+          body="That browser gets nothing until it turns notifications on again."
+          confirmLabel="Stop"
+          pending={unsubscribe.isPending}
+          error={unsubscribe.isError ? "Couldn't stop them. Try again." : null}
+          onConfirm={() => unsubscribe.mutate(stopping.endpoint, { onSuccess: () => setStopping(null) })}
+          onCancel={() => setStopping(null)}
+        />
+      )}
+    </Section>
+  );
+}
+
 /** Settings → Notifications: the push state, the button that asks for permission, and the events. */
 export function Notifications() {
-  const state = usePushState();
+  const status = usePushStatus();
   const enable = useEnablePush();
-  const disable = useDisablePush();
+  const unsubscribe = useUnsubscribe();
   const test = useTestPush();
-  const { events, set } = useNotifyEvents();
-  const push = state.data;
+  const push = status.data?.state;
+  const current = status.data?.current;
   const info = push ? STATE[push] : null;
 
   return (
@@ -73,19 +155,13 @@ export function Notifications() {
             </Button>
           </div>
         )}
-        <Section title="Notify me about">
-          <Group>
-            {EVENTS.map(({ key, label }) => (
-              <Row key={key} as="label" label={label} trailing={<Switch checked={events[key]} onCheckedChange={(on) => set(key, on)} />} />
-            ))}
-          </Group>
-        </Section>
-        {push === "on" && (
+        {current && <EventSwitches subscription={current} />}
+        {current && (
           <div className="mt-6 flex flex-col gap-2 px-4">
             <Button
               pending={test.isPending}
               onClick={() =>
-                test.mutate(undefined, {
+                test.mutate(current.endpoint, {
                   onSuccess: () => toast("Test notification sent", "done"),
                   onError: () => toast("Couldn't send a test notification.", "error"),
                 })
@@ -93,11 +169,12 @@ export function Notifications() {
             >
               Send a test notification
             </Button>
-            <Button variant="ghost" pending={disable.isPending} onClick={() => disable.mutate()}>
+            <Button variant="ghost" pending={unsubscribe.isPending} onClick={() => unsubscribe.mutate(current.endpoint)}>
               Turn off on this device
             </Button>
           </div>
         )}
+        {status.data && <OtherBrowsers subscriptions={status.data.others} />}
       </div>
     </Screen>
   );

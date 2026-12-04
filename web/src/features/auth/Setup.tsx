@@ -15,13 +15,24 @@ import { Unreachable } from "./Unreachable";
 type Step = "account" | "passkey" | "notifications" | "done";
 const STEPS: Step[] = ["account", "passkey", "notifications"];
 
+/** The numbered steps; adding a passkey only where the server offers passkeys. */
+function useSteps(): Step[] {
+  const info = useInfo();
+  return info.data?.passkeys === false ? STEPS.filter((step) => step !== "passkey") : STEPS;
+}
+
 /** A setup step: "Step 1 of 3", the title and body, the content, and the actions pinned at the bottom. */
 function StepScreen({ step, title, body, children, actions }: { step?: Step; title: string; body?: ReactNode; children?: ReactNode; actions: ReactNode }) {
-  const index = step ? STEPS.indexOf(step) + 1 : 0;
+  const steps = useSteps();
+  const index = step ? steps.indexOf(step) + 1 : 0;
   return (
     <div key={title} className="mx-auto flex min-h-dvh w-full max-w-[400px] animate-enter flex-col px-4 pt-safe [--enter-from:0px]">
       <div className="flex-1 pt-3">
-        {index > 0 && <p className="flex h-11 items-center text-footnote text-muted-foreground">Step {index} of 3</p>}
+        {index > 0 && (
+          <p className="flex h-11 items-center text-footnote text-muted-foreground">
+            Step {index} of {steps.length}
+          </p>
+        )}
         <h1 className="text-title">{title}</h1>
         {body && <p className="mt-2 text-body text-muted-foreground">{body}</p>}
         <div className="mt-6">{children}</div>
@@ -188,7 +199,13 @@ export function Setup() {
 
   switch (step) {
     case "account":
-      return <AccountStep code={code} onDone={() => setStep("passkey")} onExpired={() => setExpired(true)} />;
+      return (
+        <AccountStep
+          code={code}
+          onDone={() => setStep(info.data.passkeys ? "passkey" : "notifications")}
+          onExpired={() => setExpired(true)}
+        />
+      );
     case "passkey":
       return <PasskeyStep onDone={() => setStep("notifications")} />;
     case "notifications":

@@ -38,6 +38,9 @@ export function useAddPasskey() {
       const credential = await api.webauthn.register(options);
       return api.passkeys.registerFinish({ ceremony, credential, name: describeDevice(navigator.userAgent) });
     },
-    onSuccess: () => client.invalidateQueries({ queryKey: keys.passkeys }),
+    onSuccess: () => Promise.all([
+      client.invalidateQueries({ queryKey: keys.passkeys }),
+      client.invalidateQueries({ queryKey: keys.account }),
+    ]),
   });
 }

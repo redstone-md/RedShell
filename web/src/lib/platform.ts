@@ -56,18 +56,3 @@ export function describeDevice(userAgent: string): string {
   if (/Linux/.test(userAgent)) return "Linux";
   return "Browser";
 }
-
-function describeEngine(userAgent: string): string | null {
-  if (/Edg\//.test(userAgent)) return "Edge";
-  if (/Firefox\//.test(userAgent)) return "Firefox";
-  if (/Chrome\//.test(userAgent)) return "Chrome";
-  if (/Safari\//.test(userAgent)) return "Safari";
-  return null;
-}
-
-/** "iPhone · Safari" from a user agent, for the devices list. */
-export function describeBrowser(userAgent: string | null): string {
-  if (!userAgent) return "Browser";
-  const browser = describeEngine(userAgent);
-  return browser ? `${describeDevice(userAgent)} · ${browser}` : describeDevice(userAgent);
-}

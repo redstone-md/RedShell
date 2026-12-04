@@ -4,18 +4,24 @@
 //
 // Scenarios (`?mock=<name>`): default, empty, loading, error, signed-out, rate-limited,
 // unreachable, setup, setup-expired, reconnecting, diff, other, expiring, answer-fails,
-// remote-answer, arrival, no-passkeys, passkey-only.
+// remote-answer, arrival, no-passkeys, passkey-only, passkeys-off, push-on.
 
-import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/browser";
 import type { Transport } from "../client";
+import { MOCK_ENDPOINT, mockWebAuthn, mockWebPush } from "./platform";
 import { MockSocket, type SocketHost } from "./socket";
 import type {
+  Account,
   Approval,
   ApprovalAnswer,
   ApprovalDecision,
   ApiError,
   ClientMessage,
   Modes,
+  PairingInfo,
+  PasskeyChallenge,
+  PushEvent,
+  PushSubscriptionInfo,
+  ServerInfo,
   ServerMessage,
   SessionInfo,
   SshHost,
@@ -68,6 +74,16 @@ const text = (body: unknown, key: string) => {
   return typeof value === "string" ? value : "";
 };
 
+/** Enough of a check for the mock: the real server validates every field. */
+function isSshHost(body: unknown): body is SshHost {
+  return typeof field(body, "name") === "string";
+}
+
+/** The one pairing code the mock knows, typed as `KX7-4MP`. */
+const PAIRING_CODE = "KX74MP";
+
+const PUSH_EVENTS: readonly PushEvent[] = ["approval_requested", "needs_input", "finished", "failed", "notification"];
+
 class MockBackend implements SocketHost {
   private readonly scenario: string;
   private signedIn: boolean;
@@ -79,6 +95,7 @@ class MockBackend implements SocketHost {
   private devices;
   private browsers;
   private hosts: SshHost[] = [...data.hosts];
+  private pushSubscriptions: PushSubscriptionInfo[];
   private readonly sockets = new Set<MockSocket>();
   private nextChannel = 1;
   private nextId = 1;
@@ -91,7 +108,7 @@ class MockBackend implements SocketHost {
     const now = Date.now();
     const seed = data.seed(scenario, now);
     this.scenario = scenario;
-    this.signedIn = !["signed-out", "rate-limited", "unreachable", "setup", "setup-expired"].includes(scenario);
+    this.signedIn = !["signed-out", "rate-limited", "unreachable", "setup", "setup-expired", "passkeys-off"].includes(scenario);
     this.passkeyOnly = scenario === "passkey-only";
     this.refuseSockets = scenario === "loading" || scenario === "error";
     this.sessions = new Map(seed.sessions.map((s) => [s.id, s]));
@@ -100,6 +117,7 @@ class MockBackend implements SocketHost {
     this.passkeys = data.passkeys(now, scenario);
     this.devices = data.devices(now);
     this.browsers = data.browsers(now);
+    this.pushSubscriptions = data.pushSubscriptions(now, scenario === "push-on" ? MOCK_ENDPOINT : null);
     setInterval(() => {
       this.work();
     }, 2600);
@@ -148,30 +166,46 @@ class MockBackend implements SocketHost {
           protocol_version: 1,
           setup_required: this.scenario === "setup",
           min_password_length: 10,
-        });
+          passkeys: this.passkeysAvailable,
+        } satisfies ServerInfo);
       case "GET /api/auth/me":
         return this.signedIn ? ok(USER) : fail(401, "unauthorized", "Sign in first.");
       case "POST /api/auth/sign-in":
         if (this.scenario === "rate-limited") {
           return fail(429, "rate_limited", "Too many attempts.", { retry_after_secs: 42 });
         }
-        if (text(body, "username") !== USER.username || text(body, "password").length < 10 || this.passkeyOnly) {
+        if (text(body, "username") !== USER.username || text(body, "password").length < 10) {
           return fail(401, "invalid_credentials", "Wrong username or password.");
         }
+        if (this.passkeyOnly) return fail(403, "passkey_required", "This account signs in with a passkey.");
         return this.signIn();
       case "POST /api/setup":
         if (text(body, "code") === "expired") return fail(403, "forbidden", "This setup link has expired.");
         return this.signIn();
       case "POST /api/auth/passkey/begin":
+        if (!this.passkeysAvailable) return fail(503, "unavailable", "Passkeys need an https public_url.");
         return ok({
           ceremony: "mock-sign-in",
-          options: { challenge: "bW9jay1jaGFsbGVuZ2U", rpId: location.hostname, allowCredentials: [], timeout: 60_000 },
-        });
+          options: { publicKey: { challenge: "bW9jay1jaGFsbGVuZ2U", rpId: location.hostname, timeout: 60_000, userVerification: "required" } },
+        } satisfies PasskeyChallenge);
       case "POST /api/auth/passkey/finish":
         return this.signIn();
       default:
         return null;
     }
+  }
+
+  private get passkeysAvailable(): boolean {
+    return this.scenario !== "passkeys-off";
+  }
+
+  private account(): Account {
+    return {
+      ...USER,
+      passkey_only: this.passkeyOnly,
+      passkeys: this.passkeys.length,
+      passkeys_available: this.passkeysAvailable,
+    };
   }
 
   private signIn(): Reply {
@@ -186,7 +220,7 @@ class MockBackend implements SocketHost {
         for (const socket of this.sockets) socket.close(4001);
         return ok({});
       case "GET /api/account":
-        return ok({ passkey_only: this.passkeyOnly });
+        return ok(this.account());
       case "POST /api/account/password":
         return text(body, "current_password") === "wrong-password"
           ? fail(401, "invalid_credentials", "Wrong password.")
@@ -195,7 +229,7 @@ class MockBackend implements SocketHost {
         const enabled = field(body, "enabled") === true;
         if (enabled && this.passkeys.length === 0) return fail(409, "conflict", "Add a passkey first.");
         this.passkeyOnly = enabled;
-        return ok({ passkey_only: enabled });
+        return ok(this.account());
       }
       case "GET /api/account/passkeys":
         return ok(this.passkeys);
@@ -203,13 +237,15 @@ class MockBackend implements SocketHost {
         return ok({
           ceremony: "mock-register",
           options: {
-            challenge: "bW9jay1yZWdpc3Rlcg",
-            rp: { name: "RedShell", id: location.hostname },
-            user: { id: "dXNlci0x", name: USER.username, displayName: USER.username },
-            pubKeyCredParams: [{ type: "public-key", alg: -7 }],
-            authenticatorSelection: { residentKey: "required", userVerification: "preferred" },
+            publicKey: {
+              challenge: "bW9jay1yZWdpc3Rlcg",
+              rp: { name: "RedShell", id: location.hostname },
+              user: { id: "dXNlci0x", name: USER.username, displayName: USER.username },
+              pubKeyCredParams: [{ type: "public-key", alg: -7 }],
+              authenticatorSelection: { residentKey: "required", requireResidentKey: true, userVerification: "required" },
+            },
           },
-        });
+        } satisfies PasskeyChallenge);
       case "POST /api/account/passkeys/finish": {
         const passkey = { id: Date.now(), name: text(body, "name") || "Passkey", created_at: Date.now(), last_used_at: null };
         this.passkeys = [...this.passkeys, passkey];
@@ -243,13 +279,19 @@ class MockBackend implements SocketHost {
       else this.browsers = this.browsers.filter((b) => b.id !== id);
       return ok();
     }
-    const pairing = /^\/api\/pair\/([^/]+)(\/approve)?$/.exec(path);
+    const pairing = /^\/api\/pair\/([^/]+)(\/approve|\/reject)?$/.exec(path);
     if (pairing) {
       const code = decodeURIComponent(pairing[1] ?? "").replace("-", "").toUpperCase();
-      if (code !== "KX74MP") return fail(404, "not_found", "No such pairing request.");
-      return pairing[2]
-        ? ok()
-        : ok({ code: "KX7-4MP", device_name: "MacBook Pro", platform: "macOS", created_at: Date.now() - 2 * 60_000 });
+      if (code !== PAIRING_CODE) return fail(404, "not_found", "No such pairing request.");
+      const now = Date.now();
+      return ok({
+        code: "KX7-4MP",
+        device_name: "MacBook Pro",
+        platform: "macOS",
+        ip: "100.64.0.2",
+        created_at: now - 2 * 60_000,
+        expires_at: now + 8 * 60_000,
+      } satisfies PairingInfo);
     }
     return null;
   }
@@ -278,11 +320,26 @@ class MockBackend implements SocketHost {
         return ok(this.hosts);
       case "POST /api/hosts":
         return this.saveHost(body, null);
-      case "POST /api/push/subscriptions":
-      case "PUT /api/push/subscriptions":
+      case "GET /api/push/subscriptions":
+        return ok(this.pushSubscriptions);
+      case "POST /api/push/subscriptions": {
+        const subscription = { endpoint: text(body, "endpoint"), events: [...PUSH_EVENTS], created_at: Date.now(), current: true };
+        this.pushSubscriptions = [...this.pushSubscriptions.filter((sub) => !sub.current), subscription];
+        return ok({});
+      }
+      case "PUT /api/push/subscriptions": {
+        const events = field(body, "events");
+        const chosen = PUSH_EVENTS.filter((event) => Array.isArray(events) && events.includes(event));
+        this.pushSubscriptions = this.pushSubscriptions.map((sub) =>
+          sub.endpoint === text(body, "endpoint") ? { ...sub, events: chosen } : sub,
+        );
+        return ok({});
+      }
       case "DELETE /api/push/subscriptions":
+        this.pushSubscriptions = this.pushSubscriptions.filter((sub) => sub.endpoint !== text(body, "endpoint"));
+        return ok({});
       case "POST /api/push/test":
-        return ok();
+        return ok({});
       default:
         break;
     }
@@ -321,19 +378,8 @@ class MockBackend implements SocketHost {
   }
 
   private saveHost(body: unknown, previous: string | null): Reply {
-    const port = Number(field(body, "port"));
-    const optional = (key: string) => text(body, key) || null;
-    const saved: SshHost = {
-      name: text(body, "name"),
-      host: text(body, "host"),
-      user: optional("user"),
-      port: Number.isInteger(port) && port > 0 ? port : null,
-      identity_file: optional("identity_file"),
-      jump_host: optional("jump_host"),
-      group: optional("group"),
-      origin: "redshell",
-    };
-    if (!saved.name || !saved.host) return fail(400, "bad_request", "A host needs a name and an address.");
+    if (!isSshHost(body) || !body.name) return fail(400, "bad_request", "A host needs a name.");
+    const saved: SshHost = { ...body, origin: "redshell" };
     this.hosts = [...this.hosts.filter((h) => h.name !== previous && h.name !== saved.name), saved];
     return ok(saved);
   }
@@ -615,13 +661,6 @@ class MockBackend implements SocketHost {
   }
 }
 
-const fakeCredential = {
-  id: "bW9jay1jcmVkZW50aWFs",
-  rawId: "bW9jay1jcmVkZW50aWFs",
-  type: "public-key",
-  clientExtensionResults: {},
-} as const;
-
 export function createMockTransport(scenario: string): Transport {
   const backend = new MockBackend(scenario);
   return {
@@ -629,20 +668,7 @@ export function createMockTransport(scenario: string): Transport {
     createSocket: () => backend.connect(),
     socketUrl: "mock://pi/api/ws",
     host: "pi.tail9c2.ts.net",
-    webauthn: {
-      authenticate: async (): Promise<AuthenticationResponseJSON> => {
-        await delay(900);
-        return {
-          ...fakeCredential,
-          response: { clientDataJSON: "e30", authenticatorData: "AA", signature: "AA", userHandle: "dXNlci0x" },
-        };
-      },
-      register: async (): Promise<RegistrationResponseJSON> => {
-        await delay(900);
-        return { ...fakeCredential, response: { clientDataJSON: "e30", attestationObject: "AA", transports: ["internal"] } };
-      },
-      supportsAutofill: () => Promise.resolve(false),
-      cancel: () => undefined,
-    },
+    webauthn: mockWebAuthn,
+    webPush: mockWebPush(scenario === "push-on"),
   };
 }

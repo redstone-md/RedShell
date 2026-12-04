@@ -1,6 +1,5 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
-import type { NotificationEvents } from "../api/types";
 
 export type Appearance = "system" | "dark" | "light";
 
@@ -16,14 +15,11 @@ interface Prefs {
   /** New session defaults: the profile and folder used last. */
   lastProfile: string | null;
   lastFolder: string | null;
-  /** Events this device is notified of (all on by default). */
-  notify: NotificationEvents;
   setAppearance: (appearance: Appearance) => void;
   setFontSize: (size: number) => void;
   setScreenReader: (on: boolean) => void;
   toggleKeyBarOnDesktop: () => void;
   rememberStart: (profile: string, folder: string | null) => void;
-  setNotify: (notify: NotificationEvents) => void;
 }
 
 const clampFont = (size: number) => Math.min(FONT_SIZE.max, Math.max(FONT_SIZE.min, Math.round(size)));
@@ -38,24 +34,21 @@ export const usePrefs = create<Prefs>()(
       keyBarOnDesktop: false,
       lastProfile: null,
       lastFolder: null,
-      notify: { approvals: true, input: true, finished: true, failed: true },
       setAppearance: (appearance) => set({ appearance }),
       setFontSize: (size) => set({ fontSize: clampFont(size) }),
       setScreenReader: (screenReader) => set({ screenReader }),
       toggleKeyBarOnDesktop: () => set((state) => ({ keyBarOnDesktop: !state.keyBarOnDesktop })),
       rememberStart: (lastProfile, lastFolder) => set({ lastProfile, lastFolder }),
-      setNotify: (notify) => set({ notify }),
     }),
     {
       name: "redshell:prefs",
-      partialize: ({ appearance, fontSize, screenReader, keyBarOnDesktop, lastProfile, lastFolder, notify }) => ({
+      partialize: ({ appearance, fontSize, screenReader, keyBarOnDesktop, lastProfile, lastFolder }) => ({
         appearance,
         fontSize,
         screenReader,
         keyBarOnDesktop,
         lastProfile,
         lastFolder,
-        notify,
       }),
     },
   ),

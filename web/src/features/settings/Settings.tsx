@@ -1,14 +1,15 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { keys, useAccountSettings, useApi, useBrowsers, useDevices, useHosts, useInfo, useMe, usePasskeys } from "../../api/queries";
+import { keys, useAccount, useApi, useBrowsers, useDevices, useHosts, useInfo } from "../../api/queries";
 import { Confirm } from "../../components/Dialog";
 import { ButtonRow, Group, LinkRow, Row, Section } from "../../components/List";
 import { Screen } from "../../components/Screen";
 import { Segmented } from "../../components/Segmented";
 import { Switch } from "../../components/Switch";
 import { shortHost } from "../../lib/platform";
-import { type PushState, usePushState } from "../../pwa/push";
+import { type PushState, usePushStatus } from "../../pwa/push";
 import { type Appearance, usePrefs } from "../../state/prefs";
+import type { Account } from "../../api/types";
 import { FontStepper } from "./FontStepper";
 
 const APPEARANCE = [
@@ -25,8 +26,10 @@ const PUSH_LABEL: Record<PushState, string> = {
   unsupported: "Unavailable",
 };
 
-function passkeyOnlyNote(on: boolean, passkeys: number): string {
+function passkeyOnlyNote(account: Account): string {
+  const { passkey_only: on, passkeys, passkeys_available: available } = account;
   if (on) return "Password sign-in is turned off for this account.";
+  if (!available) return "Passkeys need this server at an https address.";
   if (passkeys === 0) return "Add a passkey to turn this on.";
   return "Turn this on to sign in only with passkeys.";
 }
@@ -34,26 +37,24 @@ function passkeyOnlyNote(on: boolean, passkeys: number): string {
 function AccountSection() {
   const api = useApi();
   const client = useQueryClient();
-  const me = useMe();
-  const settings = useAccountSettings();
-  const passkeys = usePasskeys();
+  const account = useAccount();
   const [confirming, setConfirming] = useState(false);
-  const passkeyOnly = settings.data?.passkey_only ?? false;
-  const count = passkeys.data?.length;
+  const passkeyOnly = account.data?.passkey_only ?? false;
+  const count = account.data?.passkeys;
 
   const setPasskeyOnly = useMutation({
-    mutationFn: (enabled: boolean) => api.accountSettings.setPasskeyOnly(enabled),
+    mutationFn: (enabled: boolean) => api.account.setPasskeyOnly(enabled),
     onSuccess: (next) => {
-      client.setQueryData(keys.accountSettings, next);
+      client.setQueryData(keys.account, next);
       setConfirming(false);
     },
   });
 
   return (
-    <Section title="Account" footnote={settings.data && count !== undefined ? passkeyOnlyNote(passkeyOnly, count) : undefined}>
+    <Section title="Account" footnote={account.data && passkeyOnlyNote(account.data)}>
       <Group>
-        <Row label="Username" value={me.data?.username ?? ""} />
-        <LinkRow to="/settings/passkeys" label="Passkeys" value={count} />
+        <Row label="Username" value={account.data?.username ?? ""} />
+        <LinkRow to="/settings/passkeys" label="Passkeys" value={account.data?.passkeys_available === false ? "Off" : count} />
         <LinkRow to="/settings/password" label="Password" value={passkeyOnly ? "Off" : undefined} />
         <Row
           as="label"
@@ -61,7 +62,7 @@ function AccountSection() {
           trailing={
             <Switch
               checked={passkeyOnly}
-              disabled={!settings.data || (!passkeyOnly && !count) || setPasskeyOnly.isPending}
+              disabled={!account.data || (!passkeyOnly && !count) || setPasskeyOnly.isPending}
               onCheckedChange={(on) => (on ? setConfirming(true) : setPasskeyOnly.mutate(false))}
             />
           }
@@ -87,13 +88,13 @@ function ServerSection() {
   const devices = useDevices();
   const browsers = useBrowsers();
   const hosts = useHosts();
-  const push = usePushState();
+  const push = usePushStatus();
   const deviceCount = devices.data && browsers.data ? devices.data.length + browsers.data.length : undefined;
   return (
     <Section title="This server">
       <Group>
         <LinkRow to="/settings/devices" label="Devices" value={deviceCount} />
-        <LinkRow to="/settings/notifications" label="Notifications" value={push.data ? PUSH_LABEL[push.data] : undefined} />
+        <LinkRow to="/settings/notifications" label="Notifications" value={push.data ? PUSH_LABEL[push.data.state] : undefined} />
         <LinkRow to="/hosts" label="SSH hosts" value={hosts.data?.length} />
       </Group>
     </Section>
