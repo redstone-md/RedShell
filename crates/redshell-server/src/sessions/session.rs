@@ -396,6 +396,12 @@ impl SessionObserver for Tap {
         }
     }
 
+    fn on_alt_screen(&mut self, active: bool) {
+        if !active {
+            self.hub.publish(Feed::LeftAltScreen);
+        }
+    }
+
     fn on_notification(&mut self, title: Option<&str>, body: &str) {
         self.ctx.event(
             &self.session,

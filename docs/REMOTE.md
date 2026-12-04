@@ -154,8 +154,9 @@ not show: cursor position and pen, application cursor and keypad, bracketed past
 reporting and its encoding, focus reporting, cursor visibility and shape, and the title. It is
 cut exactly where the live stream continues, so no output is lost or repeated. Not carried: a
 scroll region, saved cursors and character sets, and while a full-screen program uses the
-alternate screen, the normal screen behind it (it comes back blank when the program exits).
-Full-screen programs redraw on the resize a new client causes.
+alternate screen, the normal screen behind it. A client that joined while the alternate screen
+was up therefore gets a fresh `snapshot` when the program leaves it. Full-screen programs redraw
+on the resize a new client causes.
 
 A client that cannot keep up never slows the program or the other clients: each client has a
 small queue, and when it is full that client's output is dropped and it gets a fresh snapshot

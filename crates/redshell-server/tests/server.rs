@@ -423,6 +423,35 @@ async fn sessions_outlive_clients_and_report_exit() {
     assert!(data.contains("done"));
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn leaving_the_alt_screen_resyncs_clients_that_joined_on_it() {
+    let h = Harness::start("").await;
+    h.setup().await;
+    let token = h.device_token().await;
+    let script = "echo normal-line; printf '\\033[?1049hfull-screen'; read go; printf '\\033[?1049l'; sleep 10";
+    let session = h.create(&token, json!({"command": ["sh", "-c", script]})).await;
+    screen_with(&h, &token, &session.id, "full-screen").await;
+
+    let mut ws = h.ws(&token).await;
+    send(&mut ws, ClientMessage::Attach { session: session.id.clone(), cols: 80, rows: 24 }).await;
+    let mut out = Vec::new();
+    let (channel, attached) = until(&mut ws, &mut out, |e, _| match e {
+        Event::Json(ServerMessage::Attached { channel, snapshot, .. }) => Some((*channel, snapshot.clone())),
+        _ => None,
+    })
+    .await;
+    assert!(attached.modes.alt_screen && !attached.data.contains("normal-line"));
+    send(&mut ws, ClientMessage::Input { channel, data: "\r".into() }).await;
+    let resync = until(&mut ws, &mut out, |e, _| match e {
+        Event::Json(ServerMessage::Snapshot { snapshot, .. }) => Some(snapshot.clone()),
+        _ => None,
+    })
+    .await;
+    assert!(!resync.modes.alt_screen);
+    assert!(resync.data.contains("normal-line"), "{:?}", resync.data);
+}
+
 /// Attaches to a session and reads until its screen shows `needle`.
 #[cfg(unix)]
 async fn screen_with(h: &Harness, token: &str, session: &str, needle: &str) -> String {

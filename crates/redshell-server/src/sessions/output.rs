@@ -26,6 +26,9 @@ pub enum Feed {
         cols: u16,
         rows: u16,
     },
+    /// The program left the alternate screen, after the output that did.
+    /// A client that joined while it was up has no normal screen behind it.
+    LeftAltScreen,
 }
 
 #[derive(Default)]

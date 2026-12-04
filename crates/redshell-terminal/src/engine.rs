@@ -895,6 +895,7 @@ fn io_loop(mut reader: Box<dyn Read + Send>, term: &FairMutex<Term<Listener>>, s
         };
         let chunk = &buf[..n];
         let mut grid = term.lock();
+        let alt_before = grid.mode().contains(TermMode::ALT_SCREEN);
         parser.advance(&mut grid, chunk, |event| match event {
             Parsed::Cwd(cwd) => {
                 shared.observe(|o| o.on_cwd(&cwd));
@@ -909,8 +910,12 @@ fn io_loop(mut reader: Box<dyn Read + Send>, term: &FairMutex<Term<Listener>>, s
         });
         // Counted under the lock, so a replay's offset matches its grid.
         shared.bytes_out.fetch_add(n as u64, Ordering::Release);
+        let alt_after = grid.mode().contains(TermMode::ALT_SCREEN);
         drop(grid);
         shared.observe(|o| o.on_output(chunk));
+        if alt_after != alt_before {
+            shared.observe(|o| o.on_alt_screen(alt_after));
+        }
         shared.wake();
     }
 }
@@ -1226,6 +1231,9 @@ mod tests {
         fn on_notification(&mut self, title: Option<&str>, body: &str) {
             self.0.lock().push(format!("{title:?}: {body}"));
         }
+        fn on_alt_screen(&mut self, active: bool) {
+            self.0.lock().push(format!("alt screen {active}"));
+        }
     }
 
     #[cfg(unix)]
@@ -1237,6 +1245,17 @@ mod tests {
         wait_for(&t, |ev| matches!(ev, TerminalEvent::Exited(_)));
         assert_eq!(*alerts.0.lock(), ["Some(\"Agent\"): Done", "bell"]);
         assert_eq!(t.replay(0).offset, t.bytes_received());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn alt_screen_switches_reach_the_observer() {
+        let alerts = Alerts::default();
+        let script = r"printf '\033[?1049h'; sleep 0.2; printf '\033[?1049l'";
+        let spec = CommandSpec::new("/bin/sh").arg("-c").arg(script);
+        let t = Terminal::spawn(&spec, TerminalOptions { observer: Some(Box::new(alerts.clone())), ..opts() }).unwrap();
+        wait_for(&t, |ev| matches!(ev, TerminalEvent::Exited(_)));
+        assert_eq!(*alerts.0.lock(), ["alt screen true", "alt screen false"]);
     }
 
     #[cfg(unix)]

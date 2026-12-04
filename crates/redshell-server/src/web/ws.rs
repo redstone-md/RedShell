@@ -4,7 +4,9 @@
 //! writer task owns the socket; each attached session has a forwarder task
 //! that turns its output queue into binary frames. A forwarder whose queue
 //! ended because the client fell behind sends a fresh snapshot and goes on;
-//! one whose session is gone sends `detached`.
+//! one whose session is gone sends `detached`. A client whose snapshot was
+//! taken on the alternate screen has nothing behind it, so it gets a fresh
+//! snapshot as well when the program leaves that screen.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -211,7 +213,7 @@ impl Connection {
         let attached = ServerMessage::Attached { channel, session: session.info(), snapshot: snapshot(&replay) };
         self.send(&attached).await;
         let forwarder =
-            tokio::spawn(forward(self.app.clone(), session.clone(), channel, self.out.clone(), queue, replay.offset));
+            tokio::spawn(forward(self.app.clone(), session.clone(), channel, self.out.clone(), queue, replay));
         self.channels
             .insert(channel, Attachment { session, client, size: (cols, rows), forwarder: forwarder.abort_handle() });
         Ok(())
@@ -293,8 +295,11 @@ async fn forward(
     channel: u16,
     out: mpsc::Sender<Message>,
     mut queue: mpsc::Receiver<Feed>,
-    mut offset: u64,
+    replay: Replay,
 ) {
+    let mut offset = replay.offset;
+    // The client's screen came from the alternate screen.
+    let mut on_alt = replay.modes.alt_screen;
     loop {
         while let Some(feed) = queue.recv().await {
             let sent = match feed {
@@ -307,6 +312,8 @@ async fn forward(
                     out.send(Message::Binary(frame(channel, &bytes[skip..]).into())).await.is_ok()
                 }
                 Feed::Resized { cols, rows } => send(&out, &ServerMessage::Resized { channel, cols, rows }).await,
+                Feed::LeftAltScreen if on_alt => break,
+                Feed::LeftAltScreen => continue,
             };
             if !sent {
                 return;
@@ -316,9 +323,9 @@ async fn forward(
             send(&out, &ServerMessage::Detached { channel }).await;
             return;
         }
-        // The client fell behind: start over from the current screen.
+        // The client fell behind, or lacks the screen the program went back to: start over.
         let Ok((fresh, replay)) = subscribe(&session).await else { return };
-        (queue, offset) = (fresh, replay.offset);
+        (queue, offset, on_alt) = (fresh, replay.offset, replay.modes.alt_screen);
         if !send(&out, &ServerMessage::Snapshot { channel, snapshot: snapshot(&replay) }).await {
             return;
         }

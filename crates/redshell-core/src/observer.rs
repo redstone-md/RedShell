@@ -24,6 +24,9 @@ pub trait SessionObserver: Send {
     fn on_bell(&mut self) {}
     /// The program asked for a desktop notification (OSC 9 / OSC 777).
     fn on_notification(&mut self, _title: Option<&str>, _body: &str) {}
+    /// The program switched to (`true`) or back from the alternate screen.
+    /// Called after the [`Self::on_output`] that switched it.
+    fn on_alt_screen(&mut self, _active: bool) {}
 }
 
 /// Fans one stream out to several observers.
@@ -64,4 +67,5 @@ fan_out! {
     on_exit(code: Option<i32>),
     on_bell(),
     on_notification(title: Option<&str>, body: &str),
+    on_alt_screen(active: bool),
 }
