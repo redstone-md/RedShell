@@ -69,7 +69,7 @@ There is no fainter text tier. Anything quieter than `--muted-foreground` fails 
 - the single primary action on a screen, including the composer's send button;
 - the terminal cursor;
 - the focus ring;
-- the 2px edge of the selected session in the wide layout, as on the desktop.
+- the 2px edge of the selected row (a session, or the current footer row) in the wide layout, as on the desktop.
 
 Everything else that marks "on" or "selected" (switches, checkmarks, the latched Ctrl key, the selected segment) uses `--foreground`.
 
@@ -114,8 +114,8 @@ Code text on both tints stays `--foreground` (15:1).
   - selection `--primary` at 28%.
 
 **Scrims:**
-- **Under sheets:** black 55% (dark) and `rgb(10 10 18 / 30%)` (light). The terminal behind stays legible as context.
-- **Under centred dialogs:** the desktop's values, black 72% and `rgb(10 10 18 / 45%)`.
+- **Under sheets:** black 55% (dark) and `rgb(23 15 16 / 30%)` (light, the warm near-black of `--foreground`). The terminal behind stays legible as context.
+- **Under centred dialogs:** black 72% (dark, the desktop's value) and `rgb(23 15 16 / 45%)` (light).
 
 ### 1.3 Type
 
@@ -183,8 +183,10 @@ Elevation is hairlines first, shadow only where something floats over the termin
 |---|---|---|---|
 | 0 | Page, terminal, header | `--background`, no shadow | same |
 | 1 | List groups | `--card` + 1px `--border` | same |
-| 2 | Sheets, menus, dialogs | `--popover` + 1px `--border` + scrim, no shadow | adds `0 -8px 32px rgb(23 15 16 / 10%)` for sheets and `0 8px 24px rgb(23 15 16 / 12%)` for menus |
-| 3 | Toasts, banners | `--popover` + 1px `--border` + `0 8px 24px rgb(0 0 0 / 50%)` | `0 4px 16px rgb(23 15 16 / 12%)` |
+| 2 | Sheets, dialogs | `--popover` + 1px `--border` + scrim, no shadow | adds `0 -8px 32px rgb(23 15 16 / 10%)` for sheets and `0 8px 24px rgb(23 15 16 / 12%)` for dialogs |
+| 3 | Toasts, banners, menus | `--popover` + 1px `--border` + `0 8px 24px rgb(0 0 0 / 50%)` | `0 4px 16px rgb(23 15 16 / 12%)` |
+
+Menus float over the page without a scrim, so they take the level-3 shadow to separate from the rows beneath them in the dark theme.
 
 The header gets its bottom hairline only once content has scrolled under it.
 
@@ -292,26 +294,31 @@ The header gets its bottom hairline only once content has scrolled under it.
 - **Shape:** 48px tall, `--muted` fill, 1px `--field-border` outline, `--radius-lg`, 12px horizontal padding, `--text-body`.
 - **Label:** above the field in `--text-footnote` 500.
 - **Helper or error:** below the field in `--text-footnote`. Errors are `--destructive` with a 14px `circle-alert` icon, and `aria-describedby` links them to the field.
+- **Inline errors everywhere** (under a field, above a sheet's actions, in a dialog) use that same form: the 14px `circle-alert`, `--text-footnote` `--destructive`, and a sentence that ends with a period ("Username or password is incorrect.").
 - **Focus:** a 1px `--ring` border plus the ring. Mono values (host, path) use `--mono-body` at 16px.
 - **Passwords:** a 44px eye toggle sits inside the field on the right.
+- **Gutters:** forms of stacked fields keep everything on the 16px screen gutter: body text, labels, inputs and errors. Only section headers and footnotes of inset groups sit at 20px.
+
+**Field row.** Forms with many short values (an SSH host, a port forward) use inline rows inside a group instead of stacked fields: a 48px row with the label on the left in `--text-body` and the value as a right-aligned input, as a read-only row shows it, with a placeholder that shows the kind of value expected ("prod-api", "10.0.4.12", "22"). The row tints `--accent` while its field has focus. Helpers and errors go under the group as a footnote, linked with `aria-describedby`.
 
 **Switch.** The native `<input type="checkbox" switch>` where supported, otherwise a styled checkbox:
 - 51×31px, with a 27px thumb;
 - when on, the track is `--foreground` and the thumb is `--background`;
-- when off, the track is `--secondary` with a 1px `--field-border` and the thumb is `--muted-foreground`;
+- when off, the track is `--secondary` with a 1px `--field-border`; the thumb is `--muted-foreground` on dark, and on light it is white with a 1px `--field-border` and `0 1px 2px rgb(23 15 16 / 20%)`, so it reads on the pale track;
 - the whole row is the target.
 
 ### 3.3 Segmented control
 
 - 44px tall, `--secondary` track, `--radius-lg`, 2px inner padding.
-- The selected segment is `--popover` with 1px `--border` (dark) or `#fff` with `0 1px 2px rgb(23 15 16 / 10%)` (light). Its label is `--foreground` 500; the others are `--muted-foreground`.
+- The selected segment is `color-mix(in oklch, var(--foreground) 12%, var(--secondary))` with 1px `--border` (dark: lighter than the track, so it reads as raised, not pressed in) or `#fff` with `0 1px 2px rgb(23 15 16 / 10%)` (light). Its label is `--foreground` 500; the others are `--muted-foreground`.
 - The selection slides 200ms `--ease-out`, or switches instantly under reduced motion.
 - It is a `radiogroup`, and arrow keys move the selection.
 
 ### 3.4 List row and group
 
 - **Group:** `--card`, 1px `--border`, `--radius-xl`, inset 16px from the screen edges. Rows inside are separated by `--border` hairlines that are inset to the text start.
-- **Single-line row:** 48px, with an optional 20px leading icon in `--muted-foreground`, the label in `--text-body`, and a trailing value in `--muted-foreground` and/or a `chevron-right` 16px. Detail rows end in a chevron; action rows don't.
+- **Single-line row:** 48px, the label in `--text-body`, and a trailing value in `--muted-foreground` and/or a `chevron-right` 16px. Detail rows end in a chevron; action rows don't.
+- **Leading marks:** rows of things (sessions, agents and shells in New session, SSH hosts) lead with the 32px tile of §3.5, and their hairlines are inset to the text after it. Action rows ("Add port forward") lead with a 20px glyph in `--muted-foreground`.
 - **Two-line row:** 60px, with the title in `--text-body` 500 and the subtitle in `--text-footnote` `--muted-foreground` (mono for hosts and paths).
 - **Section header:** `--text-footnote` 500 `--muted-foreground`, 16px from the screen edge plus 4, with an optional count after one space in the same style.
 - **Footnote under a group:** `--text-footnote` `--muted-foreground`, 8px below it. This is where explanations live, not in the rows.
@@ -340,8 +347,10 @@ A two-line row inside a group, 68px tall, and the whole row is one target.
 
 **Line 2:**
 - The state badge (§3.6), then 6px, then the detail on one line with an ellipsis.
+- After a bare badge ("Ended", "Done", "Working") a ` · ` in `--muted-foreground` sits between them, 6px either side, so the label and the detail never run together. A tinted pill is its own separator.
 - In Needs you rows the detail is `--foreground` mono: the command, the file being edited ("edit src/lib/feed.ts") or the question.
-- In other rows it is `--muted-foreground` mono: the last line of output, with ANSI stripped.
+- In other rows it is `--muted-foreground` mono: the last line of output, with ANSI stripped. A line that is only prompt characters (`>`, `$`, `❯`, `›`, `#`, `%`) says nothing and is left out.
+- While a row's menu is open, the row stays tinted `--accent`.
 
 **Interaction:**
 - Pressing tints the row `--accent`.
@@ -363,13 +372,13 @@ A two-line row inside a group, 68px tall, and the whole row is one target.
 ┌──────────────────────────────────────────┐
 │ esc  tab  ctrl │ <-  up  dn  -> │ paste  │
 └──────────────────────────────────────────┘
-  5 + 3×44 + 9 + 4×44 + 9 + 44 + 5 = 390
+  5 + 44 + 45 + 47 + 9 + 4×44 + 9 + 44 + 5 = 384
 ```
 
-The bar holds exactly eight keys at 390px: three modifiers, four arrows and Paste, with two 9px dividers and 5px end padding.
+The bar holds eight keys at 390px: three modifiers, four arrows and Paste, with two 9px dividers and 5px end padding.
 
 **Key caps:**
-- 32px tall visuals centred in 44×44 targets, `--secondary` fill, `--radius-sm`;
+- 32px tall visuals, at least 36px wide (4px side padding around the label), each in a target 8px wider and at least 44×44, so every pair of caps is 8px apart; `--secondary` fill, `--radius-sm`;
 - labels are `--mono-body` lowercase, with arrows as Lucide `arrow-left`, `arrow-up`, `arrow-down`, `arrow-right` and Paste as `clipboard-paste`;
 - the dividers are a 1px hairline, 20px tall and centred;
 - on screens narrower than 390px, or at large text sizes, the row scrolls horizontally with Paste last. Keys never shrink.
@@ -377,7 +386,7 @@ The bar holds exactly eight keys at 390px: three modifiers, four arrows and Past
 **Keys:**
 - **Esc** sends `\x1b`.
 - **Tab** sends `\t`.
-- **Long-press Tab (350ms)** sends Shift+Tab (`\x1b[Z`), which cycles Claude Code's permission modes. The cap shows a small `⇧` at its top right in `--muted-foreground` as the hint, and the Android haptic fires when the long-press registers.
+- **Long-press Tab (350ms)** sends Shift+Tab (`\x1b[Z`), which cycles Claude Code's permission modes. The cap shows a 9px `⇧` inside it, 3px from its top and 4px from its right, in `--muted-foreground` as the hint (the cap takes 10px of right padding for it), and the Android haptic fires when the long-press registers.
 - **Ctrl** is a sticky modifier:
   - one tap latches it for the next key, filling the cap with `--foreground` and turning its label `--background`;
   - a double tap locks it, adding a 2px `--background` underline to the label until the next tap;
@@ -400,15 +409,18 @@ A 56px row above the key bar: a 40px field with 8px vertical padding, 12px side 
 ```
 
 **Field:**
-- `--muted` fill, 1px `--field-border`, `--radius-lg`, `--text-body` (16px minimum) and `--font-sans`;
+- `--muted` fill, 1px `--field-border`, `--radius-lg`, `--text-body` (16px minimum) and `--font-sans`; shell and SSH sessions, whose input is a command, use `--font-mono` at 16px;
 - it grows to 5 lines (about 140px) and then scrolls;
-- placeholders: "Message Claude" (or Codex, or OpenCode), "Command" for shells, "Command on prod-api" for SSH.
+- placeholders: "Message Claude" (or Codex, or OpenCode), "Command" for shells, "Command on prod-api" for SSH;
+- a tap focuses it with the 1px `--ring` border alone; the focus halo of §2.3 is for keyboard focus with a fine pointer.
 
-**Send:** a 36px circle inside a 44px target, always present.
+**Send:** a 36px circle inside a 44px target, always present, 12px from the right edge (as the field is from the left). It sits on the field's bottom edge, 2px inside it, so on a multi-line field it stays next to the last line.
 - **With text:** `--primary-solid` with a white Lucide `arrow-up`. It sends the text followed by `\r`, bracketed when the text has newlines and the session has bracketed paste on.
 - **Empty:** `--secondary` with a `--foreground` Lucide `corner-down-left`, labelled "Return". It sends `\r` alone, which confirms an option the agent's TUI has highlighted.
 - The two faces cross-fade over 160ms.
 - Return on the phone keyboard also sends (`enterkeyhint="send"`). On desktop, Enter sends and Shift+Enter adds a newline.
+
+**Wide layout:** the field and the send button are capped at 720px together, starting from the terminal's left edge; the row's hairline and fill still span the pane. Compose stays the default with a fine pointer too, so the composer never moves between layouts.
 
 **Modes:**
 - **Compose** is the default for every session.
@@ -450,8 +462,11 @@ The most important surface in the app. It is a bottom sheet with a grabber (36×
 
 **Preview:**
 - The tool's `description` field, when present, goes above the block as body text.
-- The block is `--sunken`, `--radius-md`, 12px padding, `--mono-body`, and wraps with a 2-character hanging indent. It never scrolls horizontally.
+- The block is `--sunken`, `--radius-md`, 12px padding, `--mono-body` without ligatures (it shows the characters that will run), and wraps with a 2-character hanging indent. It never scrolls horizontally.
 - A `$ ` prompt in `--muted-foreground` starts each command.
+- The description and block scroll together in the sheet's middle, which never shrinks below 120px (about five lines). When it clips, a 24px fade into `--popover` at its bottom says there is more, and a compact ghost "Show all" under it raises the sheet to full height (the page-sheet height of §4.6). The action rows below never move.
+
+**Landscape** (viewport height under 500px): the sheet uses two columns. The header and the preview fill the left; the actions sit in a 280px column on the right, aligned to the bottom, with any error above them.
 
 **Actions, in thumb order (the highest-value action is lowest and to the right):**
 - **Allow** (primary, 2fr) and **Deny** (secondary, 1fr), large.
@@ -477,17 +492,19 @@ The most important surface in the app. It is a bottom sheet with a grabber (36×
 │ ╰──────────────────────────────────────╯ │
 ```
 
-- **File header:** the path in mono `--foreground`, ellipsized from the start so the file name is kept ("…/lib/feed.ts"), and the counts at the right in `--diff-add-fg` / `--diff-del-fg`.
+- **File header:** the path in mono `--foreground`, ellipsized from the start so the file name is kept ("…/lib/feed.ts"), and the counts at the right in `--diff-add-fg` / `--diff-del-fg`, `+12 −3` with a real minus (U+2212). The header stays at the top of the scrolling preview.
 - **Lines:**
   - a 2ch sign column in the sign colours, and no line numbers on phones (line numbers appear at 900px and wider, in `--muted-foreground`);
-  - lines wrap with the background tint spanning the full row;
+  - lines wrap with the background tint spanning the full row, and a wrapped line hangs 2ch further in than its start (`padding-left: 2ch; text-indent: -2ch`);
   - three lines of context around each hunk.
+- **Opening position:** when the diff doesn't fit, the preview opens scrolled to its first change with one line of context above it, under the file header, so a short sheet shows the − and + lines rather than the context.
 - **Write** to a new file shows the header label "New file" and all lines as additions, truncated at 40 lines with "Show all 212 lines".
 - **MultiEdit** shows each edit as a hunk, separated by `⋯`.
 
 **Other tools** (WebFetch, MCP tools and the rest) show a key-value list inside the sunken block:
-- keys in `--text-footnote` `--muted-foreground`;
-- values in mono `--foreground`;
+- keys in `--text-footnote` `--muted-foreground`, written for people: `url` is "URL", `file_path` "File path", `max_results` "Max results";
+- values in mono `--foreground`, which may break after each `/` (a `<wbr>`), so URLs and paths wrap between segments rather than inside a name;
+- values that are prose (a prompt or question of three or more words, without code punctuation) in sans `--text-body`;
 - long values clamped to 4 lines with "Show all".
 
 **Lifecycle:**
@@ -496,12 +513,12 @@ The most important surface in the app. It is a bottom sheet with a grabber (36×
 - **Dismissal** (drag, Esc or scrim tap) doesn't answer. The sheet collapses into a 48px peek bar above the composer reading "● Claude wants to run npm ci", with a "Review" ghost button. Tapping it reopens the sheet.
 - **Answered on another device:** the action rows are replaced by a single line, "Allowed on MacBook" or "Denied on MacBook", with a `check` or `x` glyph. The sheet closes after 1.2s, and the next queued request slides in.
 - **Timed out:** the action rows are replaced by "Timed out. Claude will ask in the terminal." and an "Open terminal" secondary button.
-- **Send failed:** an inline error under the actions reads "Couldn't send your answer. Check the connection and try again." The buttons stay live, and the sheet stays open.
+- **Send failed:** an inline error (§3.2) between the preview and Always allow reads "Couldn't send your answer. Check the connection and try again." The sheet grows upwards to fit it, so the action rows never move under the thumb that just tapped them; in the wide layout the dialog keeps its bottom edge where it opened for the same reason. The buttons stay live, and the sheet stays open.
 - **Success:** no toast. The sheet closing and the badge change are the feedback.
 
 ### 3.10 Toast
 
-- **Placement:** bottom centre, 12px above the bottom chrome (above the composer in a session, above the home indicator elsewhere).
+- **Placement:** bottom centre, 12px above the bottom chrome: in a session its bottom is the composer's top (or the peek bar's, or the ended bar's) minus 12px, and it follows the composer as it grows and the keyboard as it opens; elsewhere it sits 12px above the home indicator.
 - **Shape:** full width minus 32px, at most 420px wide, 48px minimum height, level-3 surface, `--radius-lg`.
 - **Content:** a 16px leading glyph (none, `check` in `--state-done`, or `circle-alert` in `--destructive`), the text in `--text-footnote` `--foreground`, and an optional trailing ghost action such as "Undo" or "Retry".
 - **Behaviour:** one toast at a time, shown for 4s, or 6s with an action. Swiping down dismisses it, and it has `role="status"`.
@@ -510,8 +527,23 @@ The most important surface in the app. It is a bottom sheet with a grabber (36×
 ### 3.11 Banner (attention from elsewhere)
 
 - **Placement:** at the top, under the status bar, inset 8px, level-3 surface, `--radius-xl`, 64px tall.
-- **Content:** the agent tile, "Codex needs approval" in body 500 with the session title in footnote, and a "Review" ghost button.
+- **Content:** the agent tile, then an 8px `--primary` dot and "Codex needs approval" in body 500 on one line with an end ellipsis, the session title in footnote under it, and a compact 36px "Review" ghost button.
 - **Behaviour:** shown for 6s, and an upward swipe dismisses it. Tapping it opens that session with its sheet. Only one banner shows at a time, the newest replacing the old one.
+- **Where:** only where the arrival isn't already on screen. Never on the inbox, where the row rises into Needs you; never in the wide layout, whose sidebar is the inbox and always visible; and never in the session that asks, where the sheet opens instead. Every arrival is still announced in the live region.
+
+### 3.13 Empty and error screens
+
+One template for every screen with nothing to show or that failed: a 40px Lucide glyph in `--muted-foreground`, a `--text-heading` title, a `--text-body` muted body, and 16px below it the action (or a command block). It sits 18vh down a screen that has a header, or centred on a page that has none.
+
+| Screen | Glyph | Title / body | Action |
+|---|---|---|---|
+| No sessions | `terminal` | "No sessions yet" / "Start an agent, a shell or an SSH session on pi." | primary New session |
+| Sessions failed | `circle-alert` | "Couldn't load sessions" / "The server didn't send the list. Try again in a moment." | Retry |
+| Unreachable | `wifi-off` | "Can't reach pi.tail9c2.ts.net" / "Check that you're on your tailnet or network." | Retry |
+| Session gone | `square-dashed` | "This session no longer exists" / "It ended and was removed from the server." | Back to sessions (the header keeps its back chevron) |
+| Setup link expired | `timer-off` | "This setup link has expired" / how to get a new one | `redshell-server user add` in a `--sunken` mono block, 12px padding, `--radius-md`, never wrapping mid-command |
+| No SSH hosts | `server` | "No SSH hosts yet" / where hosts come from | primary Add host |
+| Wide, no session open | `terminal` | "No session open" / "Pick a session, or start a new one." | primary New session |
 
 ### 3.12 Passkey button
 
@@ -533,8 +565,8 @@ All sketches are 390×844 and use the 47px top and 34px bottom insets. Heights o
 │                ┌──────┐                  │
 │                │ >_ ▬ │                  │  64  app icon
 │                └──────┘                  │  16
-│              Sign in to                  │  34  title, 28/600
-│          pi.tail9c2.ts.net               │  20  host, mono footnote, muted
+│             Sign in to pi                │  34  title, 28/600, the short host
+│          pi.tail9c2.ts.net               │  20  full host, mono footnote, muted
 │                                          │  32
 │ ╭──────────────────────────────────────╮ │
 │ │ (key)  Sign in with passkey          │ │  52  primary
@@ -555,12 +587,13 @@ All sketches are 390×844 and use the 47px top and 34px bottom insets. Heights o
 └──────────────────────────────────────────┘
 ```
 
+- **Title:** "Sign in to pi", with the same short host as "Sign out of pi?" (the first label of the host), and the full host under it.
 - **Passkey first.** The passkey button is the only primary, and password sign-in is a secondary button below it. The username field also offers passkey autofill (conditional mediation), so a user who taps the field gets the passkey suggestion from the system.
-- **Errors:** one generic message under the password field, "Username or password is incorrect", for an unknown user and a wrong password alike.
+- **Errors:** one generic message under the password field, "Username or password is incorrect.", for an unknown user and a wrong password alike.
 - **Rate limit:** the message becomes "Too many attempts. Try again in 0:42.", counting down with tabular numbers, and the Sign in button stays disabled until it reaches zero.
 - **Passkey-only accounts:** the right password gets "This account signs in with a passkey." under the password field; a wrong one gets the same generic error as any other, so strangers learn nothing.
 - **Without passkeys:** a server without an https `public_url` offers none (`ServerInfo.passkeys`). The passkey button, the "or" divider and the autofill go, and Sign in becomes the primary.
-- **Offline:** "Can't reach pi.tail9c2.ts.net. Check that you're on your tailnet or network." with a Retry secondary button, replacing the form.
+- **Offline:** the unreachable screen of §3.13, "Can't reach pi.tail9c2.ts.net" over "Check that you're on your tailnet or network." with a Retry secondary button, replacing the form.
 - **Wide layout:** a 400px column centred on `--background`. There is no card around it.
 
 ### 4.2 First-run setup
@@ -603,9 +636,11 @@ Reached through the one-time `/setup?code=…` link. There are three steps plus 
    - title "Get notified when an agent needs you", with a primary "Turn on notifications" (the permission prompt fires from this tap) and a ghost "Not now";
    - on iOS outside the installed app, this step instead shows the install instructions from the closing screen and says notifications work once RedShell is on the Home Screen.
 
+**Steps without a form** (passkey, notifications and the closing screen) put a 48px glyph in `--muted-foreground` above the title (the passkey mark; Lucide `bell`; `circle-check` in `--state-done` for "You're set") and centre the glyph, title and body in the space between the step line and the actions. The 44px step line keeps its height on the closing screen, empty, so titles never jump.
+
 **Closing screen ("You're set"):** a two-line summary, and on iOS Safari a compact instruction row: Lucide `share`, "Share → Add to Home Screen". Then a primary "Open sessions".
 
-**Expired or used link:** the whole screen reads "This setup link has expired" with the body "Setup links work for 30 minutes. Restart redshell-server to get a new link, or create the account with `redshell-server user add` on the server." No form is shown.
+**Expired or used link:** the whole screen is the §3.13 template: "This setup link has expired", the body "Setup links work for 30 minutes. Restart redshell-server to get a new link, or create the account on the server with:", and `redshell-server user add` in a sunken mono block that never wraps mid-command. No form is shown.
 
 ### 4.3 Pair a device (`/pair`)
 
@@ -615,7 +650,8 @@ Reached through the one-time `/setup?code=…` link. There are three steps plus 
 - **Approval card:** once a valid code is entered, it shows the device name, the platform and "Requested 2 minutes ago", then "From 100.64.0.2" in mono, with a primary "Approve" and a secondary "Reject". Either answer replaces the page with "MacBook Pro is paired" or "MacBook Pro was turned away" and a Done button.
 - **Expired or unknown code:** the inline error "That code has expired or doesn't exist. Start pairing again on your computer."
 - **Too many wrong codes:** "Too many wrong codes. Try again in 0:42."
-- The code is never pre-filled from the URL.
+- The code is never pre-filled from the URL, and the field has no placeholder: an example that looks like a real code invites typing it.
+- The body, the field and errors share the 16px gutter.
 
 ### 4.4 Inbox (home)
 
@@ -678,13 +714,14 @@ Reached through the one-time `/setup?code=…` link. There are three steps plus 
   - "No sessions yet" in heading;
   - "Start an agent, a shell or an SSH session on pi." in body muted;
   - a 16px gap, then a primary "New session" button at its natural width.
-- **Reconnecting:** a 32px strip under the nav row on `--muted` reads "Reconnecting…" with a 14px `wifi-off` in `--state-warn`.
+- **Reconnecting:** a 32px strip under the nav row on `--muted` reads "Reconnecting…" with a 14px `wifi-off` in `--state-warn`, with 12px of space between it and the large title.
   - It appears only after 1s disconnected, so blips never flash it.
+  - It doesn't appear while the list itself failed to load: that error says enough, and a second message would contradict it.
   - Rows keep their last known state at 60% opacity, and their times freeze.
   - When the connection returns, the strip collapses over 160ms and the rows return to full opacity.
 - **Offline** (`navigator.onLine === false`): the same strip reads "Offline. Showing the last known state."
 - **Session ended elsewhere:** the row moves to Recent with the FLIP reorder.
-- **Error loading** (non-network): "Couldn't load sessions." with a Retry secondary, centred.
+- **Error loading** (non-network): the §3.13 template, "Couldn't load sessions" with a Retry secondary. It shows after the first failed request and at most one retry a second later, so the skeleton never lingers for seconds before it.
 
 ### 4.5 Session view
 
@@ -719,7 +756,7 @@ Reached through the one-time `/setup?code=…` link. There are three steps plus 
 - A back button (`chevron-left`, 44px).
 - A two-line title: the session title in `--text-body` 600, and the cwd in `--mono-caption` `--muted-foreground` ellipsized from the start, or `user@host` for SSH.
 - The state badge.
-- An overflow menu (`ellipsis`) with Rename, Copy path, Font size, Select text, Scroll to bottom and End session.
+- An overflow menu (`ellipsis`) with Rename, Copy path, Font size, Select text, Scroll to bottom and End session. It opens 4px below the header's bottom edge, right-aligned with the button, and a hairline sets End session apart.
 
 **Terminal:**
 - **Grid:** 13px gives 47 columns and 39 rows at 390px wide; landscape at 844px gives about 105 columns.
@@ -741,8 +778,8 @@ Reached through the one-time `/setup?code=…` link. There are three steps plus 
   - on reconnect, the fresh snapshot replaces the screen.
 - **Approval pending:** the sheet (§3.9), or the 48px peek bar above the composer.
 - **Needs input:** the badge changes, the composer placeholder becomes "Claude is waiting for you", and the composer is focused if the app is in the foreground and the keyboard was already open. The keyboard is never forced open.
-- **Ended:** the composer and key bar are replaced by a 56px bar reading "Ended" (exit 0, muted) or "Failed · exit 1" (destructive), with the time, and a secondary "Start again" that starts the same kind in the same folder. The terminal keeps its final screen.
-- **Session not found** (ended and pruned): the centred text "This session no longer exists." and a secondary "Back to sessions".
+- **Ended:** the composer and key bar are replaced by a 56px bar reading "Ended · 14:02" (exit 0, muted) or "Failed · exit 255 · Mon 14:02" (destructive, the time muted), and a secondary "Start again" that starts the same kind in the same folder. The time is the time of day today, the weekday and time within the week, and the date and time before that, on a 24-hour clock. The terminal keeps its final screen.
+- **Session not found** (ended and pruned): the §3.13 template under a header that keeps its back chevron: "This session no longer exists", "It ended and was removed from the server." and a secondary "Back to sessions".
 
 ### 4.6 New session
 
@@ -783,9 +820,11 @@ A page sheet: it slides up over the inbox and the sheet scrim to the full height
   - **Agent:** the server's agent profiles (single choice) and a folder.
   - **Shell:** the server's shell profiles and a folder.
   - **SSH:** a search field (48px, `search` icon) and hosts grouped by `group`, as in §4.7, single choice. There is no folder section.
-- **Folder list:** the last 5 recent folders on the server, then "Other folder…", which pushes a path input with server-side completion. Completions appear as 44px mono rows under the field.
+- **Rows:** agents, shells and hosts lead with the 32px tile (§3.4).
+- **Not installed:** an agent the server can't find stays in the list at 40% opacity with "Not installed" at its end, can't be chosen and is never the default. A footnote under the group says what to do: "Install `opencode` on pi to use it." (the program in mono; several are listed as "`gemini`, `copilot` or `opencode`").
+- **Folder list:** the last 5 recent folders on the server, then "Other folder…", which pushes a path input with server-side completion. A back chevron inside the field, at its left, returns to the list. Paths may start with `~`: the server reads it as its user's home and lists the folder in the same terms, so `~/src/a` completes to `~/src/aurora`. Completions appear as 44px mono rows under the field.
 - **Selection:** a `check` in `--foreground` at the row's end, and nothing else (no row fill).
-- **Defaults:** the agent and folder used last.
+- **Defaults:** the agent and folder used last, if that agent is still installed, else the first installed one.
 - **Start:** pressing it shows a spinner in the button, then navigates straight into the new session. On failure the sheet stays, with an inline error above the button such as "Couldn't start Claude Code: `claude` was not found on the server."
 - **Wide layout:** a 520px dialog, `--radius-xl`, max 80vh.
 
@@ -802,7 +841,7 @@ Reached from Settings → SSH hosts.
 │ ╰──────────────────────────────────────╯ │  24
 │ Production                               │  28  group header
 │ ╭──────────────────────────────────────╮ │
-│ │ ▤  prod-api                        › │ │  60  two-line row
+│ │ ▤  prod-api                        › │ │  60  two-line row, 32px server tile
 │ │    deploy@10.0.4.12                  │ │      mono subtitle
 │ ├──────────────────────────────────────┤ │
 │ │ ▤  staging                         › │ │  60
@@ -820,14 +859,14 @@ Reached from Settings → SSH hosts.
 - **Groups:** named groups first, alphabetically, then "Other", then the hosts imported from `~/.ssh/config`, which are read-only.
 - **Host detail:**
   - the title is the host name, with a primary "Connect" at the top;
-  - then a group of fields: Name, Host, User, Port, Identity file, Jump host and Group; an empty Host means the name is a `~/.ssh/config` alias;
-  - then "On connect": a "Forward SSH agent" switch row and a mono "Startup command" field;
+  - then the fields as field rows (§3.2), in two groups: Name ("prod-api") and Host ("10.0.4.12", mono), with the footnote "Leave Host empty to use the name as a ~/.ssh/config alias."; then User ("deploy"), Port ("22"), Identity file ("~/.ssh/id_ed25519"), Jump host ("bastion"), all mono, and Group ("Production"). A bad port shows its error under that group;
+  - then "On connect": a "Forward SSH agent" switch row and a mono "Startup command" field row in one group;
   - then "Port forwards": one two-line row per forward (its label, then `5432 → db.internal:5432` in mono; unlabelled ones show the mono line as the label) and an "Add port forward" row with a plus. The footnote reads "RedShell on your computer runs these as tunnels while it is connected to this host. The server only keeps them.";
   - then "Remove host" (destructive, confirmed) at the bottom;
-  - imported hosts show the fields as read-only values and no remove.
-- **Port forward dialog:** a segmented Local / Remote / SOCKS, the port it listens on ("Local port", or "Port on the host" for a remote forward), Destination and Port side by side (not for SOCKS), a footnote saying where connections go, Bind address (placeholder `localhost`), Label, a "Start on connect" switch, then Cancel and Done (enabled once the ports and destination are valid) and, for an existing forward, a destructive "Remove forward".
+  - imported hosts show the same rows as read-only values and no remove.
+- **Port forward:** a page sheet like New session (§4.6), with ghost Cancel, the title ("Port forward" or "New port forward") and a ghost Done in its header, Done enabled once the ports and destination are valid. Under a segmented Local / Remote / SOCKS, field rows: the port it listens on ("Local port", or "Port on the host" for a remote forward), then Destination and Port (not for SOCKS), with a footnote saying where connections go; then Bind address (placeholder `localhost`), Label and a "Start on connect" switch row. For an existing forward, "Remove forward" is a destructive row in its own group, 24px below the last one. In the wide layout it is the 520px dialog of a page sheet.
 - **Add (+):** the same form with "Save" in the header right as a ghost button, enabled when Name is filled and Port, if any, is a port.
-- **Empty:** "No SSH hosts yet" with "Add one here, or add Host entries to ~/.ssh/config on pi." and a primary "Add host".
+- **Empty:** the §3.13 template: "No SSH hosts yet" with "Add one here, or add Host entries to ~/.ssh/config on pi." and a primary "Add host".
 
 ### 4.8 Settings
 
@@ -863,6 +902,8 @@ Reached from Settings → SSH hosts.
 └──────────────────────────────────────────┘
 ```
 
+**Terminal font size:** the stepper's − and + are 32px `--secondary` caps with `--radius-sm`, as in the key bar, in 44px targets, and each is disabled (40%) at its limit, 10 or 20.
+
 **Passkey-only:**
 - The switch is disabled while the account has no passkey. Its footnote then reads "Add a passkey to turn this on."
 - When off with passkeys present, the footnote reads "Turn this on to sign in only with passkeys."
@@ -871,7 +912,7 @@ Reached from Settings → SSH hosts.
 
 **Passkeys:**
 - Two-line rows: the name, then "Added 3 Mar · last used today".
-- On a server without passkeys the Passkeys row reads "Off", the passkey-only footnote reads "Passkeys need this server at an https address.", and the Passkeys screen says to set `public_url` instead of offering to add one.
+- On a server without passkeys the Passkeys row reads "Off", the passkey-only footnote reads "Passkeys need this server at an https address.", and the Passkeys screen shows "Add a passkey" as a disabled row, with the group footnote "Passkeys need this server at an https address. Set `public_url` in its config to turn them on." under it.
 - Tapping a row opens Rename and Remove. Remove is destructive and confirmed, and is blocked with an explanation when it would remove the last passkey while passkey-only is on; should the server refuse it anyway (409), the confirmation shows the same explanation.
 - The primary "Add a passkey" sits at the bottom of the list.
 
@@ -881,7 +922,7 @@ Reached from Settings → SSH hosts.
 - Two-line rows: the device name ("MacBook Pro · RedShell desktop", or the server's name for a browser such as "Safari on iPhone"), then "Last seen 5m ago".
 - This device is marked "This device" in `--muted-foreground`.
 - Revoke is a destructive row in the detail view, confirmed.
-- A ghost "Pair a device" link explains `/pair`.
+- The list's footnote reads "To sign in to RedShell on a computer, choose Pair with browser there, then tap Pair a device here.", and a "Pair a device" row under it opens `/pair`.
 
 **Notifications:**
 - **State row:**
@@ -910,7 +951,7 @@ One breakpoint. Below 900px everything is the phone layout, centred at a maximum
 
 ```
 ┌───────────────────────┬──────────────────────────────────────────────┐
-│ Sessions    [set] [+] │ aurora  ~/src/aurora     ▮ Working [kbd] [⋯] │ 52
+│ Sessions          [+] │ aurora  ~/src/aurora     ▮ Working [kbd] [⋯] │ 52
 │ pi.tail9c2.ts.net     ├──────────────────────────────────────────────┤
 │                       │                                              │
 │ Needs you 2           │                                              │
@@ -931,8 +972,8 @@ One breakpoint. Below 900px everything is the phone layout, centred at a maximum
   - 320px on `--sidebar` with a right hairline, as on the desktop app;
   - session rows are flat rather than grouped cards, 56px with a 28px tile;
   - the selected row has an `--accent` fill and a 2px `--primary` left edge, exactly as on the desktop;
-  - SSH hosts and Settings live in the sidebar footer as two 40px rows.
-- **Main pane:** the session, or Settings and Hosts as a centred 640px column.
+  - SSH hosts and Settings live in the sidebar footer as two 40px rows, so the sidebar header holds only New session; the footer row of the screen in the main pane has the selected row's `--accent` fill and 2px `--primary` edge.
+- **Main pane:** the session, or Settings and Hosts as a centred 640px column. With no session open it shows the §3.13 template: "No session open", "Pick a session, or start a new one." and a primary New session.
 - **Key bar:** hidden with `pointer: fine`; the header `keyboard` button toggles it.
 - **Dialogs:** sheets become centred dialogs, `--radius-xl`, with the dialog scrim. The approval dialog is 560px wide, centred over the terminal pane and not the whole window.
 - **Keyboard shortcuts:** only inside a pending approval dialog, where Enter does nothing, `A` Allows, `D` Denies, `T` answers in terminal and Esc dismisses. The letter keys share the buttons' 500ms guard. There are no global shortcuts, because every key belongs to the terminal.
