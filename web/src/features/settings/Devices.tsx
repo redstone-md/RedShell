@@ -54,7 +54,7 @@ export function Devices() {
   return (
     <Screen title="Devices" back="/settings">
       <div className="pt-2">
-        <Section footnote="To sign in RedShell on a computer, choose Pair with browser there and enter its code at /pair.">
+        <Section footnote="To sign in to RedShell on a computer, choose Pair with browser there, then tap Pair a device here.">
           <Group>
             {list.map((item) => (
               <LinkRow

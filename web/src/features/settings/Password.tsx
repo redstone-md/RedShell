@@ -31,7 +31,7 @@ export function Password() {
   if (account.data?.passkey_only) {
     return (
       <Screen title="Password" back="/settings">
-        <p className="px-5 pt-4 text-body text-muted-foreground">
+        <p className="px-4 pt-4 text-body text-muted-foreground">
           Password sign-in is turned off for this account. Turn off passkey-only sign-in in Settings to use a password
           again.
         </p>

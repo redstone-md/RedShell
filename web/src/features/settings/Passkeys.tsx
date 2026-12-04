@@ -5,6 +5,7 @@ import { keys, useAccount, useApi, usePasskeys } from "../../api/queries";
 import type { Passkey } from "../../api/types";
 import { Button } from "../../components/Button";
 import { Confirm, Dialog } from "../../components/Dialog";
+import { InlineError } from "../../components/InlineError";
 import { inputClass } from "../../components/styles";
 import { ButtonRow, Group, Section } from "../../components/List";
 import { Screen } from "../../components/Screen";
@@ -111,14 +112,22 @@ export function Passkeys() {
           </Section>
         )}
         {account.data?.passkeys_available === false ? (
-          <p className="px-5 pt-6 text-center text-body text-muted-foreground">
-            Passkeys need this server at an https address. Set <code className="font-mono text-foreground">public_url</code>{" "}
-            in its config to turn them on.
-          </p>
+          <Section
+            footnote={
+              <>
+                Passkeys need this server at an https address. Set <code className="font-mono">public_url</code> in its config to turn them
+                on.
+              </>
+            }
+          >
+            <Group>
+              <ButtonRow icon={<PasskeyIcon />} label="Add a passkey" disabled onClick={() => undefined} />
+            </Group>
+          </Section>
         ) : (
           <>
             {passkeys.isSuccess && list.length === 0 && (
-              <p className="px-5 pt-6 text-center text-body text-muted-foreground">
+              <p className="px-4 pt-2 text-body text-muted-foreground">
                 Sign in with Face ID, Touch ID, Windows Hello or a security key instead of a password.
               </p>
             )}
@@ -126,7 +135,11 @@ export function Passkeys() {
               <Button variant="primary" size="large" className="w-full" keepLabel icon={<PasskeyIcon />} pending={add.isPending} onClick={() => add.mutate()}>
                 Add a passkey
               </Button>
-              {add.isError && !isUserCancel(add.error) && <p className="mt-2 text-footnote text-destructive">Couldn't add the passkey. Try again.</p>}
+              {add.isError && !isUserCancel(add.error) && (
+                <InlineError alert className="mt-2">
+                  Couldn't add the passkey. Try again.
+                </InlineError>
+              )}
             </div>
           </>
         )}
