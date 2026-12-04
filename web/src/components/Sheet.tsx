@@ -1,6 +1,8 @@
-import { type KeyboardEvent, type PointerEvent, type ReactNode, useRef, useState } from "react";
+import { type KeyboardEvent, type PointerEvent, type ReactNode, useCallback, useRef, useState } from "react";
+import { focusOnMount } from "../lib/dom";
 import { useWide } from "../lib/hooks";
 import { cx, haptic } from "../lib/platform";
+import { Button } from "./Button";
 
 const DISMISS_FRACTION = 0.3;
 const DISMISS_VELOCITY = 0.5; // px per ms
@@ -11,11 +13,15 @@ interface SheetProps {
   onDismiss: () => void;
   labelledBy: string;
   children: ReactNode;
-  /** `page`: the new-session page sheet, full height minus the top inset. */
+  /** `page`: a page sheet (New session, a port forward), full height minus the top inset. */
   size?: "fit" | "page";
   /** Width of the centred dialog it becomes in the wide layout. */
   wideWidth?: 520 | 560;
-  /** Positioned in its parent (the terminal pane) instead of the window, in the wide layout. */
+  /**
+   * In the wide layout, positioned in its parent (the terminal pane) instead of the window, and
+   * held by its bottom edge: it opens centred, and what appears above its actions later (an
+   * error) grows it upwards, so the actions never move under the pointer.
+   */
   contained?: boolean;
   className?: string;
   /** The close animation finished and the sheet is gone. */
@@ -39,8 +45,20 @@ export function Sheet({ open, onDismiss, labelledBy, children, size = "fit", wid
     setPhase(open ? "open" : "closing");
   }
 
-  const panel = useRef<HTMLDivElement>(null);
+  const panel = useRef<HTMLDivElement | null>(null);
   const drag = useRef<{ startY: number; lastY: number; lastT: number; velocity: number; armed: boolean } | null>(null);
+  const anchored = wide && contained;
+  const attach = useCallback(
+    (element: HTMLDivElement | null) => {
+      panel.current = element;
+      if (!element || !anchored) return;
+      // Offsets ignore the entry transform, so this is where the centred dialog settles.
+      element.style.bottom = `calc(50% - ${element.offsetHeight / 2}px)`;
+      element.style.top = "auto";
+      element.style.translate = "-50% 0";
+    },
+    [anchored],
+  );
 
   if (phase === "closed") return null;
 
@@ -105,7 +123,7 @@ export function Sheet({ open, onDismiss, labelledBy, children, size = "fit", wid
         onClick={onDismiss}
       />
       <div
-        ref={panel}
+        ref={attach}
         role="dialog"
         aria-modal="true"
         aria-labelledby={labelledBy}
@@ -127,7 +145,7 @@ export function Sheet({ open, onDismiss, labelledBy, children, size = "fit", wid
                 closing ? "animate-[fade-out_var(--dur-fast)_var(--ease-in)_both]" : "animate-[dialog-in_var(--dur-base)_var(--ease-out)_both]",
               )
             : cx(
-                "inset-x-0 bottom-0 rounded-t-sheet border-b-0 shadow-sheet",
+                "inset-x-0 bottom-0 rounded-t-sheet border-b-0 px-safe shadow-sheet",
                 size === "page" ? "top-[calc(var(--safe-top)+0.75rem)]" : "max-h-[88dvh]",
                 closing ? "animate-[sheet-out_var(--dur-base)_var(--ease-in)_both]" : "animate-[sheet-in_var(--dur-sheet)_var(--ease-sheet)_both]",
               ),
@@ -142,6 +160,35 @@ export function Sheet({ open, onDismiss, labelledBy, children, size = "fit", wid
         )}
         {children}
       </div>
+    </div>
+  );
+}
+
+interface SheetHeaderProps {
+  /** The title's id, which the sheet's `labelledBy` names. */
+  id: string;
+  title: string;
+  onCancel: () => void;
+  /** A ghost button on the right: Done, Save. */
+  action?: ReactNode;
+}
+
+/** A page sheet's 52px header (§4.6): ghost Cancel, the title centred, an optional action. */
+export function SheetHeader({ id, title, onCancel, action }: SheetHeaderProps) {
+  return (
+    <div data-sheet-handle className="relative flex h-13 shrink-0 items-center justify-between px-1">
+      <Button variant="ghost" onClick={onCancel}>
+        Cancel
+      </Button>
+      <h2
+        ref={focusOnMount}
+        tabIndex={-1}
+        id={id}
+        className="pointer-events-none absolute inset-x-24 truncate text-center text-heading outline-none focus:shadow-none"
+      >
+        {title}
+      </h2>
+      {action}
     </div>
   );
 }

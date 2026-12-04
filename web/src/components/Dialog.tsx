@@ -1,6 +1,7 @@
 import { type ReactNode, useId } from "react";
 import { cx } from "../lib/platform";
 import { Button } from "./Button";
+import { InlineError } from "./InlineError";
 import type { ButtonVariant } from "./styles";
 
 const showModal = (dialog: HTMLDialogElement | null) => {
@@ -29,7 +30,7 @@ export function Dialog({ title, children, onClose, className }: DialogProps) {
         if (event.target === event.currentTarget) onClose();
       }}
       className={cx(
-        "m-auto w-[calc(100%-2rem)] max-w-[22rem] animate-[dialog-in_var(--dur-base)_var(--ease-out)_both] rounded-xl border border-border bg-popover p-0 text-foreground shadow-menu",
+        "m-auto w-[calc(100%-2rem)] max-w-[22rem] animate-[dialog-in_var(--dur-base)_var(--ease-out)_both] rounded-xl border border-border bg-popover p-0 text-foreground shadow-dialog",
         "backdrop:bg-(--scrim-dialog)",
         className,
       )}
@@ -60,7 +61,7 @@ export function Confirm({ title, body, confirmLabel, confirmVariant = "destructi
   return (
     <Dialog title={title} onClose={onCancel}>
       {body && <p className="text-body text-muted-foreground">{body}</p>}
-      {error && <p className="text-footnote text-destructive">{error}</p>}
+      {error && <InlineError alert>{error}</InlineError>}
       <div className="mt-3 grid grid-cols-2 gap-2">
         <Button onClick={onCancel} autoFocus>
           Cancel

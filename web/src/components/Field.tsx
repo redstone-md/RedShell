@@ -1,6 +1,7 @@
-import { CircleAlert, Eye, EyeOff } from "lucide-react";
+import { Eye, EyeOff } from "lucide-react";
 import { type ComponentProps, type ReactNode, useId, useState } from "react";
 import { cx } from "../lib/platform";
+import { InlineError } from "./InlineError";
 import { inputClass } from "./styles";
 
 type FieldProps = ComponentProps<"input"> & {
@@ -33,11 +34,14 @@ export function Field({ label, helper, error, mono = false, trailing, className,
         />
         {trailing && <div className="absolute inset-y-0 right-0 flex items-center pr-0.5">{trailing}</div>}
       </div>
-      {note && (
-        <p id={noteId} className={cx("flex items-start gap-1.5 text-footnote", error ? "text-destructive" : "text-muted-foreground")}>
-          {error && <CircleAlert size={14} className="mt-0.5 shrink-0" aria-hidden />}
-          <span>{note}</span>
-        </p>
+      {error ? (
+        <InlineError id={noteId}>{error}</InlineError>
+      ) : (
+        helper && (
+          <p id={noteId} className="text-footnote text-muted-foreground">
+            {helper}
+          </p>
+        )
       )}
     </div>
   );
