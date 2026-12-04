@@ -34,10 +34,18 @@ impl Harness {
     }
 
     /// A server whose `public_url` is `http://localhost:<port>`, which
-    /// passkeys accept while developing.
+    /// passkeys accept while developing. The port is picked before the
+    /// server binds it, so another test may take it first: then it tries
+    /// another.
     async fn on_localhost() -> Self {
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        Self::start_with(&format!("listen = \"127.0.0.1:{port}\"\npublic_url = \"http://localhost:{port}\""), "").await
+        for _ in 0..10 {
+            let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+            let server = format!("listen = \"127.0.0.1:{port}\"\npublic_url = \"http://localhost:{port}\"");
+            if let Ok(started) = Self::try_start(&server, "", |_| {}).await {
+                return started;
+            }
+        }
+        panic!("no free port for a localhost server");
     }
 
     async fn start_with(server: &str, extra: &str) -> Self {
@@ -46,6 +54,10 @@ impl Harness {
 
     /// Like [`Self::start_with`], with the loaded configuration changed by `tune`.
     async fn start_tuned(server: &str, extra: &str, tune: impl FnOnce(&mut ServerConfig)) -> Self {
+        Self::try_start(server, extra, tune).await.unwrap()
+    }
+
+    async fn try_start(server: &str, extra: &str, tune: impl FnOnce(&mut ServerConfig)) -> anyhow::Result<Self> {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let dir = tempfile::tempdir().unwrap();
         let config = format!(
@@ -55,8 +67,8 @@ impl Harness {
         std::fs::write(dir.path().join("config.toml"), config).unwrap();
         let mut config = ServerConfig::load(dir.path()).unwrap();
         tune(&mut config);
-        let server = RunningServer::start(config).await.unwrap();
-        Self { dir, server, http: client() }
+        let server = RunningServer::start(config).await?;
+        Ok(Self { dir, server, http: client() })
     }
 
     fn origin(&self) -> String {
