@@ -16,10 +16,11 @@ password, passphrase and host key prompts now appear in a RedShell dialog instea
 terminal, and older clients, such as the OpenSSH 8.1 that ships with Windows 10, keep prompting
 in the terminal. Set `ssh.askpass = false` to keep the terminal prompts everywhere. A host in
 `[[ssh.hosts]]` whose `name` is also a `Host` alias in `~/.ssh/config` now connects through the
-alias, so the alias's `IdentityFile`, `ProxyJump` and other options apply under the fields set in
-RedShell; rename the entry if it was meant to bypass the alias. Entries RedShell adds to
-`config.toml` now list their keys in the order of the settings, starting with an SSH host's
-`name`, and leave empty host fields out; existing entries are not touched, so this is cosmetic.
+alias (while `ssh.import_ssh_config` is on), so the alias's `IdentityFile`, `ProxyJump` and other
+options apply under the fields set in RedShell; rename the entry if it was meant to bypass the
+alias. Entries RedShell adds to `config.toml` now list their keys in the order of the settings,
+starting with an SSH host's `name`, and leave empty host fields out; existing entries are not
+touched, so this is cosmetic.
 
 ### Added
 - SSH hosts are added and edited in a dialog: *Add SSH Host…* (also the "+" next to the
@@ -28,10 +29,9 @@ RedShell; rename the entry if it was meant to bypass the alias. Entries RedShell
 - Hosts can be put in groups, which the sidebar and the host picker show. Editing a host from
   `~/.ssh/config` keeps the changes in RedShell and leaves the file alone; *Reset to
   ~/.ssh/config* drops them.
-- RedShell asks for SSH passwords, key passphrases and new host keys itself, in the window of the
-  tab that asks, and can remember passwords and passphrases in the system keychain
-  (`ssh.askpass`, OpenSSH 8.4 or newer). The host editor shows, changes or removes a host's saved
-  password, and native tmux attach over SSH works with password logins.
+- RedShell asks for SSH passwords, passphrases and new host keys in its own dialog and can keep
+  passwords and passphrases in the system keychain (`ssh.askpass`, OpenSSH 8.4 or newer), also
+  for native tmux attach. The host editor shows, changes or removes a host's saved password.
 - *Install Key on Server…* adds your public key to a host's `authorized_keys`, as `ssh-copy-id`
   does, and creates an ed25519 key first if you have none.
 - Port forwards (local, remote and SOCKS) on SSH hosts, run as background tunnels: start and stop
@@ -42,10 +42,11 @@ RedShell; rename the entry if it was meant to bypass the alias. Entries RedShell
 - *Browse Files…* shows an SSH host's files over SFTP (from a host's or an SSH tab's menu, Alt+F
   in the host picker, or *Browse SSH Host Files…*): download, upload by picking or dropping,
   create, rename, delete, and open a terminal in the folder. Transfers outlive the dialog.
-- `redshell-server`, a headless server that keeps shells, coding agents and SSH sessions running
-  on an always-on machine, every client seeing the same screen. Releases carry it for Linux on
-  x86_64 and aarch64 (`.deb` with a per-user systemd unit, and `.tar.gz`) and for macOS. See
-  [docs/REMOTE.md](docs/REMOTE.md).
+- `redshell-server` keeps shells, coding agents and SSH sessions running on an always-on machine,
+  set up in a `[server]` section of its `config.toml` ([docs/REMOTE.md](docs/REMOTE.md)). Releases
+  carry it for Linux (`.deb` with a per-user systemd unit, and `.tar.gz`) and for macOS.
+- Behind Tailscale Serve or cloudflared on the same machine, the server trusts the proxy's
+  `X-Forwarded-For` without any `trusted_proxies`, so each client meets its own sign-in backoff.
 - The server signs in with a password, with backoff, or a passkey (Face ID, Touch ID, Windows
   Hello, a security key). Browsers and devices are listed with when they were last seen and can be
   revoked, an account can turn password sign-in off, and `redshell-server user` manages accounts.
@@ -59,16 +60,23 @@ RedShell; rename the entry if it was meant to bypass the alias. Entries RedShell
   that need you, terminals with a key bar and a composer, approval sheets with diffs, new sessions
   in any folder, passkeys, notifications and the server's SSH hosts, in two columns on wide screens.
 - The desktop connects to RedShell servers: add them under *Settings → Servers* (`[remote]` in
-  `config.toml`) and sign in with a password, or with a short code you approve in a signed-in
-  browser. The device token is kept in the system keychain.
+  `config.toml`) and sign in with a password or a short code you approve in a signed-in browser,
+  which says whether the request came from your own address. The token stays in the keychain.
 - A *Servers* section in the sidebar lists a server's sessions with what their agents are doing.
   They open as tabs that only detach when closed and come back on the next start, with an agent's
   pending approval above the terminal.
-- *Send to Server* in an SSH host's menu copies the host to a server, without its identity file.
+- *Send to Server* in an SSH host's menu copies the host to a server, without its identity file,
+  through the server's hosts API, which edits its `config.toml` in place and keeps the comments.
 - `redshell-protocol`, the wire types shared by the server, the desktop and (as TypeScript)
   RedShell Remote.
 
 ### Changed
+- `ssh.askpass` is on by default, so ssh's prompts appear in RedShell's dialog where OpenSSH 8.4 or
+  newer is installed.
+- A saved host named after a `~/.ssh/config` alias connects through the alias, with the fields
+  set in RedShell passed on top (`-p`, `-l`, `HostName`).
+- New entries in `config.toml` list their keys in the order of the settings, and SSH hosts leave
+  empty fields out.
 - Shift+Tab moves back through dialogs and lists, as Tab moves on.
 
 ### Fixed
