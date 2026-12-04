@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { Approval } from "../../api/types";
 import { Button } from "../../components/Button";
-import { cx } from "../../lib/platform";
+import { cx, displayPath } from "../../lib/platform";
 import type { Hunk } from "../../lib/diff";
 import { approvalPreview } from "../../lib/preview";
 
@@ -60,14 +60,14 @@ function DiffBlock({ approval }: { approval: Approval }) {
     <div className={cx(block, "overflow-hidden")}>
       <div className="flex h-9 items-center gap-3 border-b border-border px-3">
         <span className="truncate-start min-w-0 flex-1">
-          <bdi>{preview.newFile ? "New file" : preview.path}</bdi>
+          <bdi>{preview.newFile ? "New file" : displayPath(preview.path)}</bdi>
         </span>
         <span className="shrink-0 tabular">
           {preview.added > 0 && <span className="text-diff-add-fg">+{preview.added}</span>}
           {preview.removed > 0 && <span className="ml-2 text-diff-del-fg">−{preview.removed}</span>}
         </span>
       </div>
-      {preview.newFile && <p className="truncate-start border-b border-border px-3 py-1.5 text-muted-foreground"><bdi>{preview.path}</bdi></p>}
+      {preview.newFile && <p className="truncate-start border-b border-border px-3 py-1.5 text-muted-foreground"><bdi>{displayPath(preview.path)}</bdi></p>}
       <div className="py-1">
         {hunks.map((hunk, h) => {
           return (

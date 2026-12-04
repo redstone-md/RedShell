@@ -113,7 +113,7 @@ function fetchApproval(now: number): Approval {
   };
 }
 
-/** The sessions, screens and approvals a scenario starts with. */
+/** An agent session started from its profile in a folder under the home. */
 function agentSession(
   id: string,
   agent: string,
