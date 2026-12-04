@@ -2,11 +2,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { keys, useApi } from "../../api/queries";
 import type { User } from "../../api/types";
 import { describeDevice } from "../../lib/platform";
-
-/** The user closed the system passkey sheet: that is their decision, not an error. */
-export function isUserCancel(error: unknown): boolean {
-  return error instanceof Error && (error.name === "NotAllowedError" || error.name === "AbortError");
-}
+import { useEnsureReauth } from "./reauth";
 
 /**
  * Sign in with a discoverable passkey. With `autofill`, the ceremony waits on the username
@@ -32,8 +28,10 @@ export function usePasskeySignIn(onSignedIn: (user: User) => void) {
 export function useAddPasskey() {
   const api = useApi();
   const client = useQueryClient();
+  const ensureReauth = useEnsureReauth();
   return useMutation({
     mutationFn: async () => {
+      await ensureReauth();
       const { ceremony, options } = await api.passkeys.registerBegin();
       const credential = await api.webauthn.register(options);
       return api.passkeys.registerFinish({ ceremony, credential, name: describeDevice(navigator.userAgent) });

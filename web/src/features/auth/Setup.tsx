@@ -12,7 +12,8 @@ import { cx, isIOS, needsInstallForPush } from "../../lib/platform";
 import { useEnablePush } from "../../pwa/push";
 import { InstallHint } from "../settings/Notifications";
 import { PasskeyIcon } from "../../components/PasskeyIcon";
-import { isUserCancel, useAddPasskey } from "./passkey";
+import { isUserCancel } from "../../lib/cancel";
+import { useAddPasskey } from "./passkey";
 import { Unreachable } from "./Unreachable";
 
 type Step = "account" | "passkey" | "notifications" | "done";

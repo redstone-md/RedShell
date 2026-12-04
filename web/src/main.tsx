@@ -10,8 +10,10 @@ import { NetworkError } from "./api/http";
 import { ApiContext, keys } from "./api/queries";
 import { router } from "./app/router";
 import { LiveRegion, ToastHost } from "./components/Overlays";
+import { ConfirmIdentityHost } from "./features/auth/ConfirmIdentity";
 import { registerServiceWorker } from "./pwa/register";
 import { syncAppearance } from "./state/prefs";
+import { askReauth, settleReauth } from "./state/reauth";
 
 syncAppearance();
 
@@ -25,7 +27,13 @@ const queryClient = new QueryClient({
   },
 });
 
-const api = createApi(await createTransport(), () => queryClient.setQueryData(keys.me, null));
+const api = createApi(await createTransport(), {
+  onUnauthorized: () => {
+    queryClient.setQueryData(keys.me, null);
+    settleReauth(false);
+  },
+  reauthenticate: askReauth,
+});
 
 registerServiceWorker(router);
 
@@ -39,6 +47,7 @@ createRoot(root).render(
         <LucideProvider strokeWidth={1.75}>
           <RouterProvider router={router} />
           <ToastHost />
+          <ConfirmIdentityHost />
           <LiveRegion />
         </LucideProvider>
       </QueryClientProvider>

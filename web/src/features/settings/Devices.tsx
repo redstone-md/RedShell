@@ -5,6 +5,7 @@ import { keys, useApi, useBrowsers, useDevices } from "../../api/queries";
 import { Confirm } from "../../components/Dialog";
 import { ButtonRow, Footnote, Group, LinkRow, Row, Section } from "../../components/List";
 import { Screen } from "../../components/Screen";
+import { isUserCancel } from "../../lib/cancel";
 import { useNow } from "../../lib/hooks";
 import { useNav } from "../../lib/nav";
 import { longAge } from "../../lib/time";
@@ -129,7 +130,7 @@ export function DeviceDetail() {
           body="It has to sign in again to reach this server."
           confirmLabel="Revoke"
           pending={revoke.isPending}
-          error={revoke.isError ? "Couldn't revoke it. Try again." : null}
+          error={revoke.isError && !isUserCancel(revoke.error) ? "Couldn't revoke it. Try again." : null}
           onConfirm={() => revoke.mutate(item)}
           onCancel={() => setConfirming(false)}
         />

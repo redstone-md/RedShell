@@ -6,6 +6,7 @@ import { ButtonRow, Group, LinkRow, Row, Section } from "../../components/List";
 import { Screen } from "../../components/Screen";
 import { Segmented } from "../../components/Segmented";
 import { Switch } from "../../components/Switch";
+import { isUserCancel } from "../../lib/cancel";
 import { shortHost } from "../../lib/platform";
 import { type PushState, usePushStatus } from "../../pwa/push";
 import { type Appearance, usePrefs } from "../../state/prefs";
@@ -75,7 +76,7 @@ function AccountSection() {
           confirmLabel="Turn off"
           confirmVariant="primary"
           pending={setPasskeyOnly.isPending}
-          error={setPasskeyOnly.isError ? "Couldn't change it. Try again." : null}
+          error={setPasskeyOnly.isError && !isUserCancel(setPasskeyOnly.error) ? "Couldn't change it. Try again." : null}
           onConfirm={() => setPasskeyOnly.mutate(true)}
           onCancel={() => setConfirming(false)}
         />

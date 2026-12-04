@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { useState, useSyncExternalStore } from "react";
 
 /** Matches a media query, live. */
 export function useMediaQuery(query: string): boolean {
@@ -69,4 +69,11 @@ function clock(interval: number): Clock {
 export function useNow(interval = 15_000): number {
   const shared = clock(interval);
   return useSyncExternalStore(shared.subscribe, shared.snapshot);
+}
+
+/** A countdown in ms, such as a rate limit's: `start(ms)` sets it going, and `remaining` reaches 0. */
+export function useCountdown(): { remaining: number; start: (ms: number) => void } {
+  const [until, setUntil] = useState<number | null>(null);
+  const now = useNow(until === null ? 60_000 : 250);
+  return { remaining: until === null ? 0 : Math.max(0, until - now), start: (ms) => setUntil(Date.now() + ms) };
 }

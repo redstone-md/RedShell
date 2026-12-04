@@ -1,5 +1,5 @@
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/browser";
-import { createHttp, type FetchFn, type Http } from "./http";
+import { createHttp, type FetchFn, type Http, type HttpHooks } from "./http";
 import { Connection, type SocketFactory } from "./socket";
 import type {
   Account,
@@ -21,6 +21,8 @@ import type {
   PushKey,
   PushSubscribeRequest,
   PushSubscriptionInfo,
+  ReauthRequest,
+  ReauthResponse,
   RegisterPasskeyRequest,
   RenameSessionRequest,
   ServerInfo,
@@ -77,6 +79,11 @@ const enc = encodeURIComponent;
 /** A ceremony's answer as the browser gives it, where the protocol only says JSON. */
 type WithCredential<Request, Credential> = Omit<Request, "credential"> & { credential: Credential };
 
+/** A re-authentication: the password, or the answer to a passkey challenge. */
+export type ReauthBody =
+  | Extract<ReauthRequest, { method: "password" }>
+  | WithCredential<Extract<ReauthRequest, { method: "passkey" }>, AuthenticationResponseJSON>;
+
 /** Signing in with a passkey, and the account's own passkeys. */
 const passkeysApi = (http: Http) => ({
   /** Sign-in with a discoverable passkey: begin, then finish with the browser's answer. */
@@ -125,8 +132,8 @@ const hostsApi = (http: Http) => ({
  * The typed client of redshell-server (docs/REMOTE.md): REST under `/api` and the one
  * WebSocket. Every call the PWA makes is listed here.
  */
-export function createApi(transport: Transport, onUnauthorized: () => void) {
-  const http = createHttp(transport.fetch, onUnauthorized);
+export function createApi(transport: Transport, hooks: HttpHooks) {
+  const http = createHttp(transport.fetch, hooks);
   const connection = new Connection(transport.socketUrl, transport.createSocket);
 
   return {
@@ -142,6 +149,10 @@ export function createApi(transport: Transport, onUnauthorized: () => void) {
       signIn: (body: SignInRequest) => http.post<SignInResponse>("/api/auth/sign-in", body),
       signOut: () => http.post<unknown>("/api/auth/sign-out"),
       setup: (body: SetupRequest) => http.post<SignInResponse>("/api/setup", body),
+      /** Confirms it's the user again, before a change that needs it; holds for five minutes. */
+      reauth: (body: ReauthBody) => http.post<ReauthResponse>("/api/auth/reauth", body),
+      /** A challenge for one of the user's passkeys to re-authenticate with; 409 when they have none. */
+      reauthBegin: () => http.post<PasskeyChallenge>("/api/auth/reauth/passkey/begin"),
     },
 
     account: {

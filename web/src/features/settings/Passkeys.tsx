@@ -13,11 +13,12 @@ import { useNow } from "../../lib/hooks";
 import { day } from "../../lib/time";
 import { toast } from "../../state/ui";
 import { PasskeyIcon } from "../../components/PasskeyIcon";
-import { isUserCancel, useAddPasskey } from "../auth/passkey";
+import { isUserCancel } from "../../lib/cancel";
+import { useAddPasskey } from "../auth/passkey";
 
 /** The last passkey can't go while passkey-only sign-in is on; the server says so with a 409. */
 function removeError(error: Error | null): string | null {
-  if (!error) return null;
+  if (!error || isUserCancel(error)) return null;
   if (error instanceof ApiRequestError && error.code === "conflict") {
     return "This is your last passkey. Turn off passkey-only sign-in before removing it.";
   }

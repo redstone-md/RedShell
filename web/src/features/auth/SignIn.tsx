@@ -1,17 +1,19 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { type SubmitEvent, useEffect, useState } from "react";
 import { Navigate, useNavigate, useSearchParams } from "react-router";
-import { ApiRequestError, NetworkError } from "../../api/http";
+import { ApiRequestError, NetworkError, rateLimitMs } from "../../api/http";
 import { keys, useApi, useInfo, useMe } from "../../api/queries";
 import { Button } from "../../components/Button";
 import { Field, PasswordField } from "../../components/Field";
 import { InlineError } from "../../components/InlineError";
-import { useNow } from "../../lib/hooks";
+import { OrDivider } from "../../components/OrDivider";
+import { useCountdown } from "../../lib/hooks";
 import { shortHost } from "../../lib/platform";
 import { clock } from "../../lib/time";
 import { Unreachable } from "./Unreachable";
 import { PasskeyIcon } from "../../components/PasskeyIcon";
-import { isUserCancel, usePasskeySignIn } from "./passkey";
+import { isUserCancel } from "../../lib/cancel";
+import { usePasskeySignIn } from "./passkey";
 
 /** Where to go after signing in: only paths inside the app. */
 function useNext(): string {
@@ -51,9 +53,7 @@ function PasswordForm({ passkeys, onSignedIn, onUnreachable }: PasswordFormProps
   const client = useQueryClient();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
-  const [blockedUntil, setBlockedUntil] = useState<number | null>(null);
-  const now = useNow(blockedUntil ? 250 : 60_000);
-  const remaining = blockedUntil ? blockedUntil - now : 0;
+  const { remaining, start: block } = useCountdown();
 
   const signIn = useMutation({
     mutationFn: () => api.auth.signIn({ username, password }),
@@ -63,9 +63,8 @@ function PasswordForm({ passkeys, onSignedIn, onUnreachable }: PasswordFormProps
     },
     onError: (error) => {
       if (error instanceof NetworkError) onUnreachable();
-      if (error instanceof ApiRequestError && error.code === "rate_limited") {
-        setBlockedUntil(Date.now() + (error.retryAfterSecs ?? 30) * 1000);
-      }
+      const wait = rateLimitMs(error);
+      if (wait !== null) block(wait);
     },
   });
 
@@ -177,11 +176,7 @@ export function SignIn() {
                   {passkey.error instanceof NetworkError ? "Couldn't reach the server. Try again." : "That passkey didn't work. Try again or use your password."}
                 </InlineError>
               )}
-              <div className="my-6 flex items-center gap-3 text-footnote text-muted-foreground" aria-hidden>
-                <span className="h-px flex-1 bg-border" />
-                or
-                <span className="h-px flex-1 bg-border" />
-              </div>
+              <OrDivider className="my-6" />
             </>
           )}
           <PasswordForm passkeys={passkeys} onSignedIn={done} onUnreachable={() => setUnreachable(true)} />

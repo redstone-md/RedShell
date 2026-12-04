@@ -169,7 +169,7 @@ export async function startServer(binary: string, dir: string, cleanup: Cleanup)
       const headers = new Headers(init.headers);
       if (token) headers.set("Authorization", `Bearer ${token}`);
       return curl(`${url}${path}`, { ...init, headers });
-    }, () => undefined);
+    });
   for (let tries = 0; !(await as().get("/api/auth/info").then(() => true, () => false)); tries++) {
     if (exited() || tries > 300) throw new Error(`the server did not start:\n${await readFile(logFile, "utf8")}`);
     await sleep(100);

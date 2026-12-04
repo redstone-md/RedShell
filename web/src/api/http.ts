@@ -16,6 +16,11 @@ export class ApiRequestError extends Error {
   }
 }
 
+/** How long a `rate_limited` answer says to wait, in ms; `null` for any other error. */
+export function rateLimitMs(error: unknown): number | null {
+  return error instanceof ApiRequestError && error.code === "rate_limited" ? (error.retryAfterSecs ?? 30) * 1000 : null;
+}
+
 /** The request never got an answer: offline, DNS, TLS, or the server is down. */
 export class NetworkError extends Error {
   constructor(cause: unknown) {
@@ -52,14 +57,40 @@ function headersFor(method: Method, body: unknown): Record<string, string> {
   return headers;
 }
 
+/** A body as JSON, or `null` when there is none or it isn't JSON (a proxy's error page). */
+function parseBody(text: string): unknown {
+  try {
+    return text ? JSON.parse(text) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The error a 4xx or 5xx answer carries, or one made from its status when its body isn't an `ApiError`. */
+const errorOf = (response: Response, parsed: unknown): ApiError =>
+  isApiError(parsed) ? parsed : { code: codeForStatus(response.status), message: response.statusText || `HTTP ${response.status}` };
+
+/** What the HTTP layer hands to the app: losing the sign-in, and confirming it's the user. */
+export interface HttpHooks {
+  /** The sign-in is gone (401 `unauthorized`). A wrong password is a 401 too, but not this. */
+  onUnauthorized?: () => void;
+  /**
+   * A change needs a recent re-authentication (403 `reauth_required`): settles once the user
+   * confirmed it's them, and the request is then sent once more; rejects when they declined.
+   */
+  reauthenticate?: () => Promise<void>;
+}
+
 /**
  * JSON over fetch with the session cookie. Every state-changing request carries the page's
  * Origin (the browser adds it) and `X-RedShell: 1`, which the server checks: a page of another
- * site can't add that header without a CORS preflight. Returns the parsed body; responses are
- * trusted to match the server's types, as they are generated from the same source.
+ * site can't add that header without a CORS preflight. A change refused for want of a recent
+ * re-authentication is retried here, once, after `hooks.reauthenticate`, so no screen handles
+ * `reauth_required` itself. Returns the parsed body; responses are trusted to match the
+ * server's types, as they are generated from the same source.
  */
-export function createHttp(fetchFn: FetchFn, onUnauthorized: () => void) {
-  async function request<T>(method: Method, path: string, body?: unknown): Promise<T> {
+export function createHttp(fetchFn: FetchFn, hooks: HttpHooks = {}) {
+  async function request<T>(method: Method, path: string, body?: unknown, retried = false): Promise<T> {
     let response: Response;
     try {
       response = await fetchFn(path, {
@@ -71,17 +102,15 @@ export function createHttp(fetchFn: FetchFn, onUnauthorized: () => void) {
     } catch (cause) {
       throw new NetworkError(cause);
     }
-    const text = await response.text();
-    const parsed: unknown = text ? JSON.parse(text) : null;
-    if (!response.ok) {
-      const error = isApiError(parsed)
-        ? parsed
-        : { code: codeForStatus(response.status), message: response.statusText || `HTTP ${response.status}` };
-      // A wrong password is a 401 too (`invalid_credentials`); only a lost sign-in signs out.
-      if (error.code === "unauthorized") onUnauthorized();
-      throw new ApiRequestError(response.status, error);
+    const parsed = parseBody(await response.text());
+    if (response.ok) return parsed as T;
+    const error = errorOf(response, parsed);
+    if (error.code === "unauthorized") hooks.onUnauthorized?.();
+    if (error.code === "reauth_required" && hooks.reauthenticate && !retried) {
+      await hooks.reauthenticate();
+      return request<T>(method, path, body, true);
     }
-    return parsed as T;
+    throw new ApiRequestError(response.status, error);
   }
 
   return {
