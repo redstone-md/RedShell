@@ -938,6 +938,13 @@ Reached from Settings → SSH hosts.
 
 **Sign out:** confirmed with "Sign out of pi?" and the actions Cancel and Sign out (destructive).
 
+**Confirm it's you:** adding or removing a passkey, passkey-only on or off, revoking another device or browser, approving a pairing and a passkey-only account's password change need a re-authentication from the last five minutes (a sign-in counts). Without one, the server answers `reauth_required` and a centred dialog opens over whatever asked, the confirmation alert included, so the change goes through on its own once confirmed:
+- Title "Confirm it's you", then a muted body that names what works: "Use a passkey or your password to make this change.", or only one of them.
+- With a passkey on a server that offers them, the large primary "Use a passkey" with the passkey mark comes first, then the "or" divider of §4.1.
+- Unless the account is passkey-only, a Password field, then Cancel and Continue (Continue is the primary when there is no passkey button).
+- Errors are inline: "The password is incorrect." under the field, "That passkey wasn't accepted. Try another one." under the button, and "Too many attempts. Try again in 0:42." counting down with both actions disabled. Cancelling the dialog or the system passkey sheet is silent, and the change that asked shows no error.
+- Adding a passkey asks first when the last re-authentication has lapsed, before the registration starts.
+
 ### 4.9 Notifications (push payloads)
 
 - **Title:** "Claude needs approval", "Codex is waiting for you", "Claude finished" or "aurora failed (exit 1)".

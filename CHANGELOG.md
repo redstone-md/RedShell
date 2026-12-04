@@ -97,6 +97,10 @@ touched, so this is cosmetic.
   clients time out. The sign-in backoff stops at 15 minutes per address and 2 per name.
 - Push messages go only to public https endpoints on port 443, and *Browse Files…* skips
   downloaded names that could leave the target folder.
+- RedShell Remote asks "Confirm it's you" (a passkey or the password) before a change that needs
+  a re-authentication and then makes the change, and its pairing page warns that approving signs
+  the device in as you, with the address the request came from and a warning when that is
+  another network.
 
 ## [0.0.2] - 2026-12-01
 
