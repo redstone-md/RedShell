@@ -42,8 +42,11 @@ pub async fn subscribe(
     let keys = push::check_subscription(&req).map_err(Failure::bad_request)?;
     let events = req.events.unwrap_or_else(|| PushEvent::ALL.to_vec());
     let (user, keys) = (principal.user.id, (keys.p256dh.as_slice(), keys.auth.as_slice()));
-    app.store.set_push_subscription(user, browser, &req.endpoint, keys, &events)?;
-    Ok(Json(json!({})))
+    if app.store.set_push_subscription(user, browser, &req.endpoint, keys, &events)? {
+        Ok(Json(json!({})))
+    } else {
+        Err(Failure::new(ErrorCode::Conflict, "another account receives pushes at this endpoint"))
+    }
 }
 
 pub async fn set_events(

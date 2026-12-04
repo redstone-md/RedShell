@@ -73,7 +73,8 @@ impl Sender {
                     404 | 410 => Delivery::Gone,
                     status => Delivery::Failed(format!("the push service answered {status}")),
                 },
-                Err(err) => Delivery::Failed(format!("{err}")),
+                // The endpoint is the browser's capability: keep it out of messages and logs.
+                Err(err) => Delivery::Failed(format!("{}", err.without_url())),
             },
             Err(err) => Delivery::Failed(format!("{err:#}")),
         }

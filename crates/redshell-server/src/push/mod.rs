@@ -14,11 +14,13 @@ pub mod target;
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use parking_lot::Mutex;
 use redshell_protocol::{EventKind, PushEvent, PushPayload, PushSubscribeRequest, SessionEvent};
 use tokio::sync::broadcast;
 use web_push_native::jwt_simple::algorithms::ES256KeyPair;
@@ -34,6 +36,8 @@ use crate::{now_ms, truncate};
 
 /// A user who typed into a session this recently gets no push about it.
 pub const TYPING_QUIET: Duration = Duration::from_secs(30);
+/// Program notifications (OSC 9 / 777) of a session pushed at most this often.
+const NOTIFICATION_QUIET: Duration = Duration::from_secs(10);
 /// Longest title and body in a message; push services take about 4 KB.
 const MAX_TITLE: usize = 120;
 const MAX_BODY: usize = 400;
@@ -47,6 +51,9 @@ pub struct SubscriptionKeys {
 pub struct Push {
     sender: Sender,
     store: Arc<Store>,
+    /// When each session last had a notification pushed, so a program
+    /// printing OSC 9 in a loop does not flood phones.
+    notified: Mutex<HashMap<String, Instant>>,
 }
 
 impl Push {
@@ -62,7 +69,7 @@ impl Push {
             }
         };
         let contact = public_origin.filter(|o| o.starts_with("https://")).unwrap_or("mailto:redshell-server@localhost");
-        Ok(Self { sender: Sender::new(key, contact.to_owned())?, store })
+        Ok(Self { sender: Sender::new(key, contact.to_owned())?, store, notified: Mutex::default() })
     }
 
     /// The key browsers subscribe with (`applicationServerKey`).
@@ -106,6 +113,9 @@ impl Push {
     /// is typing into that session.
     fn notify(self: &Arc<Self>, sessions: &Sessions, event: &SessionEvent) {
         let Some(wanted) = push_event(event) else { return };
+        if wanted == PushEvent::Notification && !self.notification_due(&event.session) {
+            return;
+        }
         let Some(session) = sessions.get(&event.session) else { return };
         let info = session.info();
         let payload = payload(event, info.name.as_deref().unwrap_or(&info.title));
@@ -125,6 +135,19 @@ impl Push {
                 this.settle(&subscription, &delivery);
             });
         }
+    }
+
+    /// Whether a program's notification may be pushed for `session` now:
+    /// at most one per [`NOTIFICATION_QUIET`].
+    fn notification_due(&self, session: &str) -> bool {
+        let now = Instant::now();
+        let mut notified = self.notified.lock();
+        notified.retain(|_, at| now.duration_since(*at) < NOTIFICATION_QUIET);
+        if notified.contains_key(session) {
+            return false;
+        }
+        notified.insert(session.to_owned(), now);
+        true
     }
 
     /// Drops a subscription that is gone; logs a failure.

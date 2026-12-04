@@ -23,7 +23,8 @@ pub struct PushSubscription {
 
 impl Store {
     /// Sets the subscription of browser session `browser_id`, replacing its
-    /// earlier one and any other holder of the endpoint.
+    /// earlier one and the user's other holder of the endpoint. `false` when
+    /// another user holds that endpoint.
     pub fn set_push_subscription(
         &self,
         user_id: i64,
@@ -31,20 +32,21 @@ impl Store {
         endpoint: &str,
         (p256dh, auth): (&[u8], &[u8]),
         events: &[PushEvent],
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<bool> {
         let events = serde_json::to_string(events)?;
         self.with(|c| {
             let tx = c.unchecked_transaction()?;
             tx.execute(
-                "DELETE FROM push_subscriptions WHERE browser_session_id = ?1 OR endpoint = ?2",
-                params![browser_id, endpoint],
+                "DELETE FROM push_subscriptions WHERE browser_session_id = ?1 OR (endpoint = ?2 AND user_id = ?3)",
+                params![browser_id, endpoint, user_id],
             )?;
-            tx.execute(
+            let added = tx.execute(
                 "INSERT INTO push_subscriptions (browser_session_id, user_id, endpoint, p256dh, auth, events, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT(endpoint) DO NOTHING",
                 params![browser_id, user_id, endpoint, p256dh, auth, events, now_ms()],
             )?;
-            tx.commit()
+            tx.commit()?;
+            Ok(added == 1)
         })
     }
 
@@ -171,6 +173,14 @@ mod tests {
         let mine = store.user_push_subscriptions(user.id, Some(first)).unwrap();
         assert_eq!((mine[0].endpoint.as_str(), mine[0].current), ("https://push.example/b", true));
 
+        let other = store.create_user("v", "h").unwrap().unwrap();
+        let Credential::Browser(theirs) =
+            store.create_browser_session(other.id, b"c", now_ms() + 60_000, "ip", None, "Browser").unwrap()
+        else {
+            unreachable!()
+        };
+        let taken = store.set_push_subscription(other.id, theirs, "https://push.example/b", keys, &[]).unwrap();
+        assert!(!taken, "another user's endpoint stays theirs");
         assert!(store.set_push_events(user.id, "https://push.example/b", &[PushEvent::Failed]).unwrap());
         assert!(!store.set_push_events(user.id + 1, "https://push.example/b", &[]).unwrap(), "not theirs");
         let found = store.push_subscription(user.id, "https://push.example/b").unwrap().unwrap();

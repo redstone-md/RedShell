@@ -56,7 +56,8 @@ impl BrowserKeys {
 }
 
 fn push(store: Arc<Store>) -> Push {
-    Push { sender: Sender::unchecked(ES256KeyPair::generate(), "mailto:test@example.com".into()), store }
+    let sender = Sender::unchecked(ES256KeyPair::generate(), "mailto:test@example.com".into());
+    Push { sender, store, notified: Mutex::default() }
 }
 
 fn subscribed(store: &Store, endpoint: &str, keys: &BrowserKeys) -> PushSubscription {
@@ -98,6 +99,14 @@ async fn a_subscription_its_service_forgot_is_dropped() {
     let subscription = subscribed(&store, &format!("{base}/gone"), &BrowserKeys::new());
     assert_eq!(push(store.clone()).test(subscription).await, Delivery::Gone);
     assert!(store.push_subscriptions().unwrap().is_empty());
+}
+
+#[test]
+fn program_notifications_are_pushed_at_most_every_few_seconds() {
+    let push = push(Arc::new(Store::in_memory()));
+    assert!(push.notification_due("s1"));
+    assert!(!push.notification_due("s1"), "a program printing OSC 9 in a loop");
+    assert!(push.notification_due("s2"), "other sessions are their own");
 }
 
 #[test]

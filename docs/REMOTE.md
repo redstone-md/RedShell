@@ -229,6 +229,8 @@ and when a program raises a notification (OSC 9 / 777). Each browser chooses whi
 gets. Nobody is sent a message about a session they typed into, from any device, in the last
 30 seconds: they are looking at it. A message carries a short title and body, the session, and
 a link to it (`/s/<id>`); a newer one about the same session replaces the older notification.
+A program's own notifications are pushed at most once every 10 seconds per session, so one that
+prints OSC 9 in a loop cannot flood a phone.
 
 The server makes its VAPID key on the first start and keeps it in its database. Messages are
 encrypted for the browser (RFC 8291) in pure Rust, so nothing about them needs OpenSSL. Push
@@ -239,7 +241,8 @@ and goes when that signs out; one its push service no longer knows is dropped.
 A push endpoint comes from the browser, so the server treats it as input: it posts only to
 `https` on port 443, to a host name that resolves to public addresses only (never loopback,
 private, link-local, CGNAT or tailnet addresses, checked again on every send), with redirects
-and proxies off.
+and proxies off. Failures are logged without the endpoint, and an endpoint stays with the
+account that subscribed it.
 
 ## Pairing a desktop
 
