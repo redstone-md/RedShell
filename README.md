@@ -136,7 +136,22 @@ and RedShell opens them as ordinary tabs once you add the server under *Settings
 sign in, with a password or by approving a short code from a browser. The sidebar lists each
 server's sessions with what their agents are doing, an agent's permission request shows above its
 terminal with *Allow* and *Deny*, and closing a tab only detaches, so the session is still there
-from your phone or tomorrow morning. [REMOTE.md](docs/REMOTE.md) explains setting the server up.
+from your phone or tomorrow morning.
+
+On the phone, the server is RedShell Remote, a web app you add to the home screen. Its inbox puts
+the agents that wait for you first; a Claude Code permission request opens as a sheet with the
+command or the diff and *Allow*, *Always allow*, *Deny* or *Answer in terminal*, whichever device
+answers first wins; and the terminal has a key bar and a composer made for a thumb. It sends push
+notifications when an agent needs approval, waits for input or finishes, and you sign in with a
+passkey (Face ID, Touch ID, Windows Hello, a security key) or a password. The server is one small
+binary that idles at about 10 MB of memory, and [REMOTE.md](docs/REMOTE.md) explains setting it up
+behind Tailscale or a Cloudflare tunnel.
+
+<p align="center">
+  <img src="docs/screenshots/remote/inbox-dark.png" width="240" alt="RedShell Remote's inbox with a Claude Code session waiting for approval first and two shells below">
+  <img src="docs/screenshots/remote/approval-dark.png" width="240" alt="A Claude Code permission request as a sheet with the command and Allow, Always allow, Deny and Answer in terminal">
+  <img src="docs/screenshots/remote/session-dark.png" width="240" alt="A shell session on the phone with the composer and the key bar">
+</p>
 
 ### Asks before you lose work
 
@@ -207,6 +222,20 @@ The app runs natively on Apple silicon and Intel Macs with macOS 10.15.7 or newe
 notarized yet, so the first time, right-click RedShell in Applications, choose *Open*, then
 *Open* again in the dialog; after that it starts normally. On recent macOS versions where that
 dialog only offers *Done*, allow it under *System Settings → Privacy & Security → Open Anyway*.
+
+**RedShell Server.** Releases also carry `redshell-server` for Linux on x86_64 and on aarch64
+(64-bit Raspberry Pi OS), each as a `.deb` and a `.tar.gz`, and for macOS as a `.tar.gz`. On a
+Raspberry Pi, install the package and start the server as your own user, so sessions see your
+files, SSH keys and agent sign-ins:
+
+```sh
+sudo apt install ./redshell-server-<version>-linux-aarch64.deb
+sudo systemctl enable --now redshell-server@$USER
+journalctl -u redshell-server@$USER   # the one-time setup link of the first start
+```
+
+[REMOTE.md](docs/REMOTE.md) covers reaching it from your phone over HTTPS, which passkeys and
+push notifications need.
 
 RedShell checks GitHub for a newer release once a day and tells you when there is one; you
 download and install it yourself. Turn this off with `updates.check = false` (see
@@ -352,6 +381,9 @@ crates/
   redshell-plugin    Plugin trait, plugin.toml manifests, JSON-lines hook processes
   redshell-ui        shadcn-style GPUI components (Button, Input, Modal, Toast, …) and Lucide icons
   redshell-app       the application (workspace, terminal view, palette, settings)
+  redshell-protocol  wire types shared by the server, the desktop and the PWA
+  redshell-server    headless server: sessions, auth, passkeys, push, agent hooks
+web/                 RedShell Remote, the PWA the server serves (React, TypeScript)
 ```
 
 [Architecture](docs/ARCHITECTURE.md) explains how the crates fit together. Screenshots are taken
