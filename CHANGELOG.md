@@ -81,6 +81,7 @@ touched, so this is cosmetic.
 
 ### Fixed
 - Native tmux tabs get the right size on tmux 3.2, which ignores per-window sizes.
+- Hosts listed from `ssh.ssh_config_path` connect: ssh now reads that file too (`-F`).
 
 ### Security
 - `redshell-server` accepts browser requests only from its own origin (exactly `public_url` when
