@@ -219,7 +219,17 @@ impl HostEditor {
                 let at = self.inputs.iter().position(|(_, i)| i == input).unwrap_or_default();
                 let len = self.inputs.len();
                 let next = if *ev == InputEvent::Tab { (at + 1) % len } else { (at + len - 1) % len };
-                self.focus_field(self.inputs[next].0, window, cx);
+                // The password input sits between the key file and the group.
+                let password = matches!(self.password_row, PasswordRow::Typing { .. })
+                    && matches!(
+                        (ev, self.inputs[at].0),
+                        (InputEvent::Tab, Field::KeyFile) | (InputEvent::BackTab, Field::Group)
+                    );
+                if password {
+                    self.password.read(cx).focus(window);
+                } else {
+                    self.focus_field(self.inputs[next].0, window, cx);
+                }
             }
             InputEvent::Changed(_) if self.checked => {
                 self.errors = self.book.check(&self.source, &self.form(cx)).err().unwrap_or_default();
