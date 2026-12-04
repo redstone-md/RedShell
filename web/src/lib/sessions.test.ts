@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Approval, SessionInfo } from "../api/types";
 import { diffHunks } from "./diff";
 import { approvalPreview, suggestionLabel } from "./preview";
-import { groupInbox, recentFolders } from "./sessions";
+import { groupInbox, type InboxRow, recentFolders, rowDetail } from "./sessions";
 
 function session(id: string, fields: Partial<SessionInfo>): SessionInfo {
   return {
@@ -66,6 +66,15 @@ describe("groupInbox", () => {
   });
 });
 
+describe("rowDetail", () => {
+  const idle = (last_line: string): InboxRow => ({ session: session("s", { last_line }), status: { kind: "idle" }, approval: null });
+
+  it("drops a last line that is only a prompt", () => {
+    for (const prompt of ["> ", "$", " ❯ ", "›", "#", "%"]) expect(rowDetail(idle(prompt))).toBe("");
+    expect(rowDetail(idle("andy@pi:~/src$"))).toBe("andy@pi:~/src$");
+  });
+});
+
 describe("recentFolders", () => {
   it("lists distinct start folders, most recently active first, without SSH sessions", () => {
     const folders = recentFolders([
@@ -88,8 +97,17 @@ describe("approval previews", () => {
   it("shows a new file as additions and other tools as fields", () => {
     const write = approvalPreview(approval("w", "s", { tool: "Write", input: { file_path: "/x.ts", content: "one\ntwo" } }));
     expect(write).toMatchObject({ kind: "diff", newFile: true, added: 2, removed: 0 });
-    const fetch = approvalPreview(approval("f", "s", { tool: "WebFetch", input: { url: "https://x", prompt: "p" } }));
-    expect(fetch).toEqual({ kind: "fields", fields: [["url", "https://x"], ["prompt", "p"]] });
+    const fetch = approvalPreview(
+      approval("f", "s", { tool: "WebFetch", input: { url: "https://x.dev/a/b", prompt: "Summarise the release notes", max_results: 3 } }),
+    );
+    expect(fetch).toEqual({
+      kind: "fields",
+      fields: [
+        { label: "URL", value: "https://x.dev/a/b", prose: false },
+        { label: "Prompt", value: "Summarise the release notes", prose: true },
+        { label: "Max results", value: "3", prose: false },
+      ],
+    });
   });
 
   it("labels Always allow with the rule Claude suggests", () => {

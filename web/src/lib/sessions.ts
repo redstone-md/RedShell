@@ -134,6 +134,11 @@ export function groupInbox(sessions: SessionInfo[], approvals: Approval[]): Inbo
 
 const VERB_BY_TOOL: Record<string, string> = { Edit: "edit", MultiEdit: "edit", Write: "create", NotebookEdit: "edit" };
 
+/** A line that is only a prompt (`>`, `$`, `❯`…) says nothing about the session. */
+const PROMPT_ONLY = /^[\s>$❯›#%]*$/;
+
+const meaningful = (line: string | null) => (line === null || PROMPT_ONLY.test(line) ? null : line.trim());
+
 /** The second line of a row: what the agent wants, or the last thing it printed. */
 export function rowDetail(row: InboxRow): string {
   if (row.approval) {
@@ -141,9 +146,9 @@ export function rowDetail(row: InboxRow): string {
     return verb ? `${verb} ${row.approval.summary}` : row.approval.summary;
   }
   if (row.status.kind === "input" || row.status.kind === "done") {
-    return row.session.last_message ?? row.session.last_line ?? "";
+    return meaningful(row.session.last_message) ?? meaningful(row.session.last_line) ?? "";
   }
-  return row.session.last_line ?? "";
+  return meaningful(row.session.last_line) ?? "";
 }
 
 /** "ssh:prod-api" → "prod-api". */

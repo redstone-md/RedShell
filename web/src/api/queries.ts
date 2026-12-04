@@ -50,10 +50,13 @@ export function useMe() {
   });
 }
 
-/** The session list; the WebSocket keeps it current (src/state/live.ts), so it never goes stale. */
+/**
+ * The session list; the WebSocket keeps it current (src/state/live.ts), so it never goes stale.
+ * A failure is shown after one retry a second later, not after the default backoff.
+ */
 export function useSessions() {
   const api = useApi();
-  return useQuery({ queryKey: keys.sessions, queryFn: api.sessions.list, staleTime: Infinity });
+  return useQuery({ queryKey: keys.sessions, queryFn: api.sessions.list, staleTime: Infinity, retry: 1, retryDelay: 1000 });
 }
 
 /** Approvals waiting for an answer, kept current by the WebSocket like the sessions. */
@@ -88,13 +91,13 @@ export function useProfiles() {
   return useQuery({ queryKey: keys.profiles, queryFn: api.profiles, staleTime: 60_000 });
 }
 
-/** The subfolders of an absolute folder on the server. */
+/** The subfolders of a folder on the server: absolute, or `~` and below (the server user's home). */
 export function useFolders(path: string) {
   const api = useApi();
   return useQuery({
     queryKey: keys.folders(path),
     queryFn: () => api.folders(path),
-    enabled: path.startsWith("/"),
+    enabled: path.startsWith("/") || path === "~" || path.startsWith("~/"),
     staleTime: 30_000,
   });
 }

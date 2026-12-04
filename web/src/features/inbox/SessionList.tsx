@@ -1,7 +1,8 @@
-import { Terminal } from "lucide-react";
+import { CircleAlert, Terminal } from "lucide-react";
 import { type RefObject, useLayoutEffect, useRef, useState } from "react";
 import { useApi, useApprovals, useSessions } from "../../api/queries";
 import { Button } from "../../components/Button";
+import { EmptyState } from "../../components/EmptyState";
 import { Group, SectionHeader } from "../../components/List";
 import { prefersReducedMotion } from "../../lib/dom";
 import { useNow } from "../../lib/hooks";
@@ -92,25 +93,26 @@ export function SessionList({ flat = false, selected }: SessionListProps) {
 
   if (sessions.isError) {
     return (
-      <div className="flex flex-col items-center gap-4 px-8 pt-24 text-center">
-        <p className="text-body text-muted-foreground">Couldn't load sessions.</p>
-        <Button onClick={() => void sessions.refetch()}>Retry</Button>
-      </div>
+      <EmptyState icon={<CircleAlert />} title="Couldn't load sessions" body="The server didn't send the list. Try again in a moment." className={flat ? "pt-12" : "pt-[18vh]"}>
+        <Button pending={sessions.isFetching} onClick={() => void sessions.refetch()}>
+          Retry
+        </Button>
+      </EmptyState>
     );
   }
 
   if (sessions.data.length === 0) {
     return (
-      <div className="flex flex-col items-center px-8 pt-[18vh] text-center">
-        <Terminal size={40} className="text-muted-foreground" aria-hidden />
-        <h2 className="mt-4 text-heading">No sessions yet</h2>
-        <p className="mt-1 text-body text-muted-foreground">
-          Start an agent, a shell or an SSH session on {shortHost(api.host)}.
-        </p>
-        <Button variant="primary" className="mt-4" onClick={() => openNewSession(true)}>
+      <EmptyState
+        icon={<Terminal />}
+        title="No sessions yet"
+        body={`Start an agent, a shell or an SSH session on ${shortHost(api.host)}.`}
+        className={flat ? "pt-12" : "pt-[18vh]"}
+      >
+        <Button variant="primary" onClick={() => openNewSession(true)}>
           New session
         </Button>
-      </div>
+      </EmptyState>
     );
   }
 

@@ -94,7 +94,9 @@ export function SessionRow({ row, now, flat = false, selected = false }: Session
           "flex w-full items-center gap-3 text-left transition-colors duration-(--dur-press) select-none [-webkit-touch-callout:none]",
           "pressed:bg-accent hover:bg-accent",
           flat ? "min-h-14 px-4 py-2" : "min-h-17 px-3 py-3",
-          selected && "bg-accent before:absolute before:inset-y-0 before:left-0 before:w-0.5 before:bg-primary",
+          // The row a menu belongs to stays tinted while the menu is open.
+          (selected || menuAt) && "bg-accent",
+          selected && "before:absolute before:inset-y-0 before:left-0 before:w-0.5 before:bg-primary",
         )}
       >
         <AgentTile kind={session.kind} agent={session.agent} size={flat ? "sm" : "md"} />
@@ -105,6 +107,8 @@ export function SessionRow({ row, now, flat = false, selected = false }: Session
           </span>
           <span className="flex min-w-0 items-center gap-1.5">
             <StateBadge status={status} />
+            {/* A bare badge ("Ended") and its detail need a separator; a pill is its own. */}
+            {detail && statusLabel(status) && !attention && <span className="text-muted-foreground">·</span>}
             {detail && (
               <span className={cx("truncate font-mono text-mono-body", attention ? "text-foreground" : "text-muted-foreground")}>
                 {detail}
