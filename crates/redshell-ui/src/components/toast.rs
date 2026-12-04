@@ -1,4 +1,5 @@
-//! Transient notifications (sonner-style stack, bottom right).
+//! Notifications (sonner-style stack, bottom right): transient ones, and
+//! sticky ones that stay until their owner dismisses them.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -53,12 +54,18 @@ pub struct Toast {
     pub body: Option<SharedString>,
     pub actions: Vec<ToastAction>,
     pub created: Instant,
+    /// Stays until [`Toasts::dismiss`]ed.
+    pub sticky: bool,
 }
 
 impl Toast {
     /// Toasts with actions stay longer, so there is time to use them.
     pub fn lifetime(&self) -> Duration {
         if self.actions.is_empty() { Toasts::LIFETIME } else { Toasts::LIFETIME * 2 }
+    }
+
+    fn expired(&self) -> bool {
+        !self.sticky && self.created.elapsed() >= self.lifetime()
     }
 }
 
@@ -72,6 +79,8 @@ pub struct Toasts {
 
 impl Toasts {
     pub const LIFETIME: Duration = Duration::from_millis(4200);
+    /// Most toasts shown at once.
+    const MAX: usize = 4;
 
     pub fn push(&mut self, kind: ToastKind, title: impl Into<SharedString>, body: Option<String>) {
         self.push_with_action(kind, title, body, []);
@@ -85,26 +94,56 @@ impl Toasts {
         body: Option<String>,
         actions: impl IntoIterator<Item = ToastAction>,
     ) {
+        self.add(kind, title.into(), body, actions.into_iter().collect(), false);
+    }
+
+    /// Pushes a toast that stays until [`Self::dismiss`] is called with the
+    /// id returned.
+    pub fn push_sticky(&mut self, kind: ToastKind, title: impl Into<SharedString>, body: Option<String>) -> u64 {
+        self.add(kind, title.into(), body, Vec::new(), true)
+    }
+
+    /// Removes toast `id`; returns whether it was shown.
+    pub fn dismiss(&mut self, id: u64) -> bool {
+        let mut items = self.items.borrow_mut();
+        let before = items.len();
+        items.retain(|t| t.id != id);
+        before != items.len()
+    }
+
+    /// Adds a toast; past [`Self::MAX`] the oldest transient one goes.
+    fn add(
+        &mut self,
+        kind: ToastKind,
+        title: SharedString,
+        body: Option<String>,
+        actions: Vec<ToastAction>,
+        sticky: bool,
+    ) -> u64 {
         self.next += 1;
         let mut items = self.items.borrow_mut();
         items.push(Toast {
             id: self.next,
             kind,
-            title: title.into(),
+            title,
             body: body.map(Into::into),
-            actions: actions.into_iter().collect(),
+            actions,
             created: Instant::now(),
+            sticky,
         });
-        if items.len() > 4 {
-            items.remove(0);
+        if items.len() > Self::MAX
+            && let Some(oldest) = items.iter().position(|t| !t.sticky)
+        {
+            items.remove(oldest);
         }
+        self.next
     }
 
     /// Drops expired toasts; returns whether anything changed.
     pub fn prune(&mut self) -> bool {
         let mut items = self.items.borrow_mut();
         let before = items.len();
-        items.retain(|t| t.created.elapsed() < t.lifetime());
+        items.retain(|t| !t.expired());
         before != items.len()
     }
 
@@ -173,5 +212,27 @@ impl Toasts {
                     window.refresh();
                 })
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sticky_toasts_stay_until_dismissed() {
+        let mut toasts = Toasts::default();
+        let sticky = toasts.push_sticky(ToastKind::Info, "Touch your key", None);
+        for n in 0..Toasts::MAX {
+            toasts.push(ToastKind::Info, format!("transient {n}"), None);
+        }
+        let ids = |toasts: &Toasts| toasts.items.borrow().iter().map(|t| t.id).collect::<Vec<_>>();
+        assert_eq!(ids(&toasts).len(), Toasts::MAX);
+        assert!(ids(&toasts).contains(&sticky), "the oldest transient toast made room");
+        toasts.items.borrow_mut().iter_mut().for_each(|t| t.created -= Toasts::LIFETIME * 3);
+        assert!(toasts.prune());
+        assert_eq!(ids(&toasts), [sticky]);
+        assert!(toasts.dismiss(sticky));
+        assert!(toasts.is_empty());
     }
 }
