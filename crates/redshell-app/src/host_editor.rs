@@ -19,7 +19,7 @@ use redshell_ui::{
 use redshell_app::secrets::Secrets;
 use zeroize::Zeroizing;
 
-use crate::ssh_hosts::{self, Field, HostBook, HostError, HostForm, PasswordChange, Source};
+use crate::ssh_hosts::{self, Field, ForwardForm, HostBook, HostError, HostForm, PasswordChange, Place, Source};
 use crate::state::AppState;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -57,7 +57,7 @@ enum Row {
 }
 
 /// The form, top to bottom.
-const LAYOUT: [Row; 17] = [
+const LAYOUT: [Row; 18] = [
     Row::Section("Connection"),
     Row::Input(Field::Name),
     Row::Input(Field::Address),
@@ -74,6 +74,7 @@ const LAYOUT: [Row; 17] = [
     Row::Section("Session"),
     Row::Multiplexer,
     Row::Input(Field::AttachSession),
+    Row::Input(Field::StartupCommand),
     Row::Input(Field::ExtraArgs),
 ];
 
@@ -113,6 +114,8 @@ pub struct HostEditor {
     /// One input per text field, in [`Field::ALL`] order.
     inputs: Vec<(Field, Entity<TextInput>)>,
     multiplexer: Option<MultiplexerKind>,
+    forward_agent: bool,
+    forwards: Vec<ForwardForm>,
     password: Entity<TextInput>,
     password_row: PasswordRow,
     errors: Vec<HostError>,
@@ -163,6 +166,8 @@ impl HostEditor {
             source,
             inputs,
             multiplexer: form.multiplexer,
+            forward_agent: form.forward_agent,
+            forwards: form.forwards.clone(),
             password,
             password_row: PasswordRow::Checking,
             errors: Vec::new(),
@@ -204,6 +209,8 @@ impl HostEditor {
     fn form(&self, cx: &App) -> HostForm {
         let mut form = HostForm::default();
         form.multiplexer = self.multiplexer;
+        form.forward_agent = self.forward_agent;
+        form.forwards = self.forwards.clone();
         for (field, input) in &self.inputs {
             form.set(*field, input.read(cx).value());
         }
@@ -292,8 +299,8 @@ impl HostEditor {
         match ssh_hosts::save(cx, &self.book, &self.source, &form, password) {
             Ok(name) => cx.emit(HostEditorEvent::Saved { name, then }),
             Err(errors) => {
-                if let Some(first) = errors.first() {
-                    self.focus_field(first.field(), window, cx);
+                if let Some(Place::Field(field)) = errors.first().map(|e| e.place()) {
+                    self.focus_field(field, window, cx);
                 }
                 self.errors = errors;
                 self.checked = true;
@@ -370,7 +377,7 @@ impl HostEditor {
             _ => None,
         };
         let t = cx.theme();
-        let error = self.errors.iter().find(|e| e.field() == field).map(|e| e.message());
+        let error = self.errors.iter().find(|e| e.place() == Place::Field(field)).map(|e| e.message());
         let menu = self.group_menu.as_ref().filter(|_| field == Field::Group).map(|(menu, _)| menu.clone());
         let input = div()
             .flex()
@@ -605,6 +612,7 @@ fn label(field: Field) -> (&'static str, Option<&'static str>) {
         Field::Group => ("Group", Some("The folder it is listed under")),
         Field::Tags => ("Tags", Some("Separated by commas")),
         Field::AttachSession => ("Attach session", Some("Joined, or started, on connect")),
+        Field::StartupCommand => ("Startup command", Some("Run after login, before the shell or session")),
         Field::ExtraArgs => ("Extra ssh arguments", None),
     }
 }
@@ -632,6 +640,7 @@ fn placeholder(field: Field, alias: &SshHost) -> String {
         Field::Group => "Production",
         Field::Tags => "eu, database",
         Field::AttachSession => "main",
+        Field::StartupCommand => "cd /srv/app",
         Field::ExtraArgs => "-o ForwardAgent=yes",
     };
     example.to_owned()
