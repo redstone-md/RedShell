@@ -9,14 +9,21 @@
 //! another protocol version. Without a working keychain a token lasts until
 //! RedShell quits.
 //!
+//! Windows follow attachments whose session is gone through
+//! [`Servers::take_changes`] (one consumer).
+//!
 
 use futures::StreamExt as _;
-use futures::channel::mpsc::UnboundedReceiver;
+use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use gpui::{App, AppContext as _, AsyncApp, Global, Task};
-use redshell_app::remote::{Api, ApiFailure, Event, ServerClient, ServerUrl, Status, UrlError, device_name, runtime};
+use redshell_app::remote::{
+    Api, ApiFailure, AttachmentId, Event, ServerClient, ServerUrl, Status, UrlError, device_name, runtime,
+};
 use redshell_app::secrets::server_token_account;
-use redshell_core::settings::RemoteServer;
-use redshell_protocol::{Approval, PROTOCOL_VERSION, ServerInfo, ServerMessage, SessionInfo, SignInRequest, User};
+use redshell_core::settings::{RemoteServer, SidebarSection};
+use redshell_protocol::{
+    AgentState, Approval, PROTOCOL_VERSION, ServerInfo, ServerMessage, SessionInfo, SignInRequest, User,
+};
 use zeroize::Zeroizing;
 
 use crate::state::{AppState, update_settings};
@@ -73,6 +80,17 @@ impl ServerState {
     }
 }
 
+/// Something a window may have to show.
+#[derive(Debug, Clone)]
+pub enum ServerChange {
+    /// An attachment ended because its session is gone.
+    Ended { server: String, attachment: AttachmentId },
+    /// Sessions of the server were listed or changed (title, name, folder).
+    Sessions { server: String },
+    /// A session's agent asks for an approval or for input.
+    Attention { server: String, session: String, title: String, detail: Option<String> },
+}
+
 /// One server of the list.
 pub struct Server {
     pub name: String,
@@ -100,22 +118,58 @@ impl Server {
         self.client.is_some() && self.token.is_none()
     }
 
+    /// The connection, for attaching sessions; there is one while the
+    /// address is valid, signed in or not.
+    pub fn client(&self) -> Option<&ServerClient> {
+        self.client.as_ref()
+    }
+
     /// The REST API as this device, while signed in.
     pub fn api(&self) -> Option<Api> {
         Some(Api::new(self.url.clone()?, Some(self.token.clone()?)))
+    }
+
+    /// The oldest approval waiting in `session`.
+    pub fn approval_of(&self, session: &str) -> Option<&Approval> {
+        self.approvals.iter().filter(|a| a.session == session).min_by_key(|a| a.created_at)
+    }
+
+    /// Lists `session`, or updates it when listed.
+    fn list(&mut self, session: SessionInfo) {
+        match self.sessions.iter_mut().find(|s| s.id == session.id) {
+            Some(listed) => *listed = session,
+            None => self.sessions.push(session),
+        }
+    }
+
+    pub fn session(&self, id: &str) -> Option<&SessionInfo> {
+        self.sessions.iter().find(|s| s.id == id)
+    }
+
+    /// What a session is called: its name, else its title.
+    pub fn session_title(session: &SessionInfo) -> String {
+        session.name.clone().unwrap_or_else(|| session.title.clone())
     }
 }
 
 pub struct Servers {
     servers: Vec<Server>,
+    changes: UnboundedSender<ServerChange>,
+    receiver: Option<UnboundedReceiver<ServerChange>>,
 }
 
 impl Global for Servers {}
 
 impl Servers {
     pub fn init(cx: &mut App) {
-        cx.set_global(Self { servers: Vec::new() });
+        let (changes, receiver) = unbounded();
+        cx.set_global(Self { servers: Vec::new(), changes, receiver: Some(receiver) });
         Self::reconcile(cx);
+    }
+
+    /// What windows have to show, as it comes; the first caller gets it.
+    pub fn take_changes(cx: &mut App) -> Option<UnboundedReceiver<ServerChange>> {
+        cx.global_mut::<Self>().receiver.take()
     }
 
     pub fn all(cx: &App) -> &[Server] {
@@ -252,6 +306,7 @@ impl Servers {
     }
 
     fn apply(key: &str, event: Event, cx: &mut App) {
+        let changes = cx.global::<Self>().changes.clone();
         let Some(server) = Self::get_mut(key, cx) else { return };
         let mut forget_token = false;
         match event {
@@ -272,8 +327,14 @@ impl Servers {
                     server.approvals.clear();
                 }
             }
-            Event::Ended { .. } => {}
-            Event::Message(message) => Self::receive(server, *message),
+            Event::Ended { attachment, .. } => {
+                let _ = changes.unbounded_send(ServerChange::Ended { server: key.to_owned(), attachment });
+            }
+            Event::Message(message) => {
+                for change in Self::receive(server, *message) {
+                    let _ = changes.unbounded_send(change);
+                }
+            }
         }
         if forget_token {
             let secrets = cx.global::<AppState>().secrets.clone();
@@ -283,28 +344,69 @@ impl Servers {
         cx.refresh_windows();
     }
 
-    /// Keeps `server`'s lists up to date.
-    fn receive(server: &mut Server, message: ServerMessage) {
+    /// Keeps `server`'s lists up to date; returns what windows have to show
+    /// of it.
+    fn receive(server: &mut Server, message: ServerMessage) -> Vec<ServerChange> {
+        let key = server.key.clone();
+        let sessions_changed = ServerChange::Sessions { server: key.clone() };
         match message {
-            ServerMessage::Sessions { sessions } => server.sessions = sessions,
+            ServerMessage::Sessions { sessions } => {
+                server.sessions = sessions;
+                vec![sessions_changed]
+            }
             ServerMessage::SessionUpdated { session } => {
-                match server.sessions.iter_mut().find(|s| s.id == session.id) {
-                    Some(listed) => *listed = session,
-                    None => server.sessions.push(session),
-                }
+                let before = server.session(&session.id).and_then(|s| s.agent_state);
+                let asks = session.agent_state == Some(AgentState::NeedsInput) && before != session.agent_state;
+                let attention = asks.then(|| ServerChange::Attention {
+                    server: key,
+                    session: session.id.clone(),
+                    title: format!("{} needs input", Server::session_title(&session)),
+                    detail: session.last_message.clone(),
+                });
+                server.list(session);
+                [sessions_changed].into_iter().chain(attention).collect()
             }
             ServerMessage::SessionRemoved { id } => {
                 server.sessions.retain(|s| s.id != id);
                 server.approvals.retain(|a| a.session != id);
+                Vec::new()
             }
-            ServerMessage::Approvals { approvals } => server.approvals = approvals,
+            ServerMessage::Approvals { approvals } => {
+                server.approvals = approvals;
+                Vec::new()
+            }
             ServerMessage::ApprovalRequested { approval } => {
+                let title = match server.session(&approval.session) {
+                    Some(session) => format!("{} asks to use {}", Server::session_title(session), approval.tool),
+                    None => format!("An agent asks to use {}", approval.tool),
+                };
+                let attention = ServerChange::Attention {
+                    server: key,
+                    session: approval.session.clone(),
+                    title,
+                    detail: Some(approval.summary.clone()).filter(|s| !s.is_empty()),
+                };
                 server.approvals.retain(|a| a.id != approval.id);
                 server.approvals.push(approval);
+                vec![attention]
             }
-            ServerMessage::ApprovalResolved { id, .. } => server.approvals.retain(|a| a.id != id),
-            ServerMessage::Error { message, .. } => log::warn!("{}: {message}", server.key),
-            _ => {}
+            ServerMessage::ApprovalResolved { id, .. } => {
+                server.approvals.retain(|a| a.id != id);
+                Vec::new()
+            }
+            ServerMessage::Error { message, .. } => {
+                log::warn!("{key}: {message}");
+                Vec::new()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// A session this device just started, listed before the server says
+    /// so, for its tab to know it.
+    pub fn started(key: &str, session: SessionInfo, cx: &mut App) {
+        if let Some(server) = Self::get_mut(key, cx) {
+            server.list(session);
         }
     }
 
@@ -378,7 +480,13 @@ impl Servers {
         }
         let name = Some(name.trim()).filter(|n| !n.is_empty()).map_or_else(|| url.host(), str::to_owned);
         let entry = RemoteServer { name, url: url.as_str().to_owned() };
-        update_settings(cx, |s| s.remote.servers.push(entry));
+        update_settings(cx, |s| {
+            // The first server brings its sidebar section.
+            if s.remote.servers.is_empty() {
+                s.appearance.set_sidebar_section(SidebarSection::Servers, true);
+            }
+            s.remote.servers.push(entry);
+        });
         Ok(url.as_str().to_owned())
     }
 

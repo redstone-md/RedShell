@@ -81,7 +81,7 @@ impl ServersPage {
         cx.notify();
     }
 
-    fn sign_in(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn sign_in(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         let dialog = cx.new(|cx| SignInDialog::new(key, window, cx));
         let sub = cx.subscribe_in(&dialog, window, |this, _, ev: &DialogEvent, window, cx| match ev {
             DialogEvent::Done | DialogEvent::Cancel => this.close_dialog(window, cx),

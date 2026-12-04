@@ -48,6 +48,8 @@ mod files;
 mod install_key;
 #[path = "overlays.rs"]
 mod overlays;
+#[path = "remote_tabs.rs"]
+mod remote_tabs;
 #[path = "sidebar.rs"]
 mod sidebar;
 #[path = "ssh_prompts.rs"]
@@ -122,10 +124,19 @@ enum Overlay {
     Confirm(Entity<ConfirmDialog>),
     Settings(Entity<SettingsView>),
     Mux(Entity<MuxManager>),
-    Rename(Entity<TextInput>, usize),
+    Rename(Entity<TextInput>, Renaming),
     Plugins(Entity<PluginList>),
     HostEditor(Entity<HostEditor>),
     Files(Entity<FileBrowser>),
+}
+
+/// What the rename dialog names.
+#[derive(Clone)]
+enum Renaming {
+    /// The tab of this id.
+    Tab(usize),
+    /// A session on a server.
+    Session(redshell_app::remote::SessionRef),
 }
 
 pub struct Workspace {
@@ -169,6 +180,7 @@ pub struct Workspace {
     /// scrollback, the first prompt) is not "new activity".
     born: HashMap<EntityId, Instant>,
     native: tmux_native::NativeState,
+    remote: remote_tabs::RemoteState,
     ticks: u64,
     _tick: Task<()>,
 }
@@ -216,6 +228,7 @@ impl Workspace {
             view_subs: HashMap::new(),
             born: HashMap::new(),
             native: Default::default(),
+            remote: Default::default(),
             ticks: 0,
             _tick: tick,
         };
@@ -498,7 +511,7 @@ impl Workspace {
     /// gets the default shell there instead of a second copy of itself, and
     /// a native tmux tab gets a new window of its session.
     fn duplicate(&mut self, view: &Entity<TerminalView>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.native_new_window(view.entity_id()) {
+        if self.native_new_window(view.entity_id()) || self.remote_duplicate(view, window, cx) {
             return;
         }
         let v = view.read(cx);
@@ -846,6 +859,7 @@ impl Workspace {
                 self.show_files(browser.clone(), window, cx);
                 browser.update(cx, |browser, cx| browser.delete(paths, cx));
             }
+            ConfirmAction::KillServerSession(target) => self.kill_remote(target, cx),
         }
     }
 
@@ -959,10 +973,7 @@ impl Workspace {
                     continue;
                 }
             };
-            let root = panes.map(|pane| {
-                let request = Self::restore_request(pane, replay, &history, cx);
-                self.make_view(request, window, cx)
-            });
+            let root = panes.map(|pane| self.restore_view(pane, replay, &history, window, cx));
             let views = root.leaves();
             let Some(first) = views.first().cloned() else { continue };
             let focused = views.into_iter().find(|v| v.read(cx).session == active_pane).unwrap_or(first);
@@ -978,10 +989,17 @@ impl Workspace {
         self.persist(window, cx);
     }
 
-    /// What reopens one saved pane. `replay` is whether restored panes
-    /// replay their scrollback (`history.restore_scrollback`).
-    fn restore_request(pane: PaneStep, replay: bool, history: &HistoryStore, cx: &App) -> LaunchRequest {
-        match pane {
+    /// Reopens one saved pane. `replay` is whether restored panes replay
+    /// their scrollback (`history.restore_scrollback`).
+    fn restore_view(
+        &mut self,
+        pane: PaneStep,
+        replay: bool,
+        history: &HistoryStore,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<TerminalView> {
+        let request = match pane {
             PaneStep::Relaunch { record, last_cwd, replay: replays } => {
                 let mut profile = record.profile.clone();
                 if last_cwd && let Some(cwd) = record.cwd.as_ref().map(std::path::PathBuf::from).filter(|p| p.is_dir())
@@ -1000,7 +1018,9 @@ impl Workspace {
                     .map_or_else(|| record.profile.clone(), |client| client.reattach_profile(&mux.session));
                 LaunchRequest { profile, session: Some(record.id), prelude: None, read_only: false }
             }
-        }
+            PaneStep::Remote { record, target } => return self.remote_view(&target, Some(record.id), window, cx),
+        };
+        self.make_view(request, window, cx)
     }
 
     fn open_recording(&mut self, id: SessionId, live: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -1296,6 +1316,7 @@ impl Workspace {
                         }
                     }
                     PickerKind::NativeMux => self.native_pick(&id, window, cx),
+                    PickerKind::ServerProfiles => self.remote_pick(&id, window, cx),
                     PickerKind::Fonts | PickerKind::Tunnels => {}
                     PickerKind::History => {
                         if let Ok(uuid) = id.parse() {
@@ -1653,7 +1674,13 @@ impl Workspace {
                 .size_full()
                 .min_w_0()
                 .min_h_0()
-                .child(v.clone())
+                .map(|d| match self.remote_banner(v, cx) {
+                    // A server pane's banner stands above it.
+                    Some(banner) => {
+                        d.flex().flex_col().child(banner).child(div().relative().flex_1().min_h_0().child(v.clone()))
+                    }
+                    None => d.child(v.clone()),
+                })
                 .when(multi && v.entity_id() == active, |d| {
                     d.child(
                         div()
@@ -1976,8 +2003,12 @@ impl Render for Workspace {
             Some(Overlay::Plugins(p)) => Some(p.clone().into_any_element()),
             Some(Overlay::HostEditor(e)) => Some(e.clone().into_any_element()),
             Some(Overlay::Files(f)) => Some(f.clone().into_any_element()),
-            Some(Overlay::Rename(input, _)) => {
+            Some(Overlay::Rename(input, renaming)) => {
                 let this = cx.entity().downgrade();
+                let title = match renaming {
+                    Renaming::Tab(_) => "Rename tab",
+                    Renaming::Session(_) => "Rename session",
+                };
                 Some(
                     Modal::new("rename")
                         .top()
@@ -1985,7 +2016,7 @@ impl Render for Workspace {
                         .on_backdrop_click(move |w, cx| {
                             this.update(cx, |this, cx| this.close_overlay(w, cx)).ok();
                         })
-                        .child(modal_header("Rename tab", None, cx))
+                        .child(modal_header(title, None, cx))
                         .child(div().px(px(24.)).pb(px(20.)).pt(px(4.)).child(input.clone()))
                         .into_any_element(),
                 )

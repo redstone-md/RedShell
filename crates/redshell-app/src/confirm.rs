@@ -49,6 +49,8 @@ pub enum ConfirmAction {
         browser: gpui::Entity<crate::sftp_view::FileBrowser>,
         paths: Vec<String>,
     },
+    /// Kill a session on a RedShell server.
+    KillServerSession(redshell_app::remote::SessionRef),
     /// Delete a recorded session; `reopen` is the list to return to.
     DeleteSession {
         session: redshell_core::SessionId,

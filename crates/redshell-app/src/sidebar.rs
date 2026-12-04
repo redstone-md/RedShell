@@ -145,6 +145,7 @@ impl Workspace {
                 profile_rows(agents, cx)
             }
             SidebarSection::Hosts => self.host_rows(cx),
+            SidebarSection::Servers => self.server_rows(cx),
             SidebarSection::Multiplexer => self.mux_rows(cx),
             SidebarSection::Recent => self.recent_rows(cx),
         };
@@ -468,6 +469,10 @@ fn section_action(section: SidebarSection, cx: &mut Context<Workspace>) -> Optio
         SidebarSection::Sessions | SidebarSection::Shells => return None,
         SidebarSection::Agents => ("side-agent", IconName::Plus, "Launch an agent", "agent.launch"),
         SidebarSection::Hosts => ("side-ssh", IconName::Plus, "Add a host", "ssh.add_host"),
+        SidebarSection::Servers => {
+            let button = Button::new("side-servers").icon(IconName::Ellipsis).size(ButtonSize::Xs);
+            return Some(button.variant(ButtonVariant::Ghost).tooltip("Servers").on_click(open_servers(cx)));
+        }
         SidebarSection::Multiplexer => ("side-mux", IconName::Ellipsis, "Manage sessions", "mux.manage"),
         SidebarSection::Recent => ("side-hist", IconName::Ellipsis, "Browse history", "session.history"),
     };
@@ -483,6 +488,9 @@ fn empty_hint(section: SidebarSection, cx: &mut Context<Workspace>) -> Option<An
             ("No agents installed.", Some(hint_button("hint-agents", "Install an agent", "agent.launch", cx)))
         }
         SidebarSection::Hosts => ("No SSH hosts yet.", Some(hint_button("hint-ssh", "Add a host", "ssh.add_host", cx))),
+        SidebarSection::Servers => {
+            ("No servers yet.", Some(hint_button_base("hint-servers", "Add a server").on_click(open_servers(cx))))
+        }
         // WSL is not polled; its sessions are listed when the manager opens.
         SidebarSection::Multiplexer if cx.global::<AppState>().local_mux().target.poll_interval(true).is_none() => (
             "Sessions are listed when you open the manager.",
@@ -564,6 +572,11 @@ fn sidebar_hint(text: &str, action: Option<Button>, cx: &App) -> AnyElement {
 /// Small outline button running a command, for sidebar hints.
 fn hint_button(id: &'static str, label: &str, command: &'static str, cx: &mut Context<Workspace>) -> Button {
     hint_button_base(id, label).on_click(cx.listener(move |this, _, w, cx| this.run_command(command, w, cx)))
+}
+
+/// A click handler opening Settings at the Servers page.
+fn open_servers(cx: &mut Context<Workspace>) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    cx.listener(|this, _, window, cx| this.open_servers_settings(None, window, cx))
 }
 
 /// Turns session recording on (it takes effect after a restart).

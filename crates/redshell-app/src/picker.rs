@@ -32,6 +32,8 @@ pub enum PickerKind {
     FileHosts,
     /// Every port forward of every host; Enter starts or stops its tunnel.
     Tunnels,
+    /// What a RedShell server can start a session from.
+    ServerProfiles,
 }
 
 #[derive(Debug, Clone, Default)]

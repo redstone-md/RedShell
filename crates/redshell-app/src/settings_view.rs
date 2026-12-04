@@ -65,6 +65,16 @@ impl SettingsView {
         Self { focus, tab: Tab::Appearance, font_picker: None, reset_armed: None, servers: None }
     }
 
+    /// Turns to the Servers page, signing in to server `sign_in` there.
+    pub fn show_servers(&mut self, sign_in: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        self.tab = Tab::Servers;
+        if let Some(key) = sign_in {
+            let page = self.servers_page(window, cx);
+            page.update(cx, |page, cx| page.sign_in(key, window, cx));
+        }
+        cx.notify();
+    }
+
     /// The Servers page, made the first time it is shown.
     fn servers_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<ServersPage> {
         if let Some((page, _)) = &self.servers {

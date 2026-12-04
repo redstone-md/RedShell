@@ -12,9 +12,13 @@
 //! to the user, so after a reboot they simply start fresh, in the last
 //! directory RedShell knew for the pane (tmux does not report the directory
 //! of the shell inside it, so usually the one the pane was opened in).
+//!
+//! Panes of a RedShell server's session attach to it again; when it is gone,
+//! the pane closes and says so.
 
 use std::collections::{HashMap, HashSet};
 
+use redshell_app::remote::SessionRef;
 use redshell_core::{LaunchKind, SessionId};
 use redshell_history::{SavedTab, SessionRecord};
 use redshell_remote::{MuxRef, NativeRef};
@@ -51,6 +55,8 @@ pub enum PaneStep {
     },
     /// Re-attaches a session the user chose, without creating it.
     Reattach { record: Box<SessionRecord>, mux: MuxRef },
+    /// Attaches a RedShell server's session again.
+    Remote { record: Box<SessionRecord>, target: SessionRef },
 }
 
 /// How one saved tab, or one natively attached tmux session, is reopened.
@@ -74,6 +80,9 @@ enum Reopen {
 fn reopen(record: SessionRecord) -> Option<Reopen> {
     if let Some(native) = NativeRef::parse(&record.profile.id) {
         return Some(Reopen::Native(native));
+    }
+    if let Some(target) = SessionRef::parse(&record.profile.id) {
+        return Some(Reopen::Pane(PaneStep::Remote { record: Box::new(record), target }));
     }
     // Panes without a command, and local programs opened on a file (the
     // config editor), are not started again.
@@ -180,6 +189,7 @@ mod tests {
                 format!("{what} {}", record.profile.id)
             }
             PaneStep::Reattach { record, .. } => format!("reattach {}", record.profile.id),
+            PaneStep::Remote { target, .. } => format!("attach {} on {}", target.session, target.server),
         }
     }
 
@@ -210,6 +220,7 @@ mod tests {
             record("mux:local:tmux:redshell-1a2b3c", LaunchKind::Multiplexer, "tmux"),
             record("ssh:box", LaunchKind::Ssh, "ssh"),
             record("agent:claude", LaunchKind::Agent, "claude"),
+            record("remote:https://pi.example#k3x", LaunchKind::Remote, ""),
         ];
         assert_eq!(
             summary(&plan(records, Vec::new())),
@@ -219,6 +230,7 @@ mod tests {
                 "relaunch+cwd mux:local:tmux:redshell-1a2b3c",
                 "relaunch+replay ssh:box",
                 "relaunch+replay agent:claude",
+                "attach k3x on https://pi.example",
             ]
         );
     }
@@ -269,7 +281,9 @@ mod tests {
         assert_eq!(steps.len(), 2);
         let RestoreStep::Tab { panes, active_pane, name, active } = &steps[0] else { unreachable!() };
         let ids = panes.clone().map(|step| match step {
-            PaneStep::Relaunch { record, .. } | PaneStep::Reattach { record, .. } => record.id,
+            PaneStep::Relaunch { record, .. } | PaneStep::Reattach { record, .. } | PaneStep::Remote { record, .. } => {
+                record.id
+            }
         });
         assert_eq!(ids, saved[0].layout.root);
         assert_eq!((*active_pane, name.as_deref(), *active), (b.id, Some("build"), true));

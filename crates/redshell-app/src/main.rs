@@ -79,6 +79,7 @@ fn main() {
         Tunnels::init(cx);
         Workspace::follow_tunnels(cx);
         Servers::init(cx);
+        Workspace::follow_servers(cx);
         after_settings_change(cx);
         cx.global_mut::<AppState>().emit(AppEvent::Started { version: env!("CARGO_PKG_VERSION").into() });
 

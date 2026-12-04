@@ -90,6 +90,8 @@ pub enum SidebarSection {
     Agents,
     /// SSH hosts.
     Hosts,
+    /// Sessions on RedShell servers.
+    Servers,
     /// tmux / screen sessions on this computer.
     Multiplexer,
     /// Recorded sessions that are no longer open.
@@ -98,8 +100,8 @@ pub enum SidebarSection {
 
 impl SidebarSection {
     /// Every section, in canonical order.
-    pub const ALL: [Self; 6] =
-        [Self::Sessions, Self::Shells, Self::Agents, Self::Hosts, Self::Multiplexer, Self::Recent];
+    pub const ALL: [Self; 7] =
+        [Self::Sessions, Self::Shells, Self::Agents, Self::Hosts, Self::Servers, Self::Multiplexer, Self::Recent];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -107,6 +109,7 @@ impl SidebarSection {
             Self::Shells => "Shells",
             Self::Agents => "AI agents",
             Self::Hosts => "SSH hosts",
+            Self::Servers => "Servers",
             Self::Multiplexer => "Multiplexer",
             Self::Recent => "Recent",
         }
@@ -741,7 +744,7 @@ window_background = "opaque"     # opaque | transparent | blurred
 background_image_opacity = 0.12
 tab_bar = "top"                  # top | bottom | hidden
 show_sidebar = true
-sidebar_sections = ["sessions", "hosts"]  # sessions | shells | agents | hosts | multiplexer | recent
+sidebar_sections = ["sessions", "hosts"]  # sessions | shells | agents | hosts | servers | multiplexer | recent
 
 [terminal]
 # shell = "/bin/zsh"

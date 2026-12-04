@@ -211,11 +211,40 @@ impl Workspace {
 
     /// Asks for a new title of the active tab (empty: automatic again).
     pub(super) fn open_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A server session's tab is named by naming the session, for every device.
+        let remote = self.active_view().and_then(|v| redshell_app::remote::SessionRef::parse(&v.read(cx).profile.id));
+        if let Some(target) = remote {
+            return self.open_rename_remote(target, window, cx);
+        }
         let Some(tab) = self.tabs.get(self.active) else { return };
-        let tab_id = tab.id;
-        let current = tab.title(cx);
+        let (tab_id, current) = (tab.id, tab.title(cx));
+        self.ask_name(Renaming::Tab(tab_id), current, "Tab title (empty = automatic)", window, cx);
+    }
+
+    /// Asks for a new name of server session `target`.
+    pub(super) fn open_rename_remote(
+        &mut self,
+        target: redshell_app::remote::SessionRef,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let server = crate::servers::Servers::get(&target.server, cx);
+        let session = server.and_then(|s| s.session(&target.session));
+        let current = session.map(crate::servers::Server::session_title).unwrap_or_default();
+        self.ask_name(Renaming::Session(target), current, "Session name (empty = its title)", window, cx);
+    }
+
+    /// The rename dialog for `renaming`, starting from `current`.
+    fn ask_name(
+        &mut self,
+        renaming: Renaming,
+        current: String,
+        placeholder: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let input = cx.new(|cx| {
-            let mut i = TextInput::new(cx).placeholder("Tab title (empty = automatic)");
+            let mut i = TextInput::new(cx).placeholder(placeholder);
             i.set_value(current, cx);
             i.select_all(cx);
             i
@@ -223,16 +252,20 @@ impl Workspace {
         input.read(cx).focus(window);
         let sub = cx.subscribe_in(&input, window, |this, input, ev: &InputEvent, window, cx| match ev {
             InputEvent::Submit => {
-                let title = input.read(cx).value().trim().to_owned();
-                if let Some(Overlay::Rename(_, tab_id)) = this.overlay {
-                    this.rename_tab(tab_id, &title, window, cx);
+                let name = input.read(cx).value().trim().to_owned();
+                match this.overlay.as_ref() {
+                    Some(Overlay::Rename(_, Renaming::Tab(tab_id))) => this.rename_tab(*tab_id, &name, window, cx),
+                    Some(Overlay::Rename(_, Renaming::Session(target))) => {
+                        this.rename_remote(target.clone(), &name, cx)
+                    }
+                    _ => {}
                 }
                 this.close_overlay(window, cx);
             }
             InputEvent::Cancel => this.close_overlay(window, cx),
             _ => {}
         });
-        self.set_overlay(Overlay::Rename(input, tab_id), Some(sub), window, cx);
+        self.set_overlay(Overlay::Rename(input, renaming), Some(sub), window, cx);
     }
 
     /// Gives tab `tab_id` the name `title`, or its automatic title back when

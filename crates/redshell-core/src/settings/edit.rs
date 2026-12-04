@@ -313,7 +313,7 @@ mod tests {
         assert_eq!(
             added,
             [
-                "sidebar_sections = [\"sessions\", \"hosts\", \"recent\"]  # sessions | shells | agents | hosts | multiplexer | recent"
+                "sidebar_sections = [\"sessions\", \"hosts\", \"recent\"]  # sessions | shells | agents | hosts | servers | multiplexer | recent"
             ]
         );
     }
