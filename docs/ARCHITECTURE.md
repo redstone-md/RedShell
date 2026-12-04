@@ -13,7 +13,14 @@ redshell-app ──► redshell-ui ──► redshell-theme (feature "gpui")
      ├──► redshell-agents
      ├──► redshell-plugin   ──► redshell-theme
      └──► redshell-core     (shared by every crate)
+
+redshell-server ──► axum, tokio, rustls (ring), rusqlite, argon2
+     ├──► redshell-terminal, redshell-agents, redshell-remote, redshell-core
+     └──► redshell-protocol ──► serde (ts-rs in tests: web/src/protocol/*.ts)
 ```
+
+`redshell-server` and `redshell-protocol` do not depend on GPUI either; the server is a separate
+binary that builds for a Raspberry Pi with no C toolchain beyond SQLite's.
 
 ## Key abstractions
 
@@ -25,6 +32,9 @@ redshell-app ──► redshell-ui ──► redshell-theme (feature "gpui")
 * **`SessionObserver`** (core): the terminal I/O thread reports output, input, resizes, titles,
   the working directory, commands and exit to it. The history `Recorder` is one observer.
   `ObserverSet` fans out to several.
+* **`Replay`** (terminal): the screen, recent scrollback and the modes a program set, as ANSI
+  bytes that redraw them in a fresh terminal, cut at the exact output offset the live stream
+  continues from. A client that joins a server session gets one.
 * **`Terminal`** (terminal): owns the PTY and the VT state. An I/O thread parses output and
   scans OSC 7, 9;9 and 133. The parser is advanced exactly up to each mark, and cells printed after
   `OSC 133;A` carry an internal hyperlink id, so prompt positions follow scrolling and reflow.
@@ -96,6 +106,23 @@ tab each. `restore::plan` decides per pane: multiplexer panes skip the replay be
 session the user picked is re-attached without being created (`attach-session -t =NAME`), and a
 native tmux session is attached once in control mode, which brings back all of its windows. The
 session a tab belongs to is read back from its profile id (`redshell_remote::session_ref`).
+
+## Server
+
+`redshell-server` (see [REMOTE.md](REMOTE.md)) keeps sessions on an always-on machine:
+
+* **`Sessions` / `Session`** (`sessions/`): each session owns a `Terminal` and a small thread
+  that drains its events and writes input, so a program that stops reading never blocks an async
+  worker. The session's `SessionObserver` (`Tap`) publishes output, tagged with its byte offset,
+  to an `OutputHub`: one bounded queue per attached client, filled with `try_send`, so a slow
+  client is dropped and resynced with a fresh `Replay` instead of slowing anyone down.
+* **`Auth`** (`auth/`): setup codes, Argon2id passwords, per-IP and per-name backoff, browser
+  sessions and device tokens stored as SHA-256 hashes.
+* **`Store`** (`store/`): SQLite with `user_version` migrations, like the history database.
+* **Agent hooks** (`agents/`): a loopback-only listener for Claude Code HTTP hooks and Codex's
+  `notify`, and `Approvals`, the permission requests held open until a client answers.
+* **`Bus`**: a broadcast of session, approval and revocation events that every WebSocket
+  connection (`web/ws.rs`) filters for its client.
 
 ## Rendering
 

@@ -34,6 +34,16 @@ All notable changes to this project are documented here. The format follows
   dropped files, creates, renames and deletes, copies paths and opens a terminal in the folder
   shown. Transfers show progress, can be cancelled and keep going while you browse elsewhere or
   after the dialog closes.
+  passwords and passphrases in the system keychain (`ssh.askpass`, OpenSSH 8.4 or newer).
+- `redshell-server`, a headless server that keeps terminal sessions (shells, coding agents, SSH
+  hosts) running on an always-on machine for the desktop and the RedShell Remote PWA. It has
+  first-run setup, password sign-in with backoff, browser sessions and device tokens, a REST
+  API and one WebSocket per client. See [docs/REMOTE.md](docs/REMOTE.md).
+- Claude Code permission requests can be answered from any connected client, and Claude Code
+  and Codex report when they finish or wait for input.
+- `redshell-protocol`, the wire types shared by the server, the desktop and (as TypeScript) the
+  PWA.
+- A `[server]` section in `config.toml`, read only by the server.
 
 ## [0.0.2] - 2026-12-01
 
