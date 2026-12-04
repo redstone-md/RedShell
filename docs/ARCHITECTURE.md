@@ -12,7 +12,8 @@ redshell-app ──► redshell-ui ──► redshell-theme (feature "gpui")
      ├──► redshell-remote   (ssh, sftp, tmux, screen, WSL)
      ├──► redshell-agents
      ├──► redshell-plugin   ──► redshell-theme
-     └──► redshell-core     (shared by every crate)
+     ├──► redshell-protocol (talking to RedShell servers)
+     └──► redshell-core     (shared by every crate) ──► redshell-protocol (SSH hosts on the wire)
 
 redshell-server ──► axum, tokio, rustls (ring), rusqlite, argon2
      ├──► redshell-terminal, redshell-agents, redshell-remote, redshell-core
@@ -72,6 +73,13 @@ need.
   runtime of its own, so its calls are plain futures any executor (GPUI's) can await. In the app,
   `FileBrowser` (`sftp_view.rs`, drawn by `sftp_render.rs`) is the dialog, and the workspace
   (`files.rs`) keeps a closed browser only while its transfers run.
+* **`ServerClient`** (app, `remote/`): the desktop's connection to one RedShell server, with no
+  GPUI in it so it is tested against a real server in-process: the REST API, and one WebSocket on
+  a tokio thread that reconnects with backoff, resyncs the session list and re-attaches what was
+  attached. Each attachment streams into a `Sink` from that thread; for a tab it feeds a
+  `Terminal::external` whose grid the server sizes (`ExternalIo::sizes_grid`), so snapshots,
+  output and resizes land in order. The app's `Servers` global keeps one client per configured
+  server and its tokens in the keychain; `remote_tabs` turns sessions into tabs and sidebar rows.
 * **`PaneNode<L>`** (`panes.rs`): the split layout of a tab, generic over its leaf so splitting,
   closing and divider dragging are plain, unit-tested data operations. Each split keeps one size
   ratio per child (kept in memory only).
