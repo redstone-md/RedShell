@@ -336,6 +336,19 @@ whatever this setting says, and also reports when you are up to date or the chec
 Releases are compared by version (`v0.0.10` is newer than `v0.0.9`). A pre-release tag such as
 `v0.1.0-beta.1` is only offered to builds that are pre-releases themselves.
 
+## `[server]`
+
+Read only by `redshell-server` from its own config directory; the desktop ignores it. See
+[REMOTE.md](REMOTE.md) for running the server.
+
+| Key | Default | Notes |
+|---|---|---|
+| `listen` | `"127.0.0.1:4747"` | Address and port. A non-loopback address is refused unless `tls_cert` and `tls_key` are set. |
+| `public_url` | none | The HTTPS origin clients open, such as `https://box.tailnet.ts.net`. Used for the setup link and the Origin check. |
+| `tls_cert`, `tls_key` | none | PEM certificate chain and private key for built-in TLS. |
+| `trusted_proxies` | `[]` | Peer IP addresses whose `X-Forwarded-For` header names the real client (sign-in throttling and the audit log). Behind Tailscale Serve or cloudflared, set `["127.0.0.1", "::1"]`. |
+| `approval_timeout_secs` | `600` | How long an agent's permission request waits for an answer before the agent asks in its own terminal. |
+
 ## `[keybindings]`
 
 Keys use GPUI's syntax: `ctrl-shift-t`, `ctrl-alt-1`, `f11`, or `ctrl-k ctrl-t` for a chord. The value is

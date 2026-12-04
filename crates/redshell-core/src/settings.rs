@@ -31,6 +31,8 @@ pub struct Settings {
     pub agents: AgentSettings,
     pub plugins: PluginSettings,
     pub updates: UpdateSettings,
+    /// `redshell-server` only; the desktop ignores it.
+    pub server: ServerSettings,
     /// Keystroke → command id, e.g. `"ctrl-shift-t" = "tab.new"`.
     /// Entries here override (or with an empty value, remove) the defaults.
     pub keybindings: BTreeMap<String, String>,
@@ -630,6 +632,39 @@ impl Default for UpdateSettings {
     }
 }
 
+/// The `[server]` section, read by `redshell-server` from its own config
+/// directory. Values stay strings here so a typo never stops the desktop
+/// from loading the file; the server parses and checks them at start.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ServerSettings {
+    /// Address and port to listen on. Anything but loopback needs TLS.
+    pub listen: String,
+    /// The HTTPS origin clients use (`https://box.tailnet.ts.net`): setup
+    /// links, Origin checks, passkeys and push.
+    pub public_url: Option<String>,
+    /// PEM certificate chain and private key for built-in TLS.
+    pub tls_cert: Option<PathBuf>,
+    pub tls_key: Option<PathBuf>,
+    /// Peers (IP addresses) whose `X-Forwarded-For` names the real client.
+    pub trusted_proxies: Vec<String>,
+    /// How long an agent's permission request waits for an answer.
+    pub approval_timeout_secs: u64,
+}
+
+impl Default for ServerSettings {
+    fn default() -> Self {
+        Self {
+            listen: "127.0.0.1:4747".into(),
+            public_url: None,
+            tls_cert: None,
+            tls_key: None,
+            trusted_proxies: Vec::new(),
+            approval_timeout_secs: 600,
+        }
+    }
+}
+
 impl Settings {
     /// Parses TOML text.
     pub fn from_toml(text: &str) -> Result<Self, toml::de::Error> {
@@ -729,6 +764,12 @@ check = true                     # look for a newer release once a day; nothing 
 
 [keybindings]
 # "ctrl-shift-t" = "tab.new"
+
+# [server]                       # read by redshell-server only
+# listen = "127.0.0.1:4747"      # anything but loopback needs tls_cert and tls_key
+# public_url = "https://box.example.ts.net"
+# trusted_proxies = ["127.0.0.1"]
+# approval_timeout_secs = 600
 "#;
 
 #[cfg(test)]
@@ -743,6 +784,16 @@ mod tests {
         assert_eq!(parsed.safety, d.safety);
         assert_eq!(parsed.history, d.history);
         assert_eq!(parsed.terminal, d.terminal);
+        assert_eq!(parsed.server, d.server);
+    }
+
+    #[test]
+    fn server_section_is_optional_and_lenient() {
+        let s = Settings::from_toml("[server]\nlisten = \"0.0.0.0:443\"\ntrusted_proxies = [\"127.0.0.1\"]\n").unwrap();
+        assert_eq!(s.server.listen, "0.0.0.0:443");
+        assert_eq!(s.server.trusted_proxies, ["127.0.0.1"]);
+        assert_eq!(s.server.approval_timeout_secs, 600);
+        assert_eq!(Settings::default().server.listen, "127.0.0.1:4747");
     }
 
     #[test]
