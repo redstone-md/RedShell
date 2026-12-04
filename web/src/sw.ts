@@ -1,0 +1,73 @@
+// The service worker: the app shell, fonts and icons offline, and push notifications.
+// `/api/*` is never cached: sessions are live, and a stale answer is worse than none.
+
+import { cleanupOutdatedCaches, createHandlerBoundToURL, precacheAndRoute } from "workbox-precaching";
+import { NavigationRoute, registerRoute } from "workbox-routing";
+
+declare const self: ServiceWorkerGlobalScope;
+
+precacheAndRoute(self.__WB_MANIFEST);
+cleanupOutdatedCaches();
+registerRoute(new NavigationRoute(createHandlerBoundToURL("/index.html"), { denylist: [/^\/api\//] }));
+
+// A new version waits until the page asks it to take over ("A new version is ready" → Reload).
+self.addEventListener("message", (event: ExtendableMessageEvent) => {
+  if (event.data === "skip-waiting") void self.skipWaiting();
+});
+
+/** What redshell-server pushes (docs/design/remote-pwa-visual.md §4.9). */
+interface PushPayload {
+  title: string;
+  body: string;
+  session: string;
+  /** Approvals ring again even when they replace an older notification of the session. */
+  renotify: boolean;
+}
+
+function isPushPayload(value: unknown): value is PushPayload {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "title" in value &&
+    typeof value.title === "string" &&
+    "session" in value &&
+    typeof value.session === "string"
+  );
+}
+
+self.addEventListener("push", (event: PushEvent) => {
+  const payload: unknown = event.data?.json();
+  if (!isPushPayload(payload)) return;
+  const url = `/s/${encodeURIComponent(payload.session)}`;
+  event.waitUntil(
+    self.registration.showNotification(payload.title, {
+      body: payload.body,
+      tag: payload.session,
+      icon: "/pwa-192.png",
+      badge: "/badge-96.png",
+      data: { url },
+      // `renotify` is missing from the DOM typings of NotificationOptions.
+      ...{ renotify: payload.renotify },
+    }),
+  );
+});
+
+self.addEventListener("notificationclick", (event: NotificationEvent) => {
+  event.notification.close();
+  const data: unknown = event.notification.data;
+  const url =
+    typeof data === "object" && data !== null && "url" in data && typeof data.url === "string" ? data.url : "/";
+  event.waitUntil(
+    (async () => {
+      const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+      const open = windows[0];
+      if (open) {
+        // The app navigates itself (src/pwa/register.ts), keeping its state and connection.
+        open.postMessage({ type: "open", url });
+        await open.focus();
+        return;
+      }
+      await self.clients.openWindow(url);
+    })(),
+  );
+});
