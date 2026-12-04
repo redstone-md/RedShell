@@ -12,7 +12,7 @@
 
 use std::path::PathBuf;
 
-use redshell_core::settings::{MultiplexerKind, SshHost, SshSettings};
+use redshell_core::settings::{ForwardKind, MultiplexerKind, PortForward, SshHost, SshSettings};
 use redshell_protocol::{self as wire, HostOrigin, Multiplexer};
 use redshell_remote::ssh_config;
 
@@ -35,6 +35,12 @@ pub enum HostError {
     AddressStartsWithDash,
     #[error("enter a port from 1 to 65535")]
     BadPort,
+    #[error("a startup command can't start with \"-\" or contain control characters")]
+    BadStartupCommand,
+    #[error(
+        "port forward {0}: give it ports from 1 to 65535, a target unless it is a SOCKS proxy, and addresses without spaces or a leading \"-\""
+    )]
+    BadForward(usize),
     #[error("{0:?} is in ~/.ssh/config on the server; remove it there")]
     Imported(String),
     #[error("no host is named {0:?}")]
@@ -133,6 +139,14 @@ impl<'a> HostBook<'a> {
             Err(HostError::AddressMissing)
         } else if host.port == Some(0) {
             Err(HostError::BadPort)
+        } else if host
+            .startup_command
+            .as_deref()
+            .is_some_and(|c| c.trim_start().starts_with('-') || c.chars().any(|c| c.is_control() && c != '\t'))
+        {
+            Err(HostError::BadStartupCommand)
+        } else if let Some(index) = host.forwards.iter().position(|f| !forward_is_valid(f)) {
+            Err(HostError::BadForward(index + 1))
         } else {
             Ok(())
         }
@@ -168,8 +182,56 @@ fn to_wire(host: &SshHost, origin: HostOrigin) -> wire::SshHost {
         }),
         attach_session: host.attach_session.clone(),
         group: host.group.clone(),
+        forward_agent: host.forward_agent,
+        startup_command: host.startup_command.clone(),
+        forwards: host.forwards.iter().map(forward_to_wire).collect(),
         tags: host.tags.clone(),
         origin,
+    }
+}
+
+/// Whether ssh can be given `f` as it is: ports set, a target for local and
+/// remote forwards, and no address it could read as an option.
+fn forward_is_valid(f: &PortForward) -> bool {
+    let address_ok =
+        |a: &Option<String>| a.as_deref().is_none_or(|a| !a.starts_with('-') && !a.contains(char::is_whitespace));
+    let target_ok = match f.kind {
+        ForwardKind::Dynamic => true,
+        ForwardKind::Local | ForwardKind::Remote => f.target_host.is_some() && f.target_port.is_some_and(|p| p > 0),
+    };
+    f.bind_port > 0 && target_ok && address_ok(&f.bind_address) && address_ok(&f.target_host)
+}
+
+fn forward_to_wire(f: &PortForward) -> wire::PortForward {
+    wire::PortForward {
+        kind: match f.kind {
+            ForwardKind::Local => wire::ForwardKind::Local,
+            ForwardKind::Remote => wire::ForwardKind::Remote,
+            ForwardKind::Dynamic => wire::ForwardKind::Dynamic,
+        },
+        bind_address: f.bind_address.clone(),
+        bind_port: f.bind_port,
+        target_host: f.target_host.clone(),
+        target_port: f.target_port,
+        label: f.label.clone(),
+        auto_start: f.auto_start,
+    }
+}
+
+fn forward_from_wire(f: wire::PortForward) -> PortForward {
+    let optional = |v: Option<String>| v.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
+    PortForward {
+        kind: match f.kind {
+            wire::ForwardKind::Local => ForwardKind::Local,
+            wire::ForwardKind::Remote => ForwardKind::Remote,
+            wire::ForwardKind::Dynamic => ForwardKind::Dynamic,
+        },
+        bind_address: optional(f.bind_address),
+        bind_port: f.bind_port,
+        target_host: optional(f.target_host),
+        target_port: f.target_port,
+        label: optional(f.label),
+        auto_start: f.auto_start,
     }
 }
 
@@ -190,6 +252,9 @@ pub fn from_wire(host: wire::SshHost) -> SshHost {
         }),
         attach_session: optional(host.attach_session),
         group: optional(host.group),
+        forward_agent: host.forward_agent,
+        startup_command: optional(host.startup_command),
+        forwards: host.forwards.into_iter().map(forward_from_wire).collect(),
         tags: host.tags.into_iter().map(|t| t.trim().to_owned()).filter(|t| !t.is_empty()).collect(),
     }
 }
@@ -241,6 +306,22 @@ mod tests {
         assert_eq!((saved.origin, saved.port), (HostOrigin::Redshell, Some(2222)));
         assert_eq!(book.list().len(), 1, "saved over, listed once");
         assert_eq!(ssh.hosts, [SshHost { port: Some(2222), ..host("pi", "") }], "only what differs");
+    }
+
+    #[test]
+    fn startup_commands_and_forwards_are_checked() {
+        let mut ssh = SshSettings::default();
+        let mut book = book_of(&mut ssh);
+        let mut bad = host("box", "box.example");
+        bad.startup_command = Some("-oProxyCommand=x".into());
+        assert_eq!(book.save(None, bad), Err(HostError::BadStartupCommand));
+        let mut bad = host("box", "box.example");
+        bad.forwards = vec![PortForward { bind_port: 8080, ..Default::default() }];
+        assert_eq!(book.save(None, bad), Err(HostError::BadForward(1)));
+        let mut good = host("box", "box.example");
+        good.startup_command = Some("cd /srv && ls".into());
+        good.forwards = vec![PortForward { kind: ForwardKind::Dynamic, bind_port: 1080, ..Default::default() }];
+        assert!(book.save(None, good).is_ok());
     }
 
     #[test]

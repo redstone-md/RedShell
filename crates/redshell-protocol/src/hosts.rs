@@ -42,6 +42,18 @@ pub struct SshHost {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub group: Option<String>,
+    /// Forward the SSH agent (`ssh -A`) in the host's terminal sessions.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(test, ts(as = "Option<bool>", optional))]
+    pub forward_agent: bool,
+    /// Run after login, before the shell or the attached session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub startup_command: Option<String>,
+    /// Port forwards, run as tunnels by the desktop that has the host.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(as = "Option<Vec<PortForward>>", optional))]
+    pub forwards: Vec<PortForward>,
     #[serde(default)]
     #[cfg_attr(test, ts(as = "Option<Vec<String>>", optional))]
     pub tags: Vec<String>,
@@ -49,6 +61,44 @@ pub struct SshHost {
     #[serde(default)]
     #[cfg_attr(test, ts(as = "Option<HostOrigin>", optional))]
     pub origin: HostOrigin,
+}
+
+/// One port forward of a host.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct PortForward {
+    pub kind: ForwardKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub bind_address: Option<String>,
+    pub bind_port: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub target_host: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub target_port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(test, ts(as = "Option<bool>", optional))]
+    pub auto_start: bool,
+}
+
+/// What a port forward forwards.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ForwardKind {
+    /// A port on the client reaches a target as seen from the host (`-L`).
+    #[default]
+    Local,
+    /// A port on the host reaches a target as seen from the client (`-R`).
+    Remote,
+    /// A SOCKS proxy on the client (`-D`).
+    Dynamic,
 }
 
 /// Where a host is defined.
