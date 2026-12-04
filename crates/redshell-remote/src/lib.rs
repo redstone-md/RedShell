@@ -11,6 +11,7 @@
 //! * [`location`] – which machine a tab's program runs on.
 //! * [`upload`] – pasted images copied to that machine.
 //! * [`install_key`] – a public key added to an SSH host's `authorized_keys`.
+//! * [`tunnel`] – port forwards held open by background ssh processes.
 
 pub mod askpass;
 pub mod install_key;
@@ -21,6 +22,7 @@ pub mod session_ref;
 pub mod ssh;
 pub mod ssh_config;
 pub mod tmux_control;
+pub mod tunnel;
 pub mod upload;
 
 /// Serializes tests that use a real tmux: two clients starting a server on
@@ -34,6 +36,7 @@ pub use mux::{
     shell_join,
 };
 pub use session_ref::{GENERATED_SESSION_PREFIX, MuxRef, NativeRef};
-pub use ssh::{HostOrigin, SshProfile, SshProvider};
+pub use ssh::{HostOrigin, SshProfile, SshProvider, forward_args};
 pub use tmux_control::{AttachMode, ControlClient, ControlEvent, ControlPane, ControlWindow, Layout, LayoutContent};
+pub use tunnel::{Timing, Tunnel, TunnelState};
 pub use upload::{ImageType, PastedImage, upload_image};
