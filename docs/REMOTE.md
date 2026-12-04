@@ -183,10 +183,11 @@ line that every user of the machine can read.
 A permission request is held open and shown to every client subscribed to events. Claude shows
 its own dialog at the same time, and the first answer wins: *allow*, *allow always* (applies the
 rules Claude suggested), *deny*, or *answer in terminal* (no decision, so Claude's dialog
-decides). When the user answers in Claude's dialog, Claude does not close our request; the next
-hook of that session (PostToolUse, PostToolUseFailure, UserPromptSubmit, Stop or another
-PermissionRequest) settles it as answered in the terminal. After `approval_timeout_secs` it is
-settled with no decision.
+decides). When the user answers in Claude's dialog, Claude does not close our request, so later
+hooks settle it as answered in the terminal: PostToolUse or PostToolUseFailure for the same call
+(same tool and input) settles that request, UserPromptSubmit and Stop settle every request of the
+session. Another PermissionRequest settles nothing, since Claude asks for parallel calls one after
+another. After `approval_timeout_secs` a request is settled with no decision.
 
 Agent states: `idle` (started), `working`, `needs_approval`, `needs_input` (Claude's idle and
 question prompts), `finished` (with the last message).

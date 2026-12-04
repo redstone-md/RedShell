@@ -42,19 +42,21 @@ async fn claude_hook(
 ) -> Response {
     let Some(session) = session(&sessions, &id, &token) else { return StatusCode::NOT_FOUND.into_response() };
     let ctx = sessions.ctx().clone();
-    let effect = input.effect();
-    if matches!(effect, Effect::Ask | Effect::MovedOn(_) | Effect::Finished(_)) {
-        // Answered in Claude's own dialog: it never closes our request.
-        ctx.approvals.settle_session(&id, ApprovalOutcome::Terminal, Some(IN_TERMINAL));
-    }
-    match effect {
+    // Requests answered in Claude's own dialog stay open on our side: the agent moving on settles them.
+    match input.effect() {
         Effect::Ask => return ask(&ctx, &session, &input).await,
-        Effect::MovedOn(state) => {
-            if let Some(state) = state {
-                session.update_agent(|_, _| Some((state, None)));
-            }
+        Effect::ToolDone { tool, input } => {
+            ctx.approvals.settle_call(&id, &tool, &input, IN_TERMINAL);
+            working(&ctx, &session);
         }
-        Effect::Finished(message) => finished(&ctx, &session, message),
+        Effect::PromptSubmitted => {
+            ctx.approvals.settle_session(&id, ApprovalOutcome::Terminal, Some(IN_TERMINAL));
+            working(&ctx, &session);
+        }
+        Effect::Finished(message) => {
+            ctx.approvals.settle_session(&id, ApprovalOutcome::Terminal, Some(IN_TERMINAL));
+            finished(&ctx, &session, message);
+        }
         Effect::NeedsInput(message) => {
             session.update_agent(|_, _| Some((AgentState::NeedsInput, None)));
             ctx.event(&id, EventKind::NeedsInput, None, message);
@@ -82,14 +84,22 @@ async fn ask(ctx: &Arc<Ctx>, session: &Session, input: &HookInput) -> Response {
             None
         }
     };
-    if let Some(state) = claude::after_answer(answer.as_ref()) {
-        session.update_agent(|_, _| Some((state, None)));
+    let reply = claude::decision(answer.as_ref(), &approval);
+    // Without a decision Claude's own dialog is still up: the session keeps waiting.
+    if reply.is_some() {
+        working(ctx, session);
     }
     session.changed();
-    match claude::decision(answer.as_ref(), &approval) {
+    match reply {
         Some(body) => Json(body).into_response(),
         None => StatusCode::OK.into_response(),
     }
+}
+
+/// The agent is back at work, unless another approval still waits.
+fn working(ctx: &Ctx, session: &Session) {
+    let state = if ctx.approvals.count(&session.id) > 0 { AgentState::NeedsApproval } else { AgentState::Working };
+    session.update_agent(|_, _| Some((state, None)));
 }
 
 struct SettleOnDrop {

@@ -467,6 +467,15 @@ async fn screen_with(h: &Harness, token: &str, session: &str, needle: &str) -> S
     .await
 }
 
+/// Reads until an approval is requested; its id.
+async fn requested(ws: &mut Ws, out: &mut Vec<u8>) -> String {
+    until(ws, out, |e, _| match e {
+        Event::Json(ServerMessage::ApprovalRequested { approval }) => Some(approval.id.clone()),
+        _ => None,
+    })
+    .await
+}
+
 /// A fake agent: prints its arguments and hook URL, then waits.
 #[cfg(unix)]
 fn fake_agent(dir: &std::path::Path, name: &str) -> String {
@@ -535,24 +544,42 @@ async fn claude_permission_requests_wait_for_a_client() {
     .await;
     assert_eq!(answered_by.as_deref(), Some("test"));
 
-    // Answered in Claude's own dialog: the next hook settles the held request with no decision.
-    let (http, url, body) = (h.http.clone(), hook_url.clone(), request.clone());
-    let held = tokio::spawn(async move { http.post(url).json(&body).send().await.unwrap().text().await.unwrap() });
-    until(&mut ws, &mut out, |e, _| matches!(e, Event::Json(ServerMessage::ApprovalRequested { .. })).then_some(()))
-        .await;
-    let post_tool =
-        json!({"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": {}, "tool_response": {}});
-    assert_eq!(h.http.post(&hook_url).json(&post_tool).send().await.unwrap().status(), StatusCode::OK);
-    assert_eq!(held.await.unwrap(), "", "no decision: Claude keeps its own answer");
-    let by = until(&mut ws, &mut out, |e, _| match e {
-        Event::Json(ServerMessage::ApprovalResolved { answered_by, .. }) => Some(answered_by.clone()),
+    // Answered in Claude's own dialog: the hook of that very call settles the held request with no
+    // decision; a parallel request and another call's hook leave it alone.
+    let hold = |body: Value| {
+        let (http, url) = (h.http.clone(), hook_url.clone());
+        tokio::spawn(async move { http.post(url).json(&body).send().await.unwrap().text().await.unwrap() })
+    };
+    let first = hold(request.clone());
+    let first_id = requested(&mut ws, &mut out).await;
+    let mut parallel = request.clone();
+    parallel["tool_input"] = json!({"command": "ls", "description": "List"});
+    let second = hold(parallel);
+    let second_id = requested(&mut ws, &mut out).await;
+    let post_tool = |tool_input: Value| json!({"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": tool_input, "tool_response": {}});
+    let other_call = post_tool(json!({"command": "pwd"}));
+    assert_eq!(h.http.post(&hook_url).json(&other_call).send().await.unwrap().status(), StatusCode::OK);
+    // The same input with its keys in another order.
+    let this_call = post_tool(json!({"description": "Make a folder", "command": "mkdir zz_probe"}));
+    assert_eq!(h.http.post(&hook_url).json(&this_call).send().await.unwrap().status(), StatusCode::OK);
+    assert_eq!(first.await.unwrap(), "", "no decision: Claude keeps its own answer");
+    let (id, by) = until(&mut ws, &mut out, |e, _| match e {
+        Event::Json(ServerMessage::ApprovalResolved { id, answered_by, .. }) => Some((id.clone(), answered_by.clone())),
         _ => None,
     })
     .await;
-    assert_eq!(by.as_deref(), Some("terminal"));
+    assert_eq!((id, by.as_deref()), (first_id, Some("terminal")));
+    assert!(!second.is_finished(), "the parallel request still waits");
 
     let stop = json!({"hook_event_name": "Stop", "last_assistant_message": "All done."});
     h.http.post(&hook_url).json(&stop).send().await.unwrap();
+    assert_eq!(second.await.unwrap(), "", "Stop settles every request");
+    let id = until(&mut ws, &mut out, |e, _| match e {
+        Event::Json(ServerMessage::ApprovalResolved { id, .. }) => Some(id.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(id, second_id);
     let finished = until(&mut ws, &mut out, |e, _| match e {
         Event::Json(ServerMessage::Event { event }) if event.kind == redshell_protocol::EventKind::Finished => {
             Some(event.clone())

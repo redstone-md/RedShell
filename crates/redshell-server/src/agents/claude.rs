@@ -4,19 +4,24 @@
 //! Hook input and output follow <https://code.claude.com/docs/en/hooks>.
 //! A PermissionRequest is held until a client answers; Claude shows its own
 //! dialog at the same time, and whichever answer comes first wins. When
-//! the user answers in the terminal Claude leaves our request open, so any
-//! later hook of the session (PostToolUse, PostToolUseFailure,
-//! UserPromptSubmit, Stop or another PermissionRequest) settles the older
-//! request as answered in the terminal. Notification does not: Claude sends
-//! one for a waiting prompt about six seconds in.
+//! the user answers in the terminal Claude leaves our request open, so a
+//! later hook settles it as answered in the terminal: PostToolUse and
+//! PostToolUseFailure the request for that very call (same tool, same
+//! input), UserPromptSubmit and Stop every request of the session. Another
+//! PermissionRequest settles nothing (Claude asks for parallel calls one
+//! after another), and neither does Notification: Claude sends one for a
+//! waiting prompt about six seconds in.
 
 use std::time::Duration;
 
-use redshell_protocol::{AgentState, Approval, ApprovalDecision};
+use redshell_protocol::{Approval, ApprovalDecision};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::Answer;
+
+/// The tool name of a hook that names none.
+const TOOL: &str = "tool";
 
 /// Hook events we subscribe to.
 const EVENTS: [&str; 6] =
@@ -54,9 +59,14 @@ pub struct HookInput {
 pub enum Effect {
     /// Hold the request open for an approval.
     Ask,
-    /// The agent went on: settle older approvals, then maybe a new state.
-    MovedOn(Option<AgentState>),
-    /// A turn ended with this message.
+    /// A tool call ran or failed: settle its approval, back to work.
+    ToolDone {
+        tool: String,
+        input: Value,
+    },
+    /// The user sent a prompt: settle every approval, back to work.
+    PromptSubmitted,
+    /// A turn ended with this message; every approval is settled.
     Finished(Option<String>),
     /// The agent waits for the user to type.
     NeedsInput(Option<String>),
@@ -72,7 +82,11 @@ impl HookInput {
     pub fn effect(&self) -> Effect {
         match self.hook_event_name.as_str() {
             "PermissionRequest" => Effect::Ask,
-            "PostToolUse" | "PostToolUseFailure" | "UserPromptSubmit" => Effect::MovedOn(Some(AgentState::Working)),
+            "PostToolUse" | "PostToolUseFailure" => Effect::ToolDone {
+                tool: self.tool_name.clone().unwrap_or_else(|| TOOL.into()),
+                input: self.tool_input.clone().unwrap_or(Value::Null),
+            },
+            "UserPromptSubmit" => Effect::PromptSubmitted,
             "Stop" => Effect::Finished(self.last_assistant_message.clone()),
             "Notification" => match self.notification_type.as_deref() {
                 // Already shown as an approval; and a minute after a finished
@@ -90,7 +104,7 @@ impl HookInput {
     /// The approval this PermissionRequest asks for.
     pub fn approval(&self, id: String, session: String, now: i64, timeout: Duration) -> Approval {
         let input = self.tool_input.clone().unwrap_or(Value::Null);
-        let tool = self.tool_name.clone().unwrap_or_else(|| "tool".into());
+        let tool = self.tool_name.clone().unwrap_or_else(|| TOOL.into());
         let text = |key: &str| input.get(key).and_then(Value::as_str).map(str::to_owned);
         let summary = ["command", "file_path", "url", "pattern", "path", "query", "prompt"]
             .iter()
@@ -129,17 +143,6 @@ pub fn decision(answer: Option<&Answer>, approval: &Approval) -> Option<Value> {
     Some(json!({ "hookSpecificOutput": { "hookEventName": "PermissionRequest", "decision": decision } }))
 }
 
-/// The state an answered approval leaves the agent in.
-pub fn after_answer(answer: Option<&Answer>) -> Option<AgentState> {
-    match answer.map(|a| a.decision) {
-        Some(ApprovalDecision::Allow | ApprovalDecision::AllowAlways | ApprovalDecision::Deny) => {
-            Some(AgentState::Working)
-        }
-        // The dialog is up in the terminal: still waiting for an approval.
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -164,9 +167,12 @@ mod tests {
         let effect = |json: Value| input(json).effect();
         assert_eq!(effect(json!({"hook_event_name": "PermissionRequest"})), Effect::Ask);
         assert_eq!(
-            effect(json!({"hook_event_name": "PostToolUseFailure"})),
-            Effect::MovedOn(Some(AgentState::Working))
+            effect(
+                json!({"hook_event_name": "PostToolUseFailure", "tool_name": "Bash", "tool_input": {"command": "x"}})
+            ),
+            Effect::ToolDone { tool: "Bash".into(), input: json!({"command": "x"}) }
         );
+        assert_eq!(effect(json!({"hook_event_name": "UserPromptSubmit"})), Effect::PromptSubmitted);
         assert_eq!(
             effect(json!({"hook_event_name": "Stop", "last_assistant_message": "Done."})),
             Effect::Finished(Some("Done.".into()))
