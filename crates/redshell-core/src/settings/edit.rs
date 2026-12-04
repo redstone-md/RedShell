@@ -365,6 +365,15 @@ mod tests {
     }
 
     #[test]
+    fn a_new_ssh_host_is_written_without_empty_fields() {
+        let out =
+            edited("", |s| s.ssh.hosts.push(SshHost { name: "box".into(), port: Some(2200), ..Default::default() }));
+        assert_eq!(out, "[[ssh.hosts]]\nname = \"box\"\nport = 2200\n");
+        let out = edited(&out.replace("port", "host = \"10.0.0.5\"\nport"), |s| s.ssh.hosts[0].host.clear());
+        assert_eq!(out, "[[ssh.hosts]]\nname = \"box\"\nport = 2200\n");
+    }
+
+    #[test]
     fn list_names_unknown_to_this_version_survive_a_change() {
         let text = "[appearance]\nsidebar_sections = [\"sessions\", \"widgets\", \"hosts\"]\n";
         let out = edited(text, |s| s.appearance.set_sidebar_section(SidebarSection::Recent, true));

@@ -446,15 +446,21 @@ pub struct MultiplexerSettings {
     pub auto_attach_local: bool,
 }
 
+/// One `[[ssh.hosts]]` entry. Empty fields stay out of config.toml, so an
+/// entry that only overrides a few fields of a `~/.ssh/config` alias reads
+/// as just those fields.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct SshHost {
     pub name: String,
+    /// Empty: the name is a `~/.ssh/config` alias, which ssh resolves.
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub host: String,
     pub user: Option<String>,
     pub port: Option<u16>,
     pub identity_file: Option<PathBuf>,
     pub jump_host: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub extra_args: Vec<String>,
     /// Remote multiplexer to manage on this host (overrides the global one).
     pub multiplexer: Option<MultiplexerKind>,
@@ -462,6 +468,7 @@ pub struct SshHost {
     pub attach_session: Option<String>,
     /// Folder the host is listed under in the sidebar and pickers.
     pub group: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
 }
 
