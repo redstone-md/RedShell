@@ -20,6 +20,8 @@ interface UiState {
   toast: Toast | null;
   banner: Banner | null;
   newSessionOpen: boolean;
+  /** The bottom chrome of the open session (composer, key bar): toasts sit 12px above it. */
+  toastAnchor: HTMLElement | null;
   /** Text for the single polite live region. */
   announcement: string;
   showToast: (toast: Omit<Toast, "id">) => void;
@@ -27,6 +29,8 @@ interface UiState {
   showBanner: (banner: Omit<Banner, "id">) => void;
   dismissBanner: (id: number) => void;
   setNewSessionOpen: (open: boolean) => void;
+  /** A ref callback for the session's bottom chrome. */
+  setToastAnchor: (element: HTMLElement | null) => void;
   announce: (text: string) => void;
 }
 
@@ -41,6 +45,7 @@ export const useUi = create<UiState>()((set, get) => ({
   toast: null,
   banner: null,
   newSessionOpen: false,
+  toastAnchor: null,
   announcement: "",
   showToast: (toast) => {
     const id = nextId++;
@@ -55,6 +60,7 @@ export const useUi = create<UiState>()((set, get) => ({
   },
   dismissBanner: (id) => set((state) => (state.banner?.id === id ? { banner: null } : state)),
   setNewSessionOpen: (newSessionOpen) => set({ newSessionOpen }),
+  setToastAnchor: (toastAnchor) => set({ toastAnchor }),
   announce: (announcement) => set({ announcement }),
 }));
 

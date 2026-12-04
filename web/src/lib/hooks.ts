@@ -13,7 +13,8 @@ export function useMediaQuery(query: string): boolean {
 }
 
 /** The 900px wide layout (§4.10). */
-export const useWide = () => useMediaQuery("(min-width: 900px)");
+export const WIDE_QUERY = "(min-width: 900px)";
+export const useWide = () => useMediaQuery(WIDE_QUERY);
 
 /** A mouse or trackpad: the key bar hides in the wide layout. */
 export const useFinePointer = () => useMediaQuery("(pointer: fine)");

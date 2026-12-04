@@ -1,11 +1,14 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { lazy, Suspense, useEffect, ViewTransition } from "react";
 import { matchPath, Navigate, Outlet, useLocation, useMatch } from "react-router";
+import { Terminal } from "lucide-react";
 import { keys, useApi, useMe } from "../api/queries";
+import { Button } from "../components/Button";
+import { EmptyState } from "../components/EmptyState";
 import { BannerHost, UpdateToast } from "../components/Overlays";
 import { Unreachable } from "../features/auth/Unreachable";
 import { Inbox, Sidebar } from "../features/inbox/Inbox";
-import { useWide } from "../lib/hooks";
+import { useWide, WIDE_QUERY } from "../lib/hooks";
 import { NAV_BACK, NAV_FORWARD } from "../lib/nav";
 import { useAppBadge } from "../pwa/badge";
 import { bindConnection } from "../state/connection";
@@ -14,7 +17,15 @@ import { useUi } from "../state/ui";
 
 const NewSessionSheet = lazy(() => import("../features/new-session/NewSessionSheet"));
 
-const currentSession = () => matchPath("/s/:id", window.location.pathname)?.params.id ?? null;
+/**
+ * A banner is for attention the screen doesn't already show: not on the inbox, not in the wide
+ * layout (its sidebar is the inbox, always on screen), and not in the session itself.
+ */
+function wantsBanner(sessionId: string): boolean {
+  const path = window.location.pathname;
+  if (path === "/" || window.matchMedia(WIDE_QUERY).matches) return false;
+  return matchPath("/s/:id", path)?.params.id !== sessionId;
+}
 
 /** Starts the WebSocket for a signed-in user and wires it into the stores; the one long-lived effect. */
 function useLiveConnection() {
@@ -22,7 +33,7 @@ function useLiveConnection() {
   const client = useQueryClient();
   useEffect(() => {
     const offConnection = bindConnection(api.connection);
-    const offLive = bindLive(api, client, currentSession);
+    const offLive = bindLive(api, client, wantsBanner);
     const offStatus = api.connection.onStatus((status) => {
       if (status === "unauthorized") client.setQueryData(keys.me, null);
     });
@@ -63,7 +74,7 @@ function SignedIn() {
           <NewSessionSheet />
         </Suspense>
       )}
-      <BannerHost />
+      {!home && !wide && <BannerHost />}
       {home && <UpdateToast />}
     </>
   );
@@ -82,13 +93,18 @@ export function AppLayout() {
   return <SignedIn />;
 }
 
-/** `/`: the inbox on phones; in the wide layout the sidebar is the inbox, so the pane stays empty. */
+/** `/`: the inbox on phones; in the wide layout the sidebar is the inbox, and the pane invites a pick. */
 export function Home() {
   const wide = useWide();
+  const openNewSession = useUi((state) => state.setNewSessionOpen);
   if (!wide) return <Inbox />;
   return (
     <div className="flex h-dvh items-center justify-center">
-      <p className="text-footnote text-muted-foreground">No session open</p>
+      <EmptyState icon={<Terminal />} title="No session open" body="Pick a session, or start a new one.">
+        <Button variant="primary" onClick={() => openNewSession(true)}>
+          New session
+        </Button>
+      </EmptyState>
     </div>
   );
 }

@@ -1,21 +1,23 @@
 import { useMutation } from "@tanstack/react-query";
-import { ArrowDownToLine, ChevronLeft, Ellipsis, Keyboard, TextCursorInput, TextSelect, WifiOff } from "lucide-react";
+import { ArrowDownToLine, ChevronLeft, Ellipsis, Keyboard, SquareDashed, TextCursorInput, TextSelect, WifiOff } from "lucide-react";
 import { useCallback, useState } from "react";
 import { useParams } from "react-router";
 import { useApi, useApprovals, useProfiles, useSessions } from "../../api/queries";
 import type { Approval, CreateSessionRequest, SessionInfo } from "../../api/types";
 import { Button } from "../../components/Button";
+import { EmptyState } from "../../components/EmptyState";
 import { Menu, type MenuItem } from "../../components/Menu";
+import { Screen } from "../../components/Screen";
 import { StateBadge } from "../../components/StateBadge";
 import { useFinePointer, useNow, useWide } from "../../lib/hooks";
 import { useNav } from "../../lib/nav";
 import { cx, displayPath } from "../../lib/platform";
 import { approvalVerb } from "../../lib/preview";
 import { agentIdentity, restartRequest, sessionStatus, sessionTitle, sshHostName } from "../../lib/sessions";
-import { shortAge } from "../../lib/time";
+import { endedAt } from "../../lib/time";
 import { useConnection } from "../../state/connection";
 import { usePrefs } from "../../state/prefs";
-import { toast } from "../../state/ui";
+import { toast, useUi } from "../../state/ui";
 import { useSessionActions } from "../sessions/SessionActions";
 import { ApprovalSheet } from "./ApprovalSheet";
 import { Composer } from "./Composer";
@@ -62,8 +64,10 @@ function Header({ session, onMenu, keyboardToggle }: { session: SessionInfo; onM
           size="icon"
           aria-label="More"
           onClick={(event) => {
+            // 4px below the header's edge, right-aligned with the button.
             const rect = event.currentTarget.getBoundingClientRect();
-            onMenu({ x: rect.right - 224, y: rect.bottom + 4 });
+            const header = event.currentTarget.closest("header")?.getBoundingClientRect().bottom ?? rect.bottom;
+            onMenu({ x: rect.right - 224, y: header + 4 });
           }}
         >
           <Ellipsis size={20} aria-hidden />
@@ -104,7 +108,7 @@ function EndedBar({ session }: { session: SessionInfo }) {
     <div className="flex min-h-14 shrink-0 items-center gap-3 border-t border-border bg-background pr-3 pb-safe pl-4">
       <p className={cx("flex-1 text-body", failed ? "text-destructive" : "text-muted-foreground")}>
         {failed ? `Failed · exit ${exit.code ?? "unknown"}` : "Ended"}
-        <span className="ml-2 text-footnote text-muted-foreground tabular">{shortAge(exit.at, now)}</span>
+        <span className="text-muted-foreground tabular"> · {endedAt(exit.at, now)}</span>
       </p>
       {restart && (
         <Button onClick={() => start.mutate(restart)} pending={start.isPending}>
@@ -163,6 +167,7 @@ function SessionScreen({ session }: { session: SessionInfo }) {
   const [fontDialog, setFontDialog] = useState(false);
   const nav = useNav();
   const actions = useSessionActions(session, () => nav.back("/"));
+  const setToastAnchor = useUi((state) => state.setToastAnchor);
 
   const onState = useCallback((next: Partial<TerminalState>) => setTerminal((current) => ({ ...current, ...next })), []);
   const queue = (approvals.data ?? []).filter((a) => a.session === session.id).sort((a, b) => a.created_at - b.created_at);
@@ -210,14 +215,21 @@ function SessionScreen({ session }: { session: SessionInfo }) {
           </p>
         )}
       </div>
-      <div className="flex shrink-0 flex-col in-data-keyboard:[--safe-bottom:0px]">
+      <div ref={setToastAnchor} className="relative flex shrink-0 flex-col in-data-keyboard:[--safe-bottom:0px]">
         {selecting && <SelectBar controller={controller} onDone={() => setSelecting(false)} />}
         {head && peeked && !ended && <PeekBar approval={head} agent={agent} onReview={() => setPeekedId(null)} />}
         {ended ? (
           <EndedBar session={session} />
         ) : (
           <>
-            {showComposer && <Composer controller={controller} placeholder={placeholderFor(session, profiles.data)} disabled={disabled} />}
+            {showComposer && (
+              <Composer
+                controller={controller}
+                placeholder={placeholderFor(session, profiles.data)}
+                mono={session.agent === null}
+                disabled={disabled}
+              />
+            )}
             {showKeyBar && <KeyBar controller={controller} disabled={disabled} />}
             <div aria-hidden className="h-(--safe-bottom) shrink-0 bg-background" />
           </>
@@ -251,10 +263,11 @@ export function SessionView() {
   if (sessions.isPending) return <div className="h-dvh bg-background" />;
   if (!session) {
     return (
-      <div className="flex h-dvh flex-col items-center justify-center gap-4 px-8 text-center">
-        <p className="text-body text-muted-foreground">This session no longer exists.</p>
-        <Button onClick={() => nav.back("/")}>Back to sessions</Button>
-      </div>
+      <Screen back="/">
+        <EmptyState icon={<SquareDashed />} title="This session no longer exists" body="It ended and was removed from the server." className="pt-[18vh]">
+          <Button onClick={() => nav.back("/")}>Back to sessions</Button>
+        </EmptyState>
+      </Screen>
     );
   }
   return <SessionScreen key={session.id} session={session} />;

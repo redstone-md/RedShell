@@ -5,6 +5,14 @@ const DAY = 24 * HOUR;
 const weekday = new Intl.DateTimeFormat(undefined, { weekday: "short" });
 const dayMonth = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short" });
 const relative = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
+const clockTime = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+
+/** When a session ended, for its ended bar: "14:02" today, "Mon 14:02" this week, else "3 Mar 14:02". */
+export function endedAt(at: number, now: number): string {
+  const time = clockTime.format(at);
+  if (at >= new Date(now).setHours(0, 0, 0, 0)) return time;
+  return `${now - at < 6 * DAY ? weekday.format(at) : dayMonth.format(at)} ${time}`;
+}
 
 /** The compact age of a row: "now", "2m", "1h", "Tue", "3 Mar". */
 export function shortAge(at: number, now: number): string {

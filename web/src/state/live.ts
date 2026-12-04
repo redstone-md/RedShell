@@ -31,17 +31,18 @@ function arrivalText(session: SessionInfo | undefined, what: string): string {
 
 /**
  * Feeds the WebSocket into the Query cache: the session list and approvals are replaced on every
- * (re)subscribe and patched by each update. Attention that arrives for a session other than
- * `currentSession()` raises a banner; every arrival is announced to screen readers.
+ * (re)subscribe and patched by each update. Attention that arrives raises a banner where
+ * `wantsBanner` says so (not on the inbox, not in that session); every arrival is announced to
+ * screen readers.
  */
-export function bindLive(api: Api, client: QueryClient, currentSession: () => string | null): () => void {
+export function bindLive(api: Api, client: QueryClient, wantsBanner: (sessionId: string) => boolean): () => void {
   const findSession = (id: string) => client.getQueryData<SessionInfo[]>(keys.sessions)?.find((s) => s.id === id);
   const ui = () => useUi.getState();
 
   const attention = (sessionId: string, what: string) => {
     const session = findSession(sessionId);
     ui().announce(arrivalText(session, what));
-    if (!session || currentSession() === sessionId) return;
+    if (!session || !wantsBanner(sessionId)) return;
     const who = session.agent ? agentIdentity(session.agent, session.profile_name).short : sessionTitle(session);
     ui().showBanner({ session: sessionId, agent: session.agent, title: `${who} ${what}`, sessionTitle: sessionTitle(session) });
   };

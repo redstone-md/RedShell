@@ -23,7 +23,10 @@ interface KeyProps {
   hint?: string;
 }
 
-/** A 32px cap in a 44×44 target. It never takes focus, so the keyboard stays where it is. */
+/**
+ * A 32px cap, at least 36px wide, in a target 8px wider and at least 44×44, so caps are always
+ * 8px apart. It never takes focus, so the keyboard stays where it is.
+ */
 function Key({ label, children, disabled, onPress, onLongPress, repeat = false, active, hint }: KeyProps) {
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const repeater = useRef<ReturnType<typeof setInterval>>(undefined);
@@ -75,16 +78,17 @@ function Key({ label, children, disabled, onPress, onLongPress, repeat = false, 
         // Keyboard and screen-reader activation (no pointer events).
         if (event.detail === 0 && !disabled) onPress();
       }}
-      className="group flex size-11 shrink-0 items-center justify-center select-none disabled:opacity-40 [-webkit-touch-callout:none]"
+      className="group flex h-11 min-w-11 shrink-0 items-center justify-center px-1 select-none disabled:opacity-40 [-webkit-touch-callout:none]"
     >
       <span
         className={cx(
-          "relative flex h-8 min-w-9 items-center justify-center rounded-sm px-2 font-mono text-[min(0.8125rem,16.25px)] lowercase transition-colors duration-(--dur-press)",
+          "relative flex h-8 min-w-9 items-center justify-center rounded-sm px-1 font-mono text-[min(0.8125rem,16.25px)] lowercase transition-colors duration-(--dur-press)",
           active ? "bg-foreground text-background" : "bg-secondary text-foreground group-active:bg-accent",
+          hint && "pr-2.5",
         )}
       >
         <span className={cx(active === "locked" && "border-b-2 border-background")}>{children}</span>
-        {hint && <span className="absolute top-0 right-0.5 text-[9px] leading-none text-muted-foreground">{hint}</span>}
+        {hint && <span className="absolute top-[3px] right-1 text-[9px] leading-none text-muted-foreground">{hint}</span>}
       </span>
     </button>
   );
