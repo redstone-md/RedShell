@@ -349,6 +349,34 @@ async fn oversized_input_is_refused_before_it_is_recorded() {
 }
 
 #[tokio::test]
+async fn a_trusted_proxy_names_the_client() {
+    let h = Harness::start_with("listen = \"127.0.0.1:0\"\ntrusted_proxies = [\"127.0.0.1\"]", "").await;
+    h.setup().await;
+    let sign_in = |forwarded: &str| {
+        let body = json!({"username": "me", "password": PASSWORD});
+        h.post("/api/auth/sign-in", body).header("x-forwarded-for", forwarded).send()
+    };
+    let h = &h;
+    let last_ip = |res: reqwest::Response| async move {
+        let cookie = format!("__Host-redshell-session={}", cookie(res.headers()).unwrap());
+        let sessions: Value = h
+            .http
+            .get(h.url("/api/account/sessions"))
+            .header("cookie", &cookie)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let current = sessions.as_array().unwrap().iter().find(|s| s["current"] == true).unwrap().clone();
+        current["last_ip"].as_str().unwrap().to_owned()
+    };
+    assert_eq!(last_ip(sign_in("6.6.6.6, [2001:db8::7]:443").await.unwrap()).await, "2001:db8::7");
+    assert_eq!(last_ip(sign_in("6.6.6.6, junk").await.unwrap()).await, "127.0.0.1", "nothing left of junk counts");
+}
+
+#[tokio::test]
 async fn device_tokens_until_revoked() {
     let h = Harness::start("").await;
     h.setup().await;
