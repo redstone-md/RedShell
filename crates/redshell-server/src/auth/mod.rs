@@ -45,6 +45,16 @@ pub struct Principal {
     pub renewed: bool,
     /// When the credential's use was last recorded.
     pub seen_at: i64,
+    /// SHA-256 of the token: what tells this credential from a later one
+    /// with the same id.
+    pub token_hash: [u8; 32],
+}
+
+impl Principal {
+    /// Whether this sign-in still holds (not revoked, not expired).
+    pub fn still_valid(&self, store: &Store) -> anyhow::Result<bool> {
+        store.credential_live(self.user.id, self.credential, &self.token_hash)
+    }
 }
 
 /// A credential handed out by sign-in or setup.
@@ -254,7 +264,8 @@ impl Auth {
             (None, Some(token)) => (false, token),
             (None, None) => return None,
         };
-        let owner = match self.store.find_token(device, &secret::token_hash(token)) {
+        let token_hash = secret::token_hash(token);
+        let owner = match self.store.find_token(device, &token_hash) {
             Ok(owner) => owner?,
             Err(err) => {
                 log::error!("checking a token: {err:#}");
@@ -278,6 +289,7 @@ impl Auth {
             label: owner.name,
             renewed: extend.is_some(),
             seen_at,
+            token_hash,
         })
     }
 

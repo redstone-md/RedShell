@@ -107,6 +107,53 @@ const MIGRATIONS: &[&str] = &[
         name  TEXT PRIMARY KEY,
         value BLOB NOT NULL
     );",
+    // 5: ids of accounts, browser sessions and devices are never used twice
+    // (AUTOINCREMENT), so nothing that kept an old id can take a new row for
+    // it. SQLite cannot add that to a table: each is rebuilt and copied.
+    "CREATE TABLE users_new (
+        id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+        username            TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        password_hash       TEXT NOT NULL,
+        created_at          INTEGER NOT NULL,
+        password_changed_at INTEGER NOT NULL,
+        webauthn_id         BLOB,
+        passkey_only        INTEGER NOT NULL DEFAULT 0
+    );
+    INSERT INTO users_new (id, username, password_hash, created_at, password_changed_at, webauthn_id, passkey_only)
+        SELECT id, username, password_hash, created_at, password_changed_at, webauthn_id, passkey_only FROM users;
+    DROP TABLE users;
+    ALTER TABLE users_new RENAME TO users;
+    CREATE UNIQUE INDEX users_webauthn_id ON users(webauthn_id);
+    CREATE TABLE browser_sessions_new (
+        id           INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        token_hash   BLOB NOT NULL UNIQUE,
+        created_at   INTEGER NOT NULL,
+        last_seen_at INTEGER NOT NULL,
+        expires_at   INTEGER NOT NULL,
+        last_ip      TEXT,
+        user_agent   TEXT,
+        name         TEXT NOT NULL DEFAULT 'Browser'
+    );
+    INSERT INTO browser_sessions_new
+        (id, user_id, token_hash, created_at, last_seen_at, expires_at, last_ip, user_agent, name)
+        SELECT id, user_id, token_hash, created_at, last_seen_at, expires_at, last_ip, user_agent, name
+        FROM browser_sessions;
+    DROP TABLE browser_sessions;
+    ALTER TABLE browser_sessions_new RENAME TO browser_sessions;
+    CREATE TABLE devices_new (
+        id           INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        name         TEXT NOT NULL,
+        token_hash   BLOB NOT NULL UNIQUE,
+        created_at   INTEGER NOT NULL,
+        last_seen_at INTEGER NOT NULL,
+        last_ip      TEXT
+    );
+    INSERT INTO devices_new (id, user_id, name, token_hash, created_at, last_seen_at, last_ip)
+        SELECT id, user_id, name, token_hash, created_at, last_seen_at, last_ip FROM devices;
+    DROP TABLE devices;
+    ALTER TABLE devices_new RENAME TO devices;",
 ];
 
 /// Thread-safe handle to the database. Queries are short, so callers on
@@ -129,8 +176,9 @@ impl Store {
     fn init(mut conn: Connection) -> anyhow::Result<Self> {
         // The `user` CLI may write while the server runs.
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
-        conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;")?;
+        conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
         migrate(&mut conn)?;
+        conn.pragma_update(None, "foreign_keys", true)?;
         Ok(Self { conn: Mutex::new(conn) })
     }
 
@@ -139,12 +187,21 @@ impl Store {
     }
 }
 
+/// Applies the migrations not applied yet, each in a transaction. Foreign
+/// keys are off meanwhile (turn them on afterwards): rebuilding a table
+/// drops the old one, which would otherwise delete every row referring to
+/// it. Each migration must leave every reference intact, or it is undone.
 fn migrate(conn: &mut Connection) -> anyhow::Result<()> {
+    conn.pragma_update(None, "foreign_keys", false)?;
     let applied: usize = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     for (version, sql) in MIGRATIONS.iter().enumerate().skip(applied) {
+        let version = version + 1;
         let tx = conn.transaction()?;
-        tx.execute_batch(sql).with_context(|| format!("migrating the server database to version {}", version + 1))?;
-        tx.pragma_update(None, "user_version", version + 1)?;
+        tx.execute_batch(sql).with_context(|| format!("migrating the server database to version {version}"))?;
+        if tx.prepare("PRAGMA foreign_key_check")?.exists([])? {
+            anyhow::bail!("migrating the server database to version {version} broke a reference");
+        }
+        tx.pragma_update(None, "user_version", version)?;
         tx.commit()?;
     }
     Ok(())
@@ -153,6 +210,7 @@ fn migrate(conn: &mut Connection) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::now_ms;
 
     #[test]
     fn an_older_database_keeps_its_accounts() {
@@ -172,6 +230,53 @@ mod tests {
         assert_eq!(store.browser_sessions(old.user.id).unwrap()[0].name, "Browser");
         let new = store.create_user("new", "h").unwrap().unwrap();
         assert_ne!(store.webauthn_id(new.id).unwrap(), store.webauthn_id(old.user.id).unwrap());
+    }
+
+    #[test]
+    fn ids_are_never_reused_and_rebuilt_tables_keep_their_rows() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", true).unwrap();
+        for (version, sql) in MIGRATIONS[..4].iter().enumerate() {
+            conn.execute_batch(sql).unwrap();
+            conn.pragma_update(None, "user_version", version + 1).unwrap();
+        }
+        conn.execute_batch(
+            "INSERT INTO users (id, username, password_hash, created_at, password_changed_at, webauthn_id, passkey_only)
+                VALUES (1, 'a', 'h', 1, 1, x'01', 1), (2, 'b', 'h', 1, 1, x'02', 0);
+             INSERT INTO browser_sessions (id, user_id, token_hash, created_at, last_seen_at, expires_at, name)
+                VALUES (1, 1, x'a1', 1, 1, 9999999999999, 'Safari'), (2, 2, x'b1', 1, 1, 9999999999999, 'Firefox');
+             INSERT INTO devices (id, user_id, name, token_hash, created_at, last_seen_at)
+                VALUES (5, 1, 'laptop', x'a2', 1, 1);
+             INSERT INTO passkeys (user_id, credential_id, name, credential, created_at) VALUES (1, x'c1', 'key', '{}', 1);
+             INSERT INTO push_subscriptions (browser_session_id, user_id, endpoint, p256dh, auth, events, created_at)
+                VALUES (1, 1, 'https://push.example/a', x'00', x'00', '[]', 1);",
+        )
+        .unwrap();
+        let store = Store::init(conn).unwrap();
+
+        let a = store.find_user("a").unwrap().unwrap();
+        assert_eq!((a.user.id, a.passkey_only), (1, true));
+        assert_eq!(store.webauthn_id(1).unwrap(), [1]);
+        assert_eq!(store.find_token(false, &[0xa1]).unwrap().unwrap().name, "Safari");
+        assert_eq!(store.find_token(true, &[0xa2]).unwrap().unwrap().credential, Credential::Device(5));
+        assert_eq!(store.passkeys(1).unwrap().len(), 1);
+        assert_eq!(store.push_subscriptions().unwrap().len(), 1, "still attached to its browser session");
+
+        // A removed row's id stays used: the next one is new.
+        assert!(store.revoke(2, Credential::Browser(2)).unwrap());
+        let next = store.create_browser_session(2, b"b2", now_ms() + 60_000, "ip", None, "Firefox").unwrap();
+        assert_eq!(next, Credential::Browser(3));
+        assert!(store.remove_user("b").unwrap());
+        assert_eq!(store.create_user("b", "h").unwrap().unwrap().id, 3, "id 2 is spent");
+        assert_eq!(store.create_device(1, "pc", b"a3", "ip").unwrap(), Credential::Device(6));
+
+        // References still hold: removing an account takes everything of it along.
+        assert!(store.remove_user("a").unwrap());
+        assert!(store.find_token(false, &[0xa1]).unwrap().is_none());
+        assert!(store.find_token(true, &[0xa2]).unwrap().is_none());
+        assert!(store.push_subscriptions().unwrap().is_empty());
+        let passkeys: i64 = store.with(|c| c.query_row("SELECT COUNT(*) FROM passkeys", [], |r| r.get(0))).unwrap();
+        assert_eq!(passkeys, 0);
     }
 
     #[test]

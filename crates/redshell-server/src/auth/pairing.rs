@@ -9,7 +9,8 @@
 //!    request someone else started cannot be approved by clicking.
 //! 3. The device polls with its secret ([`Auth::poll_pairing`]) and, once
 //!    approved, collects its token a single time; the token is made then,
-//!    so none waits in memory.
+//!    so none waits in memory, and only while the sign-in that approved it
+//!    still holds.
 //!
 //! Requests live in memory for [`PAIRING_TTL`]; at most [`MAX_PENDING`]
 //! wait at once. Starting, polling and typing codes are rate-limited.
@@ -23,7 +24,7 @@ use redshell_protocol::{PairStarted, PairStatus, PairingInfo, User};
 
 use super::{Auth, AuthError, Client, Issued, Principal, device_name, secret};
 use crate::now_ms;
-use crate::store::AuditEvent;
+use crate::store::{AuditEvent, Credential};
 
 /// How long a pairing request can be approved and collected.
 pub const PAIRING_TTL: Duration = Duration::from_secs(10 * 60);
@@ -38,9 +39,23 @@ const CODE_LEN: usize = 6;
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Stage {
     Pending,
-    /// Approved by this user; the device has not collected its token yet.
-    Approved(User),
+    /// Approved; the device has not collected its token yet.
+    Approved(Approver),
     Rejected,
+}
+
+/// Who approved a request: the user, and the sign-in they approved it with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Approver {
+    user: User,
+    credential: Credential,
+    token_hash: [u8; 32],
+}
+
+impl From<&Principal> for Approver {
+    fn from(principal: &Principal) -> Self {
+        Self { user: principal.user.clone(), credential: principal.credential, token_hash: principal.token_hash }
+    }
 }
 
 struct Request {
@@ -125,8 +140,8 @@ impl Pairings {
     }
 
     /// The pending request with `code`, as typed (any case, dashes and
-    /// spaces ignored); with `answer`, approved by that user or rejected.
-    fn find(&self, code: &str, answer: Option<Option<User>>) -> Result<PairingInfo, PairingError> {
+    /// spaces ignored); with `answer`, approved by that approver or rejected.
+    fn find(&self, code: &str, answer: Option<Option<Approver>>) -> Result<PairingInfo, PairingError> {
         let code = normalize(code);
         let now = Instant::now();
         let mut requests = self.requests.lock();
@@ -135,8 +150,8 @@ impl Pairings {
         if request.stage != Stage::Pending {
             return Err(PairingError::Answered);
         }
-        if let Some(user) = answer {
-            request.stage = user.map_or(Stage::Rejected, Stage::Approved);
+        if let Some(approver) = answer {
+            request.stage = approver.map_or(Stage::Rejected, Stage::Approved);
         }
         Ok(request.info())
     }
@@ -192,7 +207,14 @@ impl Auth {
         match stage {
             Stage::Pending => Ok(PairStatus::Pending),
             Stage::Rejected => Ok(PairStatus::Rejected),
-            Stage::Approved(user) => {
+            Stage::Approved(approver) => {
+                let Approver { user, credential, token_hash } = approver;
+                if !self.store.credential_live(user.id, credential, &token_hash)? {
+                    let detail = format!("device {device}: the approving sign-in ended");
+                    let ip = Some(client.ip.as_str());
+                    self.store.audit(AuditEvent::PairingRejected, Some(user.id), Some(&user.username), ip, &detail);
+                    return Ok(PairStatus::Rejected);
+                }
                 let signed_in = self.issue(user, Some(device.clone()), client)?;
                 let Issued::DeviceToken(device_token) = signed_in.issued else {
                     return Err(anyhow::anyhow!("pairing issued a cookie").into());
@@ -218,7 +240,7 @@ impl Auth {
         let user = &principal.user;
         let key = format!("pair-code:{}", user.id);
         self.limiter.check(&key, Instant::now()).map_err(AuthError::RateLimited)?;
-        let decision = answer.map(|approve| approve.then(|| user.clone()));
+        let decision = answer.map(|approve| approve.then(|| Approver::from(principal)));
         // Wrong codes slow the user down; a right one does not undo that, or one
         // known code would let them guess on.
         let info = self.pairings.find(code, decision).inspect_err(|err| {
@@ -263,8 +285,9 @@ fn display(code: &str) -> String {
 mod tests {
     use super::*;
 
-    fn user() -> User {
-        User { id: 1, username: "me".into(), created_at: 0 }
+    fn approver() -> Approver {
+        let user = User { id: 1, username: "me".into(), created_at: 0 };
+        Approver { user, credential: Credential::Browser(1), token_hash: [7; 32] }
     }
 
     impl Pairings {
@@ -288,9 +311,12 @@ mod tests {
         let info = pairings.find(&typed, None).unwrap();
         assert_eq!((info.device_name.as_str(), info.ip.as_str()), ("laptop", "10.0.0.2"));
         assert_eq!((info.code, info.platform.as_deref()), (started.code.clone(), Some("Linux")));
-        pairings.find(&started.code, Some(Some(user()))).unwrap();
+        pairings.find(&started.code, Some(Some(approver()))).unwrap();
         assert_eq!(pairings.find(&started.code, Some(None)), Err(PairingError::Answered));
-        assert_eq!(pairings.poll(&started.id, &started.poll_secret), Some((Stage::Approved(user()), "laptop".into())));
+        assert_eq!(
+            pairings.poll(&started.id, &started.poll_secret),
+            Some((Stage::Approved(approver()), "laptop".into()))
+        );
         assert_eq!(pairings.poll(&started.id, &started.poll_secret), None, "collected once");
     }
 

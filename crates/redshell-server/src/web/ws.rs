@@ -257,8 +257,7 @@ impl Connection {
     }
 
     fn still_signed_in(&self) -> bool {
-        let principal = &self.principal;
-        self.app.store.credential_live(principal.user.id, principal.credential).unwrap_or_else(|err| {
+        self.principal.still_valid(&self.app.store).unwrap_or_else(|err| {
             log::error!("checking a sign-in: {err:#}");
             true
         })

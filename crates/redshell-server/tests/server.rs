@@ -335,6 +335,45 @@ async fn device_tokens_until_revoked() {
 }
 
 #[tokio::test]
+async fn a_socket_ends_with_its_sign_in_even_when_the_row_id_comes_back() {
+    let h = Harness::start("").await;
+    // The first browser session: row 1 of an empty table, which a new row would get again
+    // if ids were reused.
+    let first = format!("__Host-redshell-session={}", h.setup().await);
+    let mut req = format!("ws://{}/api/ws", h.server.addr).into_client_request().unwrap();
+    req.headers_mut().insert("cookie", HeaderValue::from_str(&first).unwrap());
+    req.headers_mut().insert("origin", HeaderValue::from_str(&h.origin()).unwrap());
+    let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+    assert!(matches!(next(&mut ws).await, Event::Json(ServerMessage::Hello { .. })));
+
+    // The CLI signs everyone out behind the server's back; a new sign-in follows at once.
+    let mut passwd = std::process::Command::new(env!("CARGO_BIN_EXE_redshell-server"))
+        .args(["--config", h.dir.path().to_str().unwrap(), "user", "passwd", "me", "--password-stdin"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    use std::io::Write as _;
+    writeln!(passwd.stdin.take().unwrap(), "{PASSWORD}").unwrap();
+    assert!(passwd.wait().unwrap().success());
+    let res = h.post("/api/auth/sign-in", json!({"username": "me", "password": PASSWORD})).send().await.unwrap();
+    let second = format!("__Host-redshell-session={}", cookie(res.headers()).unwrap());
+    assert_eq!(h.http.get(h.url("/api/auth/me")).header("cookie", &first).send().await.unwrap().status(), 401);
+    assert_eq!(h.http.get(h.url("/api/auth/me")).header("cookie", &second).send().await.unwrap().status(), 200);
+
+    // The socket notices at its next ping (every 30 s).
+    let closed = tokio::time::timeout(Duration::from_secs(40), async {
+        loop {
+            match ws.next().await {
+                Some(Ok(Message::Close(_)) | Err(_)) | None => break,
+                Some(Ok(_)) => {}
+            }
+        }
+    });
+    closed.await.expect("the old socket stayed open");
+}
+
+#[tokio::test]
 async fn static_pages_carry_security_headers() {
     let h = Harness::start("").await;
     for path in ["/", "/s/abc", "/signin", "/pair", "/settings/passkeys", "/hosts/box.lan"] {
@@ -610,6 +649,25 @@ async fn desktops_pair_with_a_code_typed_in_a_signed_in_browser() {
         .await
         .unwrap();
     assert_eq!(status["state"], "rejected");
+
+    // An approval lasts only as long as the sign-in that gave it.
+    let started: Value = pair("Late").await.unwrap().json().await.unwrap();
+    let code = started["code"].as_str().unwrap();
+    let approved = browser(reqwest::Method::POST, &format!("/api/pair/{code}/approve")).send().await.unwrap();
+    assert_eq!(approved.status(), StatusCode::OK);
+    browser(reqwest::Method::POST, "/api/auth/sign-out").send().await.unwrap();
+    let url = h.url(&format!("/api/pair/{}", started["id"].as_str().unwrap()));
+    let status: Value = h
+        .http
+        .get(url)
+        .bearer_auth(started["poll_secret"].as_str().unwrap())
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(status["state"], "rejected", "the approving browser signed out before the device collected");
 }
 
 #[tokio::test]
