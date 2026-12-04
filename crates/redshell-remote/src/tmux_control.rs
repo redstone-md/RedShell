@@ -778,8 +778,11 @@ impl ControlClient {
         }
     }
 
-    /// Sets the size tmux uses for `window` on this client (tmux ≥ 3.2).
+    /// Sets the size tmux uses for `window` on this client. The client's own
+    /// size is set too: tmux 3.2 ignores the per-window form and sizes every
+    /// window from the client, newer ones give `window` its own size.
     pub fn resize_window(&self, window: u32, cols: u16, rows: u16) {
+        self.resize_client(cols, rows);
         self.execute(&format!("refresh-client -C @{window}:{cols}x{rows}"));
     }
 
