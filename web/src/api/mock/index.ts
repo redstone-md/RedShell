@@ -5,7 +5,12 @@
 // Scenarios (`?mock=<name>`): default, empty, loading, error, signed-out, rate-limited,
 // unreachable, setup, setup-expired, reconnecting, diff, write, other, expiring, answer-fails,
 // remote-answer, arrival, no-passkeys, passkey-only, passkeys-off, push-on.
+//
+// A signed-in scenario starts without a recent re-authentication, as after a sign-in long ago:
+// the changes that need one answer `reauth_required` until "Confirm it's you" (any password of
+// 10 characters or more, or the passkey sheet) or a sign-in.
 
+import { PROTOCOL_VERSION } from "../../protocol/index.ts";
 import type { Transport } from "../client";
 import { MOCK_ENDPOINT, mockWebAuthn, mockWebPush } from "./platform";
 import { MockSocket, type SocketHost } from "./socket";
@@ -84,10 +89,17 @@ const PAIRING_CODE = "KX74MP";
 
 const PUSH_EVENTS: readonly PushEvent[] = ["approval_requested", "needs_input", "finished", "failed", "notification"];
 
+/** How long a re-authentication holds, as on the server. */
+const REAUTH_MS = 5 * 60_000;
+
+const REAUTH_REQUIRED = fail(403, "reauth_required", "Confirm it's you before this change.");
+
 class MockBackend implements SocketHost {
   private readonly scenario: string;
   private signedIn: boolean;
   private passkeyOnly: boolean;
+  /** Until when the last re-authentication holds. */
+  private reauthUntil: number | null = null;
   private readonly sessions: Map<string, SessionInfo>;
   private readonly screens: Map<string, Screen>;
   private approvals: Approval[];
@@ -163,7 +175,7 @@ class MockBackend implements SocketHost {
       case "GET /api/auth/info":
         return ok({
           version: "0.0.3",
-          protocol_version: 1,
+          protocol_version: PROTOCOL_VERSION,
           setup_required: this.scenario === "setup",
           min_password_length: 10,
           passkeys: this.passkeysAvailable,
@@ -205,12 +217,47 @@ class MockBackend implements SocketHost {
       passkey_only: this.passkeyOnly,
       passkeys: this.passkeys.length,
       passkeys_available: this.passkeysAvailable,
+      reauth_expires_at: this.reauthHolds ? (this.reauthUntil ?? undefined) : undefined,
     };
+  }
+
+  private get reauthHolds(): boolean {
+    return (this.reauthUntil ?? 0) > Date.now();
+  }
+
+  /** A sign-in or "Confirm it's you": changes that need a re-authentication go through for a while. */
+  private reauthenticated(): number {
+    this.reauthUntil = Date.now() + REAUTH_MS;
+    return this.reauthUntil;
   }
 
   private signIn(): Reply {
     this.signedIn = true;
+    this.reauthenticated();
     return ok({ user: USER, device_token: null });
+  }
+
+  /** `POST /api/auth/reauth`: the password unless passkey-only, or the mock passkey sheet's answer. */
+  private reauth(body: unknown): Reply {
+    if (text(body, "method") === "passkey") {
+      if (text(body, "ceremony") !== "mock-reauth") return fail(401, "invalid_credentials", "That passkey was not accepted.");
+    } else if (this.passkeyOnly) {
+      return fail(403, "passkey_required", "This account signs in with a passkey.");
+    } else if (text(body, "password").length < 10 || text(body, "password") === "wrong-password") {
+      return fail(401, "invalid_credentials", "Wrong password.");
+    }
+    return ok({ reauth_expires_at: this.reauthenticated() });
+  }
+
+  /** Turning passkey-only on signs out the other sign-ins, all of which the mock takes for password ones. */
+  private setPasskeyOnly(enabled: boolean): Reply {
+    if (enabled && this.passkeys.length === 0) return fail(409, "conflict", "Add a passkey first.");
+    this.passkeyOnly = enabled;
+    if (enabled) {
+      this.devices = this.devices.filter((d) => d.current);
+      this.browsers = this.browsers.filter((b) => b.current);
+    }
+    return ok(this.account());
   }
 
   private accountRoute(key: string, path: string, method: string, body: unknown): Reply | null {
@@ -219,21 +266,28 @@ class MockBackend implements SocketHost {
         this.signedIn = false;
         for (const socket of this.sockets) socket.close(4001);
         return ok({});
+      case "POST /api/auth/reauth":
+        return this.reauth(body);
+      case "POST /api/auth/reauth/passkey/begin":
+        if (!this.passkeysAvailable) return fail(503, "unavailable", "Passkeys need an https public_url.");
+        if (this.passkeys.length === 0) return fail(409, "conflict", "This account has no passkey; use the password.");
+        return ok({
+          ceremony: "mock-reauth",
+          options: { publicKey: { challenge: "bW9jay1yZWF1dGg", rpId: location.hostname, timeout: 60_000, userVerification: "required" } },
+        } satisfies PasskeyChallenge);
       case "GET /api/account":
         return ok(this.account());
       case "POST /api/account/password":
+        if (this.passkeyOnly && !this.reauthHolds) return REAUTH_REQUIRED;
         return text(body, "current_password") === "wrong-password"
           ? fail(401, "invalid_credentials", "Wrong password.")
           : ok({});
-      case "PUT /api/account/passkey-only": {
-        const enabled = field(body, "enabled") === true;
-        if (enabled && this.passkeys.length === 0) return fail(409, "conflict", "Add a passkey first.");
-        this.passkeyOnly = enabled;
-        return ok(this.account());
-      }
+      case "PUT /api/account/passkey-only":
+        return this.reauthHolds ? this.setPasskeyOnly(field(body, "enabled") === true) : REAUTH_REQUIRED;
       case "GET /api/account/passkeys":
         return ok(this.passkeys);
       case "POST /api/account/passkeys/begin":
+        if (!this.reauthHolds) return REAUTH_REQUIRED;
         return ok({
           ceremony: "mock-register",
           options: {
@@ -263,6 +317,7 @@ class MockBackend implements SocketHost {
     if (passkey) {
       const id = Number(passkey[1]);
       if (method === "DELETE") {
+        if (!this.reauthHolds) return REAUTH_REQUIRED;
         if (this.passkeyOnly && this.passkeys.length === 1) {
           return fail(409, "conflict", "Turn off passkey-only sign-in before removing your last passkey.");
         }
@@ -274,6 +329,7 @@ class MockBackend implements SocketHost {
     }
     const device = /^\/api\/account\/(devices|sessions)\/(\d+)$/.exec(path);
     if (device && method === "DELETE") {
+      if (!this.reauthHolds) return REAUTH_REQUIRED;
       const id = Number(device[2]);
       if (device[1] === "devices") this.devices = this.devices.filter((d) => d.id !== id);
       else this.browsers = this.browsers.filter((b) => b.id !== id);
@@ -283,12 +339,15 @@ class MockBackend implements SocketHost {
     if (pairing) {
       const code = decodeURIComponent(pairing[1] ?? "").replace("-", "").toUpperCase();
       if (code !== PAIRING_CODE) return fail(404, "not_found", "No such pairing request.");
+      if (pairing[2] === "/approve" && !this.reauthHolds) return REAUTH_REQUIRED;
       const now = Date.now();
       return ok({
         code: "KX7-4MP",
         device_name: "MacBook Pro",
         platform: "macOS",
         ip: "100.64.0.2",
+        // Another network than this browser's, so the page shows its warning.
+        same_address: false,
         created_at: now - 2 * 60_000,
         expires_at: now + 8 * 60_000,
       } satisfies PairingInfo);
@@ -565,7 +624,7 @@ class MockBackend implements SocketHost {
   }
 
   private subscribed(socket: MockSocket): void {
-    socket.deliver({ type: "hello", protocol_version: 1, user: USER });
+    socket.deliver({ type: "hello", protocol_version: PROTOCOL_VERSION, user: USER });
     socket.deliver({ type: "sessions", sessions: [...this.sessions.values()] });
     socket.deliver({ type: "approvals", approvals: this.approvals });
     if (this.scenario === "reconnecting" && this.socketsOpened === 1) {

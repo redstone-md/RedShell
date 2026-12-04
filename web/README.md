@@ -57,7 +57,10 @@ server's address in a fake app. `?mock=<scenario>` starts from a particular stat
 | `diff`, `write`, `other`, `expiring` | An edit, a new file, a web fetch, and a request about to time out |
 | `answer-fails`, `remote-answer` | Answers that fail to send, or come from another device |
 
-In mock mode, /pair knows one code: `KX7-4MP`.
+In mock mode, /pair knows one code: `KX7-4MP`, from another network than the browser's. A
+signed-in scenario starts without a recent re-authentication, so adding or removing a passkey,
+passkey-only, approving a pairing and revoking a device ask "Confirm it's you" first (any
+password of 10 characters or more, or the passkey sheet) until the next five minutes are up.
 
 ## Icons and screenshots
 
