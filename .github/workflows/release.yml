@@ -247,8 +247,99 @@ jobs:
           name: ${{ matrix.name }}
           path: dist/*
 
+  server:
+    # redshell-server with the RedShell Remote PWA embedded: a tarball everywhere and a .deb
+    # (with the per-user systemd unit) on Linux. The aarch64 build is the one for a Raspberry Pi
+    # (64-bit Raspberry Pi OS). Linux builds run on 22.04 so the binaries need glibc 2.35.
+    needs: version
+    name: server (${{ matrix.name }})
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64
+            os: ubuntu-22.04
+            targets: x86_64-unknown-linux-gnu
+            deb-arch: amd64
+          - name: linux-aarch64
+            os: ubuntu-22.04-arm
+            targets: aarch64-unknown-linux-gnu
+            deb-arch: arm64
+          - name: macos-universal
+            os: macos-15-intel
+            targets: aarch64-apple-darwin x86_64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    env:
+      TARGETS: ${{ matrix.targets }}
+      BASE_NAME: redshell-server-${{ github.event.inputs.tag || github.ref_name }}-${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build the PWA
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+          test -f dist/index.html
+      - name: Rust toolchain (from rust-toolchain.toml)
+        shell: bash
+        run: |
+          rustup toolchain install || rustup show
+          rustup target add $TARGETS
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: server-${{ matrix.name }}
+      - name: Build
+        shell: bash
+        run: |
+          set -euo pipefail
+          for target in $TARGETS; do
+            cargo build --release --locked --target "$target" -p redshell-server
+          done
+          mkdir -p out
+          set -- $TARGETS
+          if [ $# -gt 1 ]; then
+            lipo -create $(printf 'target/%s/release/redshell-server ' "$@") -output out/redshell-server
+            lipo -info out/redshell-server
+          else
+            cp "target/$1/release/redshell-server" out/redshell-server
+          fi
+          # The PWA must be in the binary, not the placeholder page.
+          if ! grep -q "manifest.webmanifest" out/redshell-server; then
+            echo "::error::the PWA was not embedded"
+            exit 1
+          fi
+          out/redshell-server --version
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist "$BASE_NAME"
+          cp out/redshell-server README.md LICENSE CHANGELOG.md docs/REMOTE.md "$BASE_NAME/"
+          cp "packaging/server/redshell-server@.service" "$BASE_NAME/"
+          tar -czf "dist/$BASE_NAME.tar.gz" "$BASE_NAME"
+          if [ -n "${{ matrix.deb-arch }}" ]; then
+            scripts/package-server-deb.sh out/redshell-server "${TAG#v}" "${{ matrix.deb-arch }}" "dist/$BASE_NAME.deb"
+            dpkg-deb -I "dist/$BASE_NAME.deb" | head -5
+          fi
+          cd dist
+          for file in *; do
+            if command -v sha256sum >/dev/null; then sha256sum "$file"; else shasum -a 256 "$file"; fi > "$file.sha256"
+          done
+          ls -la
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: server-${{ matrix.name }}
+          path: dist/*
+
   publish:
-    needs: [version, build]
+    needs: [version, build, server]
     permissions:
       contents: write
     # Publish whatever built, so one stuck runner doesn't block a release; re-run
