@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::Router;
+use axum::extract::DefaultBodyLimit;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -25,6 +26,8 @@ pub fn router(sessions: Arc<Sessions>) -> Router {
     Router::new()
         .route("/claude/{session}/{token}", post(claude_hook))
         .route("/codex/{session}/{token}", post(codex_hook))
+        // PostToolUse carries the tool's whole response.
+        .layer(DefaultBodyLimit::max(32 << 20))
         .with_state(sessions)
 }
 

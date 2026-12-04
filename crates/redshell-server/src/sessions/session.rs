@@ -54,7 +54,21 @@ struct State {
 /// When output last came, and whether a list update for it is scheduled.
 struct Activity {
     at: AtomicI64,
-    flush_pending: AtomicBool,
+    flush_pending: Arc<AtomicBool>,
+}
+
+impl Activity {
+    /// Sends a session list update in a moment, unless one is on its way.
+    fn schedule_update(&self, ctx: &Ctx, session: &str) {
+        if !self.flush_pending.swap(true, Ordering::AcqRel) {
+            let (pending, bus, id) = (self.flush_pending.clone(), ctx.bus.clone(), session.to_owned());
+            ctx.runtime.spawn(async move {
+                tokio::time::sleep(ACTIVITY_DEBOUNCE).await;
+                pending.store(false, Ordering::Release);
+                bus.send(BusEvent::SessionChanged(id));
+            });
+        }
+    }
 }
 
 pub struct Session {
@@ -81,7 +95,7 @@ impl Session {
     ) -> anyhow::Result<Arc<Self>> {
         let hub = Arc::new(OutputHub::new());
         let now = now_ms();
-        let activity = Arc::new(Activity { at: AtomicI64::new(now), flush_pending: AtomicBool::new(false) });
+        let activity = Arc::new(Activity { at: AtomicI64::new(now), flush_pending: Arc::new(AtomicBool::new(false)) });
         let tap = Tap {
             session: id.clone(),
             hub: hub.clone(),
@@ -207,8 +221,9 @@ impl Session {
         }
         self.resize(cols, rows);
         self.activity.at.store(now_ms(), Ordering::Relaxed);
-        if submits {
-            // Agents without a prompt hook (Codex) go back to work when the user sends a line.
+        if submits && self.launch.agent.as_deref() != Some("claude") {
+            // Agents without a prompt hook (Codex) go back to work when the user sends a line;
+            // Claude Code says so itself (UserPromptSubmit).
             self.update_agent(|state, _| {
                 matches!(state, Some(AgentState::Finished | AgentState::NeedsInput | AgentState::Idle))
                     .then_some((AgentState::Working, None))
@@ -292,13 +307,14 @@ impl Session {
     fn on_event(&self, event: TerminalEvent) {
         match event {
             TerminalEvent::Wakeup => self.terminal.ack_wakeup(),
+            // Agents animate their titles: list updates for them are debounced like output.
             TerminalEvent::Title(title) => {
                 self.state.lock().title = Some(truncate(&title, 200));
-                self.changed();
+                self.activity.schedule_update(&self.ctx, &self.id);
             }
             TerminalEvent::ResetTitle => {
                 self.state.lock().title = None;
-                self.changed();
+                self.activity.schedule_update(&self.ctx, &self.id);
             }
             TerminalEvent::Cwd(cwd) => {
                 self.state.lock().cwd = Some(cwd);
@@ -369,14 +385,7 @@ impl SessionObserver for Tap {
         self.offset += bytes.len() as u64;
         self.hub.publish(Feed::Output { end: self.offset, bytes: Arc::from(bytes) });
         self.activity.at.store(now_ms(), Ordering::Relaxed);
-        if !self.activity.flush_pending.swap(true, Ordering::AcqRel) {
-            let (activity, bus, id) = (self.activity.clone(), self.ctx.bus.clone(), self.session.clone());
-            self.ctx.runtime.spawn(async move {
-                tokio::time::sleep(ACTIVITY_DEBOUNCE).await;
-                activity.flush_pending.store(false, Ordering::Release);
-                bus.send(BusEvent::SessionChanged(id));
-            });
-        }
+        self.activity.schedule_update(&self.ctx, &self.session);
     }
 
     fn on_bell(&mut self) {

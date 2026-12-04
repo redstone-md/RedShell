@@ -75,9 +75,10 @@ impl HookInput {
             "PostToolUse" | "PostToolUseFailure" | "UserPromptSubmit" => Effect::MovedOn(Some(AgentState::Working)),
             "Stop" => Effect::Finished(self.last_assistant_message.clone()),
             "Notification" => match self.notification_type.as_deref() {
-                // Already shown as an approval.
-                Some("permission_prompt") => Effect::Nothing,
-                Some("idle_prompt" | "elicitation_dialog" | "elicitation_url_dialog" | "agent_needs_input") => {
+                // Already shown as an approval; and a minute after a finished
+                // turn, which Stop reported.
+                Some("permission_prompt" | "idle_prompt") => Effect::Nothing,
+                Some("elicitation_dialog" | "elicitation_url_dialog" | "agent_needs_input") => {
                     Effect::NeedsInput(self.message.clone())
                 }
                 _ => Effect::Notify { title: self.title.clone(), body: self.message.clone() },
@@ -175,10 +176,14 @@ mod tests {
             Effect::Nothing
         );
         assert_eq!(
+            effect(json!({"hook_event_name": "Notification", "notification_type": "idle_prompt"})),
+            Effect::Nothing
+        );
+        assert_eq!(
             effect(
-                json!({"hook_event_name": "Notification", "notification_type": "idle_prompt", "message": "Waiting"})
+                json!({"hook_event_name": "Notification", "notification_type": "elicitation_dialog", "message": "Pick"})
             ),
-            Effect::NeedsInput(Some("Waiting".into()))
+            Effect::NeedsInput(Some("Pick".into()))
         );
     }
 
