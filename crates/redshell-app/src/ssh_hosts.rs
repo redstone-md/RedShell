@@ -338,7 +338,7 @@ fn startup_error(command: &str) -> Option<HostError> {
 
 /// The forwards of `forms` and what is wrong with each, including two
 /// listening on the same address and port.
-fn parse_forwards(forms: &[ForwardForm]) -> (Vec<PortForward>, Vec<HostError>) {
+pub fn parse_forwards(forms: &[ForwardForm]) -> (Vec<PortForward>, Vec<HostError>) {
     let mut forwards: Vec<PortForward> = Vec::new();
     let mut errors = Vec::new();
     for (index, form) in forms.iter().enumerate() {

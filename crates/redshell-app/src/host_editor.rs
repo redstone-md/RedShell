@@ -12,14 +12,15 @@ use gpui::{
 };
 use redshell_core::settings::{MultiplexerKind, SshHost};
 use redshell_ui::{
-    Button, ButtonSize, ButtonVariant, IconName, InputEvent, Menu, MenuEntry, Modal, Select, SelectOption, TextInput,
-    ThemeExt, key_hints, modal_footer, modal_header, section_label, setting_row, space,
+    Button, ButtonSize, ButtonVariant, IconName, InputEvent, Menu, MenuEntry, Modal, Select, SelectOption, Switch,
+    TextInput, ThemeExt, key_hints, modal_footer, modal_header, section_label, setting_row, space,
 };
 
 use redshell_app::secrets::Secrets;
 use zeroize::Zeroizing;
 
-use crate::ssh_hosts::{self, Field, ForwardForm, HostBook, HostError, HostForm, PasswordChange, Place, Source};
+use crate::forward_list::ForwardList;
+use crate::ssh_hosts::{self, Field, HostBook, HostError, HostForm, PasswordChange, Place, Source};
 use crate::state::AppState;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -53,11 +54,13 @@ enum Row {
     Input(Field),
     Password,
     InstallKey,
+    ForwardAgent,
     Multiplexer,
+    Forwards,
 }
 
 /// The form, top to bottom.
-const LAYOUT: [Row; 18] = [
+const LAYOUT: [Row; 21] = [
     Row::Section("Connection"),
     Row::Input(Field::Name),
     Row::Input(Field::Address),
@@ -68,6 +71,7 @@ const LAYOUT: [Row; 18] = [
     Row::Input(Field::KeyFile),
     Row::Password,
     Row::InstallKey,
+    Row::ForwardAgent,
     Row::Section("Organize"),
     Row::Input(Field::Group),
     Row::Input(Field::Tags),
@@ -76,6 +80,8 @@ const LAYOUT: [Row; 18] = [
     Row::Input(Field::AttachSession),
     Row::Input(Field::StartupCommand),
     Row::Input(Field::ExtraArgs),
+    Row::Section("Port forwarding"),
+    Row::Forwards,
 ];
 
 /// The host's password, as the Authentication section shows it.
@@ -115,7 +121,7 @@ pub struct HostEditor {
     inputs: Vec<(Field, Entity<TextInput>)>,
     multiplexer: Option<MultiplexerKind>,
     forward_agent: bool,
-    forwards: Vec<ForwardForm>,
+    forwards: Entity<ForwardList>,
     password: Entity<TextInput>,
     password_row: PasswordRow,
     errors: Vec<HostError>,
@@ -161,18 +167,20 @@ impl HostEditor {
         let password = cx.new(|cx| TextInput::new(cx).masked(true).placeholder("Password"));
         subs.push(cx.subscribe_in(&password, window, Self::on_password_input));
         Self::check_password(host.name, cx);
+        let focus = cx.focus_handle();
+        let forwards = cx.new(|cx| ForwardList::new(form.forwards.clone(), focus.clone(), window, cx));
         Self {
             book,
             source,
             inputs,
             multiplexer: form.multiplexer,
             forward_agent: form.forward_agent,
-            forwards: form.forwards.clone(),
+            forwards,
             password,
             password_row: PasswordRow::Checking,
             errors: Vec::new(),
             checked: false,
-            focus: cx.focus_handle(),
+            focus,
             group_menu: None,
             scroll: ScrollHandle::new(),
             _subs: subs,
@@ -201,8 +209,17 @@ impl HostEditor {
     /// Focuses the input of `field` and scrolls it into view.
     fn focus_field(&self, field: Field, window: &mut Window, cx: &App) {
         self.input(field).read(cx).focus(window);
-        if let Some(row) = LAYOUT.iter().position(|row| matches!(row, Row::Input(f) if *f == field)) {
-            self.scroll.scroll_to_item(row);
+        self.scroll_to(&Row::Input(field));
+    }
+
+    /// Scrolls the first row like `row` into view.
+    fn scroll_to(&self, row: &Row) {
+        let same = |other: &Row| match (row, other) {
+            (Row::Input(a), Row::Input(b)) => a == b,
+            _ => std::mem::discriminant(row) == std::mem::discriminant(other),
+        };
+        if let Some(at) = LAYOUT.iter().position(same) {
+            self.scroll.scroll_to_item(at);
         }
     }
 
@@ -210,7 +227,7 @@ impl HostEditor {
         let mut form = HostForm::default();
         form.multiplexer = self.multiplexer;
         form.forward_agent = self.forward_agent;
-        form.forwards = self.forwards.clone();
+        form.forwards = self.forwards.read(cx).forwards().to_vec();
         for (field, input) in &self.inputs {
             form.set(*field, input.read(cx).value());
         }
@@ -299,8 +316,11 @@ impl HostEditor {
         match ssh_hosts::save(cx, &self.book, &self.source, &form, password) {
             Ok(name) => cx.emit(HostEditorEvent::Saved { name, then }),
             Err(errors) => {
-                if let Some(Place::Field(field)) = errors.first().map(|e| e.place()) {
-                    self.focus_field(field, window, cx);
+                self.forwards.update(cx, |list, cx| list.show_errors(errors.clone(), window, cx));
+                match errors.first().map(|e| e.place()) {
+                    Some(Place::Field(field)) => self.focus_field(field, window, cx),
+                    Some(Place::Forward(..)) => self.scroll_to(&Row::Forwards),
+                    None => {}
                 }
                 self.errors = errors;
                 self.checked = true;
@@ -358,7 +378,9 @@ impl HostEditor {
             Row::Input(field) => self.field_row(*field, cx),
             Row::Password => self.password_row(cx),
             Row::InstallKey => self.install_key_row(cx),
+            Row::ForwardAgent => self.forward_agent_row(cx),
             Row::Multiplexer => self.multiplexer_row(cx),
+            Row::Forwards => div().pb(space::S2).child(self.forwards.clone()).into_any_element(),
         }
     }
 
@@ -487,6 +509,18 @@ impl HostEditor {
             .on_click(cx.listener(|this, _, window, cx| this.save(AfterSave::InstallKey, window, cx)));
         let description = Some("Adds your public key to its authorized_keys");
         setting_row("Install key on server", description, button, cx)
+    }
+
+    fn forward_agent_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let this = cx.entity().downgrade();
+        let switch = Switch::new("host-forward-agent", self.forward_agent).on_toggle(move |on, _, cx| {
+            this.update(cx, |this, cx| {
+                this.forward_agent = on;
+                cx.notify();
+            })
+            .ok();
+        });
+        setting_row("Forward agent", Some("The host can sign in elsewhere with your local keys"), switch, cx)
     }
 
     fn multiplexer_row(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -641,7 +675,7 @@ fn placeholder(field: Field, alias: &SshHost) -> String {
         Field::Tags => "eu, database",
         Field::AttachSession => "main",
         Field::StartupCommand => "cd /srv/app",
-        Field::ExtraArgs => "-o ForwardAgent=yes",
+        Field::ExtraArgs => "-o ServerAliveCountMax=3",
     };
     example.to_owned()
 }
