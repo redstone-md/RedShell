@@ -38,13 +38,13 @@ function signInError(error: Error | null): string | null {
 }
 
 interface PasswordFormProps {
-  /** Offer saved passkeys in the username field's suggestions. */
-  passkeyAutofill: boolean;
+  /** The server offers passkeys: they come first, and in the username field's suggestions. */
+  passkeys: boolean;
   onSignedIn: () => void;
   onUnreachable: () => void;
 }
 
-function PasswordForm({ passkeyAutofill, onSignedIn, onUnreachable }: PasswordFormProps) {
+function PasswordForm({ passkeys, onSignedIn, onUnreachable }: PasswordFormProps) {
   const api = useApi();
   const client = useQueryClient();
   const [username, setUsername] = useState("");
@@ -79,7 +79,7 @@ function PasswordForm({ passkeyAutofill, onSignedIn, onUnreachable }: PasswordFo
       <Field
         label="Username"
         name="username"
-        autoComplete={passkeyAutofill ? "username webauthn" : "username"}
+        autoComplete={passkeys ? "username webauthn" : "username"}
         autoCapitalize="none"
         autoCorrect="off"
         spellCheck={false}
@@ -97,7 +97,14 @@ function PasswordForm({ passkeyAutofill, onSignedIn, onUnreachable }: PasswordFo
         error={error ? <span className="tabular">{error}</span> : undefined}
         required
       />
-      <Button type="submit" size="large" className="mt-4" pending={signIn.isPending} disabled={remaining > 0}>
+      <Button
+        type="submit"
+        variant={passkeys ? "secondary" : "primary"}
+        size="large"
+        className="mt-4"
+        pending={signIn.isPending}
+        disabled={remaining > 0}
+      >
         Sign in
       </Button>
     </form>
@@ -175,7 +182,7 @@ export function SignIn() {
               </div>
             </>
           )}
-          <PasswordForm passkeyAutofill={passkeys} onSignedIn={done} onUnreachable={() => setUnreachable(true)} />
+          <PasswordForm passkeys={passkeys} onSignedIn={done} onUnreachable={() => setUnreachable(true)} />
         </div>
       </div>
     </div>
