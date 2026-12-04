@@ -65,8 +65,9 @@ pub async fn unsubscribe(
     found(app.store.remove_push_subscription(principal.user.id, &req.endpoint)?)
 }
 
-/// Sends a test message to one of the user's subscriptions and says how
-/// the push service took it.
+/// Sends a test message to one of the user's subscriptions and says
+/// whether the push service took it. Why it did not goes to the log only:
+/// the answer of a host the browser named is not repeated to the client.
 pub async fn test(
     State(app): State<Shared>,
     Extension(principal): Extension<Principal>,
@@ -76,7 +77,10 @@ pub async fn test(
     match app.push.test(subscription.ok_or_else(|| Failure::not_found("push subscription"))?).await {
         Delivery::Sent => Ok(Json(json!({}))),
         Delivery::Gone => Err(Failure::not_found("push subscription at its push service; subscribe again")),
-        Delivery::Failed(why) => Err(Failure::new(ErrorCode::Unavailable, format!("not delivered: {why}"))),
+        Delivery::Failed(why) => {
+            log::info!("a test push was not delivered: {why}");
+            Err(Failure::new(ErrorCode::Unavailable, "the push service did not take the test message"))
+        }
     }
 }
 

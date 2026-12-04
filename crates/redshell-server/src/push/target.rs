@@ -1,6 +1,8 @@
 //! Where push requests may go. A push endpoint comes from a browser, so it
 //! is input: the server only posts to `https` on the default port, to a
-//! host name (never an IP literal) that resolves to public addresses only.
+//! host name (never an IP literal) that resolves to public addresses only;
+//! IPv6 ranges that reach IPv4 addresses (6to4, Teredo, NAT64) count as
+//! not public, as the address inside may be private.
 //! Name resolution goes through [`PublicResolver`], so a name that
 //! resolves to a private address at sending time is refused too.
 
@@ -58,6 +60,9 @@ pub fn is_public(ip: IpAddr) -> bool {
                 || (s[0] & 0xffc0) == 0xfe80 // link-local
                 || (s[0] & 0xffc0) == 0xfec0 // site-local
                 || (s[0] == 0x2001 && s[1] == 0x0db8) // documentation
+                || (s[0] == 0x2001 && s[1] == 0) // Teredo, which tunnels to an IPv4 address
+                || s[0] == 0x2002 // 6to4, which embeds an IPv4 address
+                || s[..3] == [0x64, 0xff9b, 1] // local-use NAT64
                 || s[..5] == [0, 0, 0, 0, 0]) // IPv4-compatible and other reserved
         }
     }
@@ -141,6 +146,10 @@ mod tests {
             "fe80::1",
             "::ffff:10.0.0.1",
             "64:ff9b::a00:1",
+            "64:ff9b:1::8.8.8.8",
+            "2002:a00:1::1",
+            "2002:808:808::1",
+            "2001:0:4136:e378::1",
             "2001:db8::1",
         ] {
             assert!(!is_public(ip.parse().unwrap()), "{ip}");
