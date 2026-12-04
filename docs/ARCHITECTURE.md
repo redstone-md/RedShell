@@ -39,6 +39,12 @@ redshell-app ──► redshell-ui ──► redshell-theme (feature "gpui")
   straight from its reader thread into per-pane sinks, after replaying a `capture-pane` of the
   pane. In the app, `tmux_native` maps tmux windows to tabs and panes to `TerminalView`s built on
   `Terminal::external` (no PTY: input becomes `send-keys -H`, resizes `refresh-client -C`).
+* **Askpass** (remote `askpass`, app `askpass` and `secrets`): ssh processes RedShell starts for
+  a host get `SSH_ASKPASS` pointing at RedShell itself plus a per-process token, added at spawn
+  time (`SshProfile::piped` for background runs, `terminal_view` for tabs) and never saved in a
+  profile. Run by ssh, `main` becomes the helper and asks the app's `Broker` over loopback. Its
+  `Policy` (pure, unit-tested) decides between a secret from the keychain (`Secrets`), a refusal
+  and a question for the UI, delivered as `AskpassEvent`s.
 * **`Plugin` + `PluginHost`** (plugin): built-in and external plugins share one API, and
   actions flow back through a channel.
 * **Command table** (`commands.rs`): a single macro declares the GPUI actions, default keys,

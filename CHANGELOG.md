@@ -14,6 +14,8 @@ All notable changes to this project are documented here. The format follows
 - Hosts can be put in groups, which the sidebar lists them under and the host picker shows.
 - Editing a host from `~/.ssh/config` keeps the changes in RedShell and leaves the file alone;
   *Reset to ~/.ssh/config* drops them again.
+- RedShell asks for SSH passwords, key passphrases and new host keys itself and can remember
+  passwords and passphrases in the system keychain (`ssh.askpass`, OpenSSH 8.4 or newer).
 
 ## [0.0.2] - 2026-12-01
 

@@ -85,7 +85,10 @@ into a remote tmux or screen session. The session manager lists, attaches, creat
 sessions on this computer, on any SSH host and, on Windows, through a native tmux build or WSL. It
 lists a host in one connection and shows what it found last time while it asks again, and the
 sidebar's tmux section also lists the sessions on the SSH hosts you have tabs open on, checking each
-about once a minute.
+about once a minute. RedShell asks for passwords, key passphrases and new host keys in its
+own dialog and can remember them in the system keychain (Windows Credential Manager, the macOS
+keychain or the Secret Service on Linux); this needs OpenSSH 8.4 or newer, and older clients keep
+prompting in the terminal (see `ssh.askpass` in [docs/CONFIG.md](docs/CONFIG.md)).
 
 *Open tmux Session as Tabs…*, or *Open as tabs* in the manager, drives tmux through control
 mode (`tmux -C`) the way iTerm2 does: every tmux window becomes a RedShell tab and every pane a
@@ -93,7 +96,7 @@ native pane with its own scrollback, search and history. Splits follow tmux's la
 native pane splits it in tmux, and closing a tab asks whether to detach (the default) or kill the
 tmux window. After a restart RedShell attaches to the same sessions again, and if one has ended
 in the meantime it tells you instead of creating a new one. Native attach needs tmux 3.2 or newer,
-and over SSH it needs key or agent authentication.
+and over SSH it needs OpenSSH 8.4 or newer for password logins, or key or agent authentication.
 
 ![The tmux session manager with the local computer and three SSH hosts as targets, and three sessions with their windows](docs/screenshots/mux.png)
 

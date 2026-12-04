@@ -163,8 +163,9 @@ re-attached with `tmux -C attach-session -t =NAME`, which never creates it. Bind
 Closing a native tab asks *Detach* (default, also used when `safety.confirm_close_tab = "never"`)
 or *Kill window*. Sessions attached natively at exit are attached again on the next start, with
 every window as a tab and their current content. A session that no longer exists is reported and
-not created again. Requirements: tmux 3.2 or newer on the target, and for SSH hosts authentication that
-works without a prompt (keys, agent, `ControlMaster`), because the control client has no terminal.
+not created again. Requirements: tmux 3.2 or newer on the target, and for SSH hosts either `ssh.askpass`
+(below), which lets RedShell ask for passwords and new host keys, or authentication that works without a
+prompt (keys, agent, `ControlMaster`), because the control client has no terminal.
 
 ## `[ssh]`
 
@@ -173,6 +174,7 @@ works without a prompt (keys, agent, `ControlMaster`), because the control clien
 program = "ssh"            # any OpenSSH-compatible client
 import_ssh_config = true   # list Host entries from ~/.ssh/config
 keep_alive_secs = 30
+askpass = true             # RedShell answers ssh's password, passphrase and host key prompts
 
 [[ssh.hosts]]
 name = "prod"
@@ -197,6 +199,26 @@ file's options apply, and the fields set here are passed on top of them (`port`,
 `identity_file`, and `host` as `HostName`). `host` can then stay empty. Editing a host that is
 only in `~/.ssh/config` saves such an entry with just the fields you changed and leaves the file
 alone; *Reset to ~/.ssh/config* in its menu deletes the entry again.
+
+### Passwords and passphrases
+
+With `askpass` on, RedShell is the program ssh asks for passwords, key passphrases and new host
+keys (`SSH_ASKPASS`), so it can fill in what it remembers and ask in its own dialog instead of the
+terminal. Secrets you choose to remember are kept in the operating system's keychain, never in
+`config.toml`: Windows Credential Manager, the macOS login keychain, or the Secret Service (GNOME
+Keyring, KWallet) on Linux. Each is an item of service `RedShell` named `ssh-password:<host name>`
+or `ssh-passphrase:<key path>`. Without a keychain (no Secret Service running) nothing is remembered.
+
+A saved password is only given to the host it was saved for, never to a ProxyJump host on the
+way, and one the host refuses is not used again until you enter a new one. Background connections
+(the tmux listings in the sidebar, Paste Image uploads) use saved passwords and passphrases but
+never ask, and they skip keyboard-interactive logins such as one-time codes.
+
+This needs OpenSSH 8.4 or newer (`SSH_ASKPASS_REQUIRE`). Older clients, among them the OpenSSH
+8.1 that ships with Windows 10, keep prompting in the terminal and background connections need
+key or agent authentication; install a newer Win32-OpenSSH release and point `program` at it
+to get the dialogs. Only `ssh` processes RedShell starts for a host get the askpass setting: `ssh` or `git` run inside a local shell keep
+prompting in the terminal. `askpass = false` turns all of this off.
 
 ## `[agents]`
 
