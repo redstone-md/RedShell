@@ -27,6 +27,8 @@ use redshell_protocol::{
 use redshell_terminal::{ExternalFeed, ExternalIo, GridSize};
 use redshell_ui::{ActiveTheme, Badge, ListItem, MenuEntry, StyledExt as _};
 
+use redshell_history::SessionRecord;
+
 use super::*;
 use crate::servers::{Server, ServerChange, ServerState, Servers};
 use crate::terminal_view::ExternalBackend;
@@ -138,12 +140,13 @@ impl Workspace {
         self.tabs.iter().position(|tab| tab.views().iter().any(|v| v.read(cx).profile.id == id))
     }
 
-    /// A pane attached to `target`; `history` is the recording it
-    /// continues (a restored pane).
+    /// A pane attached to `target`; `restored` is the recording it
+    /// continues (a restored pane), whose title it has until the server
+    /// lists the session.
     pub(super) fn remote_view(
         &mut self,
         target: &SessionRef,
-        history: Option<SessionId>,
+        restored: Option<&SessionRecord>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<TerminalView> {
@@ -153,7 +156,11 @@ impl Workspace {
         let client = server.and_then(Server::client).cloned();
         let profile = LaunchProfile {
             id: target.profile_id(),
-            name: info.as_ref().map_or_else(|| "Server session".to_owned(), Server::session_title),
+            name: match (&info, restored) {
+                (Some(info), _) => Server::session_title(info),
+                (None, Some(record)) => record.title.clone(),
+                (None, None) => "Server session".to_owned(),
+            },
             kind: LaunchKind::Remote,
             description: match info.as_ref().and_then(|s| s.profile_name.clone()) {
                 Some(profile) => format!("{profile} on {server_name}"),
@@ -178,7 +185,7 @@ impl Workspace {
                 }
             }),
         };
-        let request = LaunchRequest { profile, session: history, prelude: None, read_only: false };
+        let request = LaunchRequest { profile, session: restored.map(|r| r.id), prelude: None, read_only: false };
         let view = cx.new(|cx| {
             let mut v = TerminalView::with_backend(request, Some(backend), window, cx);
             // The folder is the server's, so the title is too: no local `cwd`.

@@ -1018,7 +1018,7 @@ impl Workspace {
                     .map_or_else(|| record.profile.clone(), |client| client.reattach_profile(&mux.session));
                 LaunchRequest { profile, session: Some(record.id), prelude: None, read_only: false }
             }
-            PaneStep::Remote { record, target } => return self.remote_view(&target, Some(record.id), window, cx),
+            PaneStep::Remote { record, target } => return self.remote_view(&target, Some(&record), window, cx),
         };
         self.make_view(request, window, cx)
     }
