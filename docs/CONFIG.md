@@ -362,9 +362,9 @@ Read only by `redshell-server` from its own config directory; the desktop ignore
 | Key | Default | Notes |
 |---|---|---|
 | `listen` | `"127.0.0.1:4747"` | Address and port. A non-loopback address is refused unless `tls_cert` and `tls_key` are set. |
-| `public_url` | none | The HTTPS origin clients open, such as `https://box.tailnet.ts.net`. Used for the setup link and the Origin check. |
+| `public_url` | none | The HTTPS origin clients open, such as `https://box.tailnet.ts.net`. Used for the setup link and the Origin check: when it is https, browser requests from any other origin are refused. |
 | `tls_cert`, `tls_key` | none | PEM certificate chain and private key for built-in TLS. |
-| `trusted_proxies` | `[]` | Peer IP addresses whose `X-Forwarded-For` header names the real client (sign-in throttling and the audit log). Behind Tailscale Serve or cloudflared, set `["127.0.0.1", "::1"]`. |
+| `trusted_proxies` | `[]` | Peer IP addresses whose `X-Forwarded-For` header names the real client (sign-in throttling and the audit log). Behind Tailscale Serve or cloudflared on the same machine, `["127.0.0.1", "::1"]`, which is also what an empty list means with an https `public_url` and a loopback `listen` without TLS. |
 | `approval_timeout_secs` | `600` | How long an agent's permission request waits for an answer before the agent asks in its own terminal. |
 
 ## `[keybindings]`

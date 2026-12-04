@@ -69,7 +69,7 @@ mean the same thing. Unlike the desktop, a file that does not parse stops the se
 | Key | Default | Notes |
 |---|---|---|
 | `listen` | `"127.0.0.1:4747"` | Address and port. A non-loopback address is refused unless `tls_cert` and `tls_key` are set. |
-| `public_url` | none | The HTTPS origin clients open (`https://box.tailnet.ts.net`). The setup and pairing links use it, it is an allowed `Origin`, and passkeys need it. |
+| `public_url` | none | The HTTPS origin clients open (`https://box.tailnet.ts.net`). The setup and pairing links use it, browsers may only send requests from it (when it is https), it turns on HSTS, and passkeys need it. |
 | `tls_cert`, `tls_key` | none | PEM certificate chain and key for built-in TLS (rustls). |
 | `trusted_proxies` | `[]` | Peer addresses whose `X-Forwarded-For` names the real client, for sign-in throttling and the audit log. Empty with an https `public_url` and a loopback `listen` without TLS: `127.0.0.1` and `::1` (a TLS proxy on the same machine), which the log says at start. |
 | `approval_timeout_secs` | `600` | How long an agent's permission request waits for an answer before the agent asks in its terminal. |
@@ -408,7 +408,8 @@ fields that differ, which ssh layers over the file's own.
 - Bodies are at most 16 KiB on endpoints that need no sign-in and 64 KiB on the others (1 MiB
   for agent hooks, whose token is checked before the body is read). A client gets 10 seconds
   for a request's headers, also between requests on a kept-alive connection, and 10 for a TLS
-  handshake; at most 256 connections are open at once, WebSockets included.
+  handshake; at most 256 connections are open at once, WebSockets included. Built-in TLS offers
+  HTTP/1.1 only, so these timeouts hold for every client.
 - Every `/api` endpoint needs a sign-in except `/api/auth/info`, `/api/auth/sign-in`,
   `/api/auth/passkey/*`, `/api/setup`, and starting and polling a pairing request. Responses
   never include password or token hashes. The log carries no command lines of sessions (their
