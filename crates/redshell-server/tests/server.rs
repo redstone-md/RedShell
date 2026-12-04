@@ -1,0 +1,552 @@
+//! The server end to end: started on an ephemeral port with a temporary
+//! config directory, driven over real HTTP and WebSocket connections.
+//!
+//! Sessions run `sh` and fake agent scripts, so those tests are Unix only;
+//! Windows runs the auth and HTTP tests.
+
+// The WebSocket helpers serve the Unix-only session tests.
+#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
+
+use std::time::Duration;
+
+use futures_util::{SinkExt as _, StreamExt as _};
+use redshell_protocol::{ClientMessage, ServerMessage, SessionInfo, frame, unframe};
+use redshell_server::{RunningServer, ServerConfig};
+use reqwest::StatusCode;
+use reqwest::header::{HeaderMap, HeaderValue};
+use serde_json::{Value, json};
+use tokio_tungstenite::tungstenite::{self, Message, client::IntoClientRequest as _};
+
+const PASSWORD: &str = "a long passphrase";
+
+struct Harness {
+    dir: tempfile::TempDir,
+    server: RunningServer,
+    http: reqwest::Client,
+}
+
+type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+impl Harness {
+    async fn start(extra: &str) -> Self {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let dir = tempfile::tempdir().unwrap();
+        let config = format!(
+            "[server]\nlisten = \"127.0.0.1:0\"\napproval_timeout_secs = 5\n[ssh]\nimport_ssh_config = false\n\
+             [terminal]\nshell = \"/bin/sh\"\nshell_integration = false\n{extra}"
+        );
+        std::fs::write(dir.path().join("config.toml"), config).unwrap();
+        let server = RunningServer::start(ServerConfig::load(dir.path()).unwrap()).await.unwrap();
+        Self { dir, server, http: reqwest::Client::new() }
+    }
+
+    fn origin(&self) -> String {
+        format!("http://{}", self.server.addr)
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("{}{path}", self.origin())
+    }
+
+    fn post(&self, path: &str, body: Value) -> reqwest::RequestBuilder {
+        self.http.post(self.url(path)).header("origin", self.origin()).json(&body)
+    }
+
+    /// Creates the account through the setup link; returns the cookie.
+    async fn setup(&self) -> String {
+        let link = self.server.setup_link().unwrap().expect("no account yet");
+        let code = link.split("code=").nth(1).unwrap();
+        let res = self
+            .post("/api/setup", json!({"code": code, "username": "me", "password": PASSWORD}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        cookie(res.headers()).expect("setup signs the browser in")
+    }
+
+    async fn device_token(&self) -> String {
+        let body = json!({"username": "me", "password": PASSWORD, "device_name": "test"});
+        let res: Value = self.post("/api/auth/sign-in", body).send().await.unwrap().json().await.unwrap();
+        res["device_token"].as_str().unwrap().to_owned()
+    }
+
+    async fn create(&self, token: &str, body: Value) -> SessionInfo {
+        let res = self.http.post(self.url("/api/sessions")).bearer_auth(token).json(&body).send().await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK, "{}", res.text().await.unwrap());
+        res.json().await.unwrap()
+    }
+
+    async fn ws(&self, token: &str) -> Ws {
+        let mut req = format!("ws://{}/api/ws", self.server.addr).into_client_request().unwrap();
+        req.headers_mut().insert("authorization", HeaderValue::from_str(&format!("Bearer {token}")).unwrap());
+        let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+        assert!(matches!(next(&mut ws).await, Event::Json(ServerMessage::Hello { .. })));
+        ws
+    }
+}
+
+/// The session cookie a response sets, checking its flags.
+fn cookie(headers: &HeaderMap) -> Option<String> {
+    let set = headers.get("set-cookie")?.to_str().unwrap();
+    for flag in ["HttpOnly", "Secure", "SameSite=Strict", "Path=/"] {
+        assert!(set.contains(flag), "{set}");
+    }
+    let value = set.strip_prefix("__Host-redshell-session=")?.split(';').next()?;
+    Some(value.to_owned())
+}
+
+#[expect(clippy::large_enum_variant, reason = "short-lived test values")]
+enum Event {
+    Json(ServerMessage),
+    /// Output bytes of an attached session.
+    Output(Vec<u8>),
+    Closed,
+}
+
+async fn next(ws: &mut Ws) -> Event {
+    loop {
+        let message = tokio::time::timeout(Duration::from_secs(10), ws.next()).await.expect("no message in 10 s");
+        return match message {
+            Some(Ok(Message::Text(text))) => Event::Json(serde_json::from_str(&text).unwrap()),
+            Some(Ok(Message::Binary(bytes))) => {
+                let (_channel, data) = unframe(&bytes).unwrap();
+                Event::Output(data.to_vec())
+            }
+            Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_))) => continue,
+            Some(Ok(Message::Close(_)) | Err(_)) | None => Event::Closed,
+        };
+    }
+}
+
+async fn send(ws: &mut Ws, message: ClientMessage) {
+    ws.send(Message::text(serde_json::to_string(&message).unwrap())).await.unwrap();
+}
+
+/// Reads until `wanted` returns something, collecting output on the way.
+async fn until<T>(ws: &mut Ws, output: &mut Vec<u8>, mut wanted: impl FnMut(&Event, &[u8]) -> Option<T>) -> T {
+    loop {
+        let event = next(ws).await;
+        if let Event::Output(data) = &event {
+            output.extend_from_slice(data);
+        }
+        if let Some(found) = wanted(&event, output) {
+            return found;
+        }
+        assert!(!matches!(event, Event::Closed), "the socket closed");
+    }
+}
+
+/// Reads until the output collected so far shows `needle`.
+async fn output_with(ws: &mut Ws, output: &mut Vec<u8>, needle: &str) {
+    if !contains(output, needle) {
+        until(ws, output, |_, out| contains(out, needle).then_some(())).await;
+    }
+}
+
+fn contains(haystack: &[u8], needle: &str) -> bool {
+    haystack.windows(needle.len()).any(|w| w == needle.as_bytes())
+}
+
+#[tokio::test]
+async fn setup_creates_the_first_account_once() {
+    let h = Harness::start("").await;
+    let info: Value = h.http.get(h.url("/api/auth/info")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(info["setup_required"], true);
+    assert_eq!(info["min_password_length"], 10);
+    assert!(h.server.setup_link().unwrap().unwrap().starts_with(&h.origin()));
+
+    let wrong =
+        h.post("/api/setup", json!({"code": "guess", "username": "me", "password": PASSWORD})).send().await.unwrap();
+    assert_eq!(wrong.status(), StatusCode::FORBIDDEN);
+    let cookie = h.setup().await;
+
+    let me: Value = h
+        .http
+        .get(h.url("/api/auth/me"))
+        .header("cookie", format!("__Host-redshell-session={cookie}"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(me["username"], "me");
+    let info: Value = h.http.get(h.url("/api/auth/info")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(info["setup_required"], false);
+    assert!(h.server.setup_link().unwrap().is_none());
+}
+
+#[tokio::test]
+async fn sign_in_fails_alike_and_backs_off() {
+    let h = Harness::start("").await;
+    h.setup().await;
+    let attempt = |user: &str| h.post("/api/auth/sign-in", json!({"username": user, "password": "wrong password"}));
+    let unknown = attempt("ghost").send().await.unwrap();
+    let wrong = attempt("me").send().await.unwrap();
+    assert_eq!((unknown.status(), wrong.status()), (StatusCode::UNAUTHORIZED, StatusCode::UNAUTHORIZED));
+    assert_eq!(unknown.text().await.unwrap(), wrong.text().await.unwrap(), "no hint whether the user exists");
+    assert_eq!(attempt("me").send().await.unwrap().status(), StatusCode::UNAUTHORIZED);
+    let throttled = attempt("me").send().await.unwrap();
+    assert_eq!(throttled.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(throttled.headers().contains_key("retry-after"));
+    let body: Value = throttled.json().await.unwrap();
+    assert_eq!(body["code"], "rate_limited");
+    // Even the right password waits now.
+    let right = h.post("/api/auth/sign-in", json!({"username": "me", "password": PASSWORD})).send().await.unwrap();
+    assert_eq!(right.status(), StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+async fn browser_requests_need_our_origin() {
+    let h = Harness::start("").await;
+    let cookie = format!("__Host-redshell-session={}", h.setup().await);
+    let create = |origin: Option<&str>| {
+        let mut req = h.http.post(h.url("/api/auth/sign-out")).header("cookie", &cookie).json(&json!({}));
+        if let Some(origin) = origin {
+            req = req.header("origin", origin);
+        }
+        req
+    };
+    assert_eq!(create(Some("https://evil.example")).send().await.unwrap().status(), StatusCode::FORBIDDEN);
+    assert_eq!(create(None).send().await.unwrap().status(), StatusCode::FORBIDDEN);
+    let mut req = format!("ws://{}/api/ws", h.server.addr).into_client_request().unwrap();
+    req.headers_mut().insert("cookie", HeaderValue::from_str(&cookie).unwrap());
+    req.headers_mut().insert("origin", HeaderValue::from_static("https://evil.example"));
+    match tokio_tungstenite::connect_async(req).await {
+        Err(tungstenite::Error::Http(res)) => assert_eq!(res.status(), 403),
+        other => panic!("cross-site WebSocket accepted: {:?}", other.map(|_| ())),
+    }
+    let ok = create(Some(&h.origin())).send().await.unwrap();
+    assert_eq!(ok.status(), StatusCode::OK);
+    assert!(ok.headers().get("set-cookie").unwrap().to_str().unwrap().contains("Max-Age=0"), "sign-out clears it");
+    let after = h.http.get(h.url("/api/auth/me")).header("cookie", &cookie).send().await.unwrap();
+    assert_eq!(after.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn device_tokens_until_revoked() {
+    let h = Harness::start("").await;
+    h.setup().await;
+    let token = h.device_token().await;
+    assert_eq!(h.http.get(h.url("/api/sessions")).send().await.unwrap().status(), StatusCode::UNAUTHORIZED);
+    let devices: Value =
+        h.http.get(h.url("/api/account/devices")).bearer_auth(&token).send().await.unwrap().json().await.unwrap();
+    assert_eq!((devices[0]["name"].as_str(), devices[0]["current"].as_bool()), (Some("test"), Some(true)));
+    let id = devices[0]["id"].as_i64().unwrap();
+
+    let mut ws = h.ws(&token).await;
+    let other = h.device_token().await;
+    let revoke = h.http.delete(h.url(&format!("/api/account/devices/{id}"))).bearer_auth(&other).send().await.unwrap();
+    assert_eq!(revoke.status(), StatusCode::OK);
+    assert!(matches!(next(&mut ws).await, Event::Closed), "a revoked device's socket closes");
+    assert_eq!(
+        h.http.get(h.url("/api/sessions")).bearer_auth(&token).send().await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn static_pages_carry_security_headers() {
+    let h = Harness::start("").await;
+    for path in ["/", "/sessions/abc"] {
+        let res = h.http.get(h.url(path)).send().await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK, "{path}");
+        let headers = res.headers();
+        assert_eq!(headers["x-frame-options"], "DENY");
+        assert_eq!(headers["referrer-policy"], "no-referrer");
+        assert_eq!(headers["x-content-type-options"], "nosniff");
+        assert_eq!(headers["cache-control"], "no-cache");
+        assert!(headers["content-security-policy"].to_str().unwrap().contains("script-src 'self';"));
+        assert!(headers["content-type"].to_str().unwrap().starts_with("text/html"));
+    }
+    assert_eq!(h.http.get(h.url("/missing.js")).send().await.unwrap().status(), StatusCode::NOT_FOUND);
+    let api = h.http.get(h.url("/api/nope")).send().await.unwrap();
+    assert_eq!(api.status(), StatusCode::NOT_FOUND);
+    assert_eq!(api.json::<Value>().await.unwrap()["code"], "not_found");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sessions_stream_to_late_joiners_and_follow_the_typist() {
+    let h = Harness::start("").await;
+    h.setup().await;
+    let token = h.device_token().await;
+    let script = "printf hi; read line; echo \"got:$line\"; sleep 5";
+    let session = h.create(&token, json!({"command": ["sh", "-c", script], "cols": 80, "rows": 24})).await;
+    assert_eq!(session.kind, redshell_protocol::SessionKind::Command);
+
+    let mut first = h.ws(&token).await;
+    send(&mut first, ClientMessage::Attach { session: session.id.clone(), cols: 80, rows: 24 }).await;
+    let mut out1 = Vec::new();
+    let (channel, data) = until(&mut first, &mut out1, |e, _| match e {
+        Event::Json(ServerMessage::Attached { channel, snapshot, .. }) => Some((*channel, snapshot.data.clone())),
+        _ => None,
+    })
+    .await;
+    out1.extend_from_slice(data.as_bytes());
+    output_with(&mut first, &mut out1, "hi").await;
+
+    // A late joiner gets the screen as a snapshot.
+    let mut second = h.ws(&token).await;
+    send(&mut second, ClientMessage::Attach { session: session.id.clone(), cols: 100, rows: 30 }).await;
+    let mut out2 = Vec::new();
+    let (channel2, snapshot) = until(&mut second, &mut out2, |e, _| match e {
+        Event::Json(ServerMessage::Attached { channel, snapshot, session }) => {
+            Some((*channel, (snapshot.clone(), session.cols)))
+        }
+        _ => None,
+    })
+    .await;
+    assert!(snapshot.0.data.contains("hi"), "{:?}", snapshot.0.data);
+    assert_eq!((snapshot.0.cols, snapshot.1), (80, 80), "the first client still sizes it");
+
+    // Typing from the second client sizes the session to it; both see the output.
+    second.send(Message::binary(frame(channel2, b"abc\r"))).await.unwrap();
+    until(&mut first, &mut out1, |e, _| {
+        matches!(e, Event::Json(ServerMessage::Resized { cols: 100, rows: 30, .. })).then_some(())
+    })
+    .await;
+    output_with(&mut first, &mut out1, "got:abc").await;
+    output_with(&mut second, &mut out2, "got:abc").await;
+    let list: Vec<SessionInfo> =
+        h.http.get(h.url("/api/sessions")).bearer_auth(&token).send().await.unwrap().json().await.unwrap();
+    assert_eq!((list[0].cols, list[0].rows), (100, 30));
+
+    // The first client resizes; it does not own the size, so nothing changes.
+    send(&mut first, ClientMessage::Resize { channel, cols: 60, rows: 20 }).await;
+    send(&mut first, ClientMessage::Input { channel, data: String::new() }).await;
+    until(&mut second, &mut out2, |e, _| {
+        matches!(e, Event::Json(ServerMessage::Resized { cols: 60, rows: 20, .. })).then_some(())
+    })
+    .await;
+
+    let killed =
+        h.http.delete(h.url(&format!("/api/sessions/{}", session.id))).bearer_auth(&token).send().await.unwrap();
+    assert_eq!(killed.status(), StatusCode::OK);
+    until(&mut first, &mut out1, |e, _| matches!(e, Event::Json(ServerMessage::Detached { .. })).then_some(())).await;
+    let list: Vec<SessionInfo> =
+        h.http.get(h.url("/api/sessions")).bearer_auth(&token).send().await.unwrap().json().await.unwrap();
+    assert!(list.is_empty());
+}
+
+/// Reads until `needle` shows in the output or in a snapshot; returns
+/// whether a snapshot (a resync) came on the way.
+async fn seen_with_resync(ws: &mut Ws, needle: &str) -> bool {
+    let mut out = Vec::new();
+    let mut resynced = false;
+    until(ws, &mut out, |e, out| {
+        if let Event::Json(ServerMessage::Snapshot { snapshot, .. }) = e {
+            resynced = true;
+            if snapshot.data.contains(needle) {
+                return Some(());
+            }
+        }
+        contains(&out[out.len().saturating_sub(64 * 1024)..], needle).then_some(())
+    })
+    .await;
+    resynced
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_slow_client_blocks_nobody_and_resyncs() {
+    let h = Harness::start("").await;
+    h.setup().await;
+    let token = h.device_token().await;
+    let flood = "read go; head -c 40000000 /dev/zero | tr '\\0' x; echo; echo END-MARK; sleep 10";
+    let session = h.create(&token, json!({"command": ["sh", "-c", flood]})).await;
+    let attach = ClientMessage::Attach { session: session.id.clone(), cols: 80, rows: 24 };
+    let mut slow = h.ws(&token).await;
+    send(&mut slow, attach.clone()).await;
+    let mut fast = h.ws(&token).await;
+    send(&mut fast, attach).await;
+    let mut out = Vec::new();
+    let channel = until(&mut fast, &mut out, |e, _| match e {
+        Event::Json(ServerMessage::Attached { channel, .. }) => Some(*channel),
+        _ => None,
+    })
+    .await;
+    send(&mut fast, ClientMessage::Input { channel, data: "\r".into() }).await;
+    // The other client keeps up while `slow` reads nothing at all.
+    tokio::time::timeout(Duration::from_secs(60), seen_with_resync(&mut fast, "END-MARK")).await.unwrap();
+    assert!(seen_with_resync(&mut slow, "END-MARK").await, "the slow client was resynced");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sessions_outlive_clients_and_report_exit() {
+    let h = Harness::start("").await;
+    h.setup().await;
+    let token = h.device_token().await;
+    let mut ws = h.ws(&token).await;
+    send(&mut ws, ClientMessage::Subscribe { sessions: true, events: true }).await;
+    let session = h.create(&token, json!({"command": ["sh", "-c", "printf 'done\\a'; exit 3"], "name": "job"})).await;
+    let mut out = Vec::new();
+    let exited = until(&mut ws, &mut out, |e, _| match e {
+        Event::Json(ServerMessage::SessionUpdated { session: s }) if s.id == session.id && s.exit.is_some() => {
+            Some(s.clone())
+        }
+        _ => None,
+    })
+    .await;
+    assert_eq!(exited.exit.unwrap().code, Some(3));
+    assert_eq!(exited.name.as_deref(), Some("job"));
+    drop(ws);
+    // Still listed, with its final screen, until killed.
+    let mut late = h.ws(&token).await;
+    send(&mut late, ClientMessage::Attach { session: session.id.clone(), cols: 80, rows: 24 }).await;
+    let data = until(&mut late, &mut out, |e, _| match e {
+        Event::Json(ServerMessage::Attached { snapshot, .. }) => Some(snapshot.data.clone()),
+        _ => None,
+    })
+    .await;
+    assert!(data.contains("done"));
+}
+
+/// Attaches to a session and reads until its screen shows `needle`.
+#[cfg(unix)]
+async fn screen_with(h: &Harness, token: &str, session: &str, needle: &str) -> String {
+    let mut ws = h.ws(token).await;
+    send(&mut ws, ClientMessage::Attach { session: session.into(), cols: 1000, rows: 24 }).await;
+    let mut out = Vec::new();
+    until(&mut ws, &mut out, |e, out| match e {
+        Event::Json(ServerMessage::Attached { snapshot, .. }) if snapshot.data.contains(needle) => {
+            Some(snapshot.data.clone())
+        }
+        _ => contains(out, needle).then(|| String::from_utf8_lossy(out).into_owned()),
+    })
+    .await
+}
+
+/// A fake agent: prints its arguments and hook URL, then waits.
+#[cfg(unix)]
+fn fake_agent(dir: &std::path::Path, name: &str) -> String {
+    use std::os::unix::fs::PermissionsExt as _;
+    let path = dir.join(name);
+    std::fs::write(&path, "#!/bin/sh\nprintf 'ARGS=%s URL=%s END\\n' \"$*\" \"$REDSHELL_HOOK_URL\"\nsleep 30\n")
+        .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path.display().to_string()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn claude_permission_requests_wait_for_a_client() {
+    let bin = tempfile::tempdir().unwrap();
+    let claude = fake_agent(bin.path(), "claude");
+    let h = Harness::start(&format!(
+        "[[agents.custom]]\nid = \"claude\"\nname = \"Claude Code\"\ncommand = \"{claude}\"\n"
+    ))
+    .await;
+    h.setup().await;
+    let token = h.device_token().await;
+    let mut ws = h.ws(&token).await;
+    send(&mut ws, ClientMessage::Subscribe { sessions: false, events: true }).await;
+    let session = h.create(&token, json!({"profile": "agent:claude"})).await;
+    assert_eq!(session.agent.as_deref(), Some("claude"));
+
+    let settings_file = h.dir.path().join(format!("run/claude-{}.json", session.id));
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        assert_eq!(std::fs::metadata(&settings_file).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    let settings: Value = serde_json::from_str(&std::fs::read_to_string(&settings_file).unwrap()).unwrap();
+    let hook_url = settings["hooks"]["PermissionRequest"][0]["hooks"][0]["url"].as_str().unwrap().to_owned();
+    assert!(hook_url.starts_with(&format!("http://{}/claude/{}/", h.server.hook_addr, session.id)));
+
+    let request = json!({
+        "session_id": "abc", "cwd": "/tmp", "hook_event_name": "PermissionRequest", "tool_name": "Bash",
+        "tool_input": {"command": "mkdir zz_probe", "description": "Make a folder"},
+        "permission_suggestions": [{"type": "addRules", "rules": [{"toolName": "Bash", "ruleContent": "mkdir:*"}], "behavior": "allow", "destination": "localSettings"}]
+    });
+    let http = h.http.clone();
+    let (url, body) = (hook_url.clone(), request.clone());
+    let held = tokio::spawn(async move { http.post(url).json(&body).send().await.unwrap().text().await.unwrap() });
+
+    let mut out = Vec::new();
+    let approval = until(&mut ws, &mut out, |e, _| match e {
+        Event::Json(ServerMessage::ApprovalRequested { approval }) => Some(approval.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!((approval.tool.as_str(), approval.summary.as_str()), ("Bash", "mkdir zz_probe"));
+    assert_eq!(approval.description.as_deref(), Some("Make a folder"));
+    assert!(approval.permission_suggestions.is_some());
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!held.is_finished(), "the hook waits for an answer");
+    let decision = redshell_protocol::ApprovalDecision::Allow;
+    send(&mut ws, ClientMessage::Approve { approval: approval.id.clone(), decision, message: None }).await;
+    let reply: Value = serde_json::from_str(&held.await.unwrap()).unwrap();
+    assert_eq!(reply["hookSpecificOutput"]["hookEventName"], "PermissionRequest");
+    assert_eq!(reply["hookSpecificOutput"]["decision"]["behavior"], "allow");
+    let answered_by = until(&mut ws, &mut out, |e, _| match e {
+        Event::Json(ServerMessage::ApprovalResolved { answered_by, .. }) => Some(answered_by.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(answered_by.as_deref(), Some("test"));
+
+    // Answered in Claude's own dialog: the next hook settles the held request with no decision.
+    let (http, url, body) = (h.http.clone(), hook_url.clone(), request.clone());
+    let held = tokio::spawn(async move { http.post(url).json(&body).send().await.unwrap().text().await.unwrap() });
+    until(&mut ws, &mut out, |e, _| matches!(e, Event::Json(ServerMessage::ApprovalRequested { .. })).then_some(()))
+        .await;
+    let post_tool =
+        json!({"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": {}, "tool_response": {}});
+    assert_eq!(h.http.post(&hook_url).json(&post_tool).send().await.unwrap().status(), StatusCode::OK);
+    assert_eq!(held.await.unwrap(), "", "no decision: Claude keeps its own answer");
+    let by = until(&mut ws, &mut out, |e, _| match e {
+        Event::Json(ServerMessage::ApprovalResolved { answered_by, .. }) => Some(answered_by.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(by.as_deref(), Some("terminal"));
+
+    let stop = json!({"hook_event_name": "Stop", "last_assistant_message": "All done."});
+    h.http.post(&hook_url).json(&stop).send().await.unwrap();
+    let finished = until(&mut ws, &mut out, |e, _| match e {
+        Event::Json(ServerMessage::Event { event }) if event.kind == redshell_protocol::EventKind::Finished => {
+            Some(event.clone())
+        }
+        _ => None,
+    })
+    .await;
+    assert_eq!(finished.body.as_deref(), Some("All done."));
+
+    // A wrong token, and the public port, know nothing of hooks.
+    let wrong = hook_url.rsplit_once('/').unwrap().0.to_owned() + "/wrong-token";
+    assert_eq!(h.http.post(&wrong).json(&stop).send().await.unwrap().status(), StatusCode::NOT_FOUND);
+    let path = hook_url.split_once(&h.server.hook_addr.to_string()).unwrap().1;
+    let public = h.http.post(h.url(path)).json(&request).send().await.unwrap();
+    assert_eq!(public.status(), StatusCode::METHOD_NOT_ALLOWED);
+
+    // Killing the session removes its settings file.
+    h.http.delete(h.url(&format!("/api/sessions/{}", session.id))).bearer_auth(&token).send().await.unwrap();
+    assert!(!settings_file.exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn codex_turns_finish_through_notify() {
+    let bin = tempfile::tempdir().unwrap();
+    let codex = fake_agent(bin.path(), "codex");
+    let h =
+        Harness::start(&format!("[[agents.custom]]\nid = \"codex\"\nname = \"Codex\"\ncommand = \"{codex}\"\n")).await;
+    h.setup().await;
+    let token = h.device_token().await;
+    let session = h.create(&token, json!({"profile": "agent:codex", "cols": 1000})).await;
+    let screen = screen_with(&h, &token, &session.id, " END").await;
+    let line = screen.lines().find(|l| l.contains(" END")).unwrap();
+    assert!(line.contains("ARGS=-c notify=["), "{line}");
+    assert!(line.contains("\"hook\",\"codex\"]"), "{line}");
+    let url = line.split("URL=").nth(1).unwrap().split(' ').next().unwrap();
+    assert!(url.starts_with(&format!("http://{}/codex/{}/", h.server.hook_addr, session.id)));
+
+    let payload = json!({"type": "agent-turn-complete", "last-assistant-message": "Patched it.", "thread-id": "t"});
+    redshell_server::post_notify(url, payload.to_string()).await.unwrap();
+    let list: Vec<SessionInfo> =
+        h.http.get(h.url("/api/sessions")).bearer_auth(&token).send().await.unwrap().json().await.unwrap();
+    assert_eq!(list[0].agent_state, Some(redshell_protocol::AgentState::Finished));
+    assert_eq!(list[0].last_message.as_deref(), Some("Patched it."));
+}

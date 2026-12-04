@@ -1,0 +1,54 @@
+[package]
+name = "redshell-server"
+description = "Headless RedShell: server-owned terminal sessions for the desktop and the RedShell Remote PWA."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "redshell-server"
+path = "src/main.rs"
+
+[dependencies]
+redshell-core.workspace = true
+redshell-terminal.workspace = true
+redshell-agents.workspace = true
+redshell-remote.workspace = true
+redshell-protocol.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true
+parking_lot.workspace = true
+crossbeam-channel.workspace = true
+log.workspace = true
+env_logger.workspace = true
+dirs.workspace = true
+uuid.workspace = true
+
+axum = { version = "0.8", features = ["ws"] }
+# TLS through rustls with ring: no OpenSSL and no C toolchain for cross builds.
+axum-server = { version = "0.9", features = ["tls-rustls-ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
+tower-http = { version = "0.6", features = ["set-header"] }
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+rust-embed = { version = "8", features = ["debug-embed", "interpolate-folder-path", "mime-guess"] }
+argon2 = "0.5"
+rand_core = { version = "0.6", features = ["getrandom"] }
+sha2 = "0.10"
+base64 = "0.22"
+clap = { version = "4", features = ["derive", "env"] }
+rpassword = "7"
+
+[dev-dependencies]
+tempfile.workspace = true
+reqwest = { version = "0.12", default-features = false, features = ["json"] }
+tokio-tungstenite = "0.29"

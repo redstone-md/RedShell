@@ -1,0 +1,185 @@
+//! Request checks: who the client is, whether a browser request comes from
+//! our own pages, and who is signed in.
+//!
+//! **Origin.** A state-changing request (anything but GET, HEAD and
+//! OPTIONS) and the WebSocket upgrade must, when they carry an `Origin`,
+//! come from `public_url` or from the host the request was sent to (with
+//! `https`, or `http` when the server has no TLS of its own). Browsers send
+//! `Origin` on all of these, so a missing one with a session cookie is
+//! refused as well; clients that are not browsers (the desktop, scripts)
+//! send none and authenticate with a bearer token.
+
+use std::net::{IpAddr, SocketAddr};
+
+use axum::extract::{ConnectInfo, FromRequestParts, Request, State};
+use axum::http::request::Parts;
+use axum::http::{HeaderMap, HeaderValue, Method, header};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+
+use super::Shared;
+use super::error::Failure;
+use crate::auth::{COOKIE, Client, SESSION_TTL};
+use crate::config::ServerConfig;
+
+impl FromRequestParts<Shared> for Client {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, app: &Shared) -> Result<Self, Self::Rejection> {
+        Ok(client(&app.config, parts))
+    }
+}
+
+/// The client's address: the peer, or what `X-Forwarded-For` says when the
+/// peer is a trusted proxy (the rightmost address no trusted proxy added).
+pub fn client(config: &ServerConfig, parts: &Parts) -> Client {
+    let peer = parts.extensions.get::<ConnectInfo<SocketAddr>>().map(|c| c.0.ip());
+    let mut ip = peer.unwrap_or(IpAddr::from([0, 0, 0, 0]));
+    if config.trusted_proxies.contains(&ip) {
+        let forwarded = parts.headers.get_all("x-forwarded-for").iter().filter_map(|v| v.to_str().ok());
+        let hops: Vec<IpAddr> = forwarded.flat_map(|v| v.split(',')).filter_map(|h| h.trim().parse().ok()).collect();
+        if let Some(real) = hops.iter().rev().find(|h| !config.trusted_proxies.contains(h)) {
+            ip = *real;
+        }
+    }
+    let user_agent =
+        parts.headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).map(|ua| ua.chars().take(200).collect());
+    Client { ip: ip.to_string(), user_agent }
+}
+
+/// Refuses cross-site state changes; see the module docs.
+pub async fn check_origin(State(app): State<Shared>, req: Request, next: Next) -> Response {
+    let upgrade = req.headers().get(header::UPGRADE).is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"websocket"));
+    let changes_state = !matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS);
+    if changes_state || upgrade {
+        let host =
+            req.headers().get(header::HOST).and_then(|h| h.to_str().ok()).or(req.uri().authority().map(|a| a.as_str()));
+        match req.headers().get(header::ORIGIN).map(|o| o.to_str().unwrap_or_default()) {
+            Some(origin) if !origin_allowed(&app.config, origin, host) => {
+                return Failure::forbidden("this request comes from another site").into_response();
+            }
+            None if session_cookie(req.headers()).is_some() => {
+                return Failure::forbidden("a browser request without an Origin").into_response();
+            }
+            _ => {}
+        }
+    }
+    next.run(req).await
+}
+
+fn origin_allowed(config: &ServerConfig, origin: &str, host: Option<&str>) -> bool {
+    let origin = origin.to_ascii_lowercase();
+    if config.public_origin.as_deref() == Some(origin.as_str()) {
+        return true;
+    }
+    let Some(host) = host.map(str::to_ascii_lowercase) else { return false };
+    let same_host = |scheme: &str| crate::config::origin_of(&format!("{scheme}://{host}")).is_ok_and(|o| o == origin);
+    same_host("https") || (config.tls.is_none() && same_host("http"))
+}
+
+/// Lets signed-in requests through with their [`crate::auth::Principal`]
+/// as an extension; a browser session used after an hour gets its cookie
+/// again with a fresh lifetime.
+pub async fn require_auth(State(app): State<Shared>, req: Request, next: Next) -> Response {
+    let (mut parts, body) = req.into_parts();
+    let client = client(&app.config, &parts);
+    let cookie = session_cookie(&parts.headers);
+    let principal = app.auth.authenticate(cookie.as_deref(), bearer(&parts.headers).as_deref(), &client);
+    let Some(principal) = principal else { return Failure::unauthorized().into_response() };
+    let renewed = principal.renewed;
+    parts.extensions.insert(principal);
+    let mut response = next.run(Request::from_parts(parts, body)).await;
+    if renewed
+        && let Some(token) = cookie
+        && !response.headers().contains_key(header::SET_COOKIE)
+    {
+        response.headers_mut().append(header::SET_COOKIE, set_cookie(&token));
+    }
+    response
+}
+
+/// The session cookie's token, if the request has one.
+pub fn session_cookie(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(|pair| pair.trim().split_once('='))
+        .find(|(name, _)| *name == COOKIE)
+        .map(|(_, value)| value.to_owned())
+}
+
+fn bearer(headers: &HeaderMap) -> Option<String> {
+    let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
+    let (scheme, token) = value.split_once(' ')?;
+    scheme.eq_ignore_ascii_case("bearer").then(|| token.trim().to_owned())
+}
+
+/// `Set-Cookie` for a browser session.
+pub fn set_cookie(token: &str) -> HeaderValue {
+    cookie(token, SESSION_TTL.as_secs())
+}
+
+/// `Set-Cookie` that deletes the browser session cookie.
+pub fn clear_cookie() -> HeaderValue {
+    cookie("", 0)
+}
+
+fn cookie(value: &str, max_age: u64) -> HeaderValue {
+    let cookie = format!("{COOKIE}={value}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age={max_age}");
+    // Tokens are base64url, so the value is always a valid header.
+    HeaderValue::from_str(&cookie).unwrap_or_else(|_| HeaderValue::from_static(""))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use redshell_core::Settings;
+    use std::path::Path;
+
+    fn config(toml: &str) -> ServerConfig {
+        ServerConfig::from_settings(Path::new("/x"), Settings::from_toml(toml).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn origins() {
+        let plain = config("");
+        assert!(origin_allowed(&plain, "http://127.0.0.1:4747", Some("127.0.0.1:4747")));
+        assert!(origin_allowed(&plain, "https://box.ts.net", Some("box.ts.net")));
+        assert!(!origin_allowed(&plain, "https://evil.example", Some("box.ts.net")));
+        assert!(!origin_allowed(&plain, "null", Some("box.ts.net")));
+        assert!(!origin_allowed(&plain, "http://box.ts.net", None));
+        let public = config("[server]\npublic_url = \"https://box.ts.net\"\n");
+        assert!(origin_allowed(&public, "https://box.ts.net", Some("127.0.0.1:4747")));
+        let tls = config("[server]\ntls_cert = \"c\"\ntls_key = \"k\"\n");
+        assert!(!origin_allowed(&tls, "http://box:4747", Some("box:4747")), "no plain http next to TLS");
+    }
+
+    #[test]
+    fn forwarded_for_only_from_trusted_proxies() {
+        let parts = |peer: &str, forwarded: &str| {
+            let mut req = axum::http::Request::builder().header("x-forwarded-for", forwarded).body(()).unwrap();
+            req.extensions_mut().insert(ConnectInfo(peer.parse::<SocketAddr>().unwrap()));
+            req.into_parts().0
+        };
+        let trusting = config("[server]\ntrusted_proxies = [\"127.0.0.1\"]\n");
+        assert_eq!(client(&trusting, &parts("127.0.0.1:1", "6.6.6.6, 100.64.0.7")).ip, "100.64.0.7");
+        assert_eq!(client(&trusting, &parts("127.0.0.1:1", "junk")).ip, "127.0.0.1");
+        assert_eq!(client(&config(""), &parts("127.0.0.1:1", "100.64.0.7")).ip, "127.0.0.1");
+    }
+
+    #[test]
+    fn cookies_and_bearers() {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::COOKIE, HeaderValue::from_static("a=b; __Host-redshell-session=tok; c=d"));
+        headers.insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer xyz"));
+        assert_eq!(session_cookie(&headers).as_deref(), Some("tok"));
+        assert_eq!(bearer(&headers).as_deref(), Some("xyz"));
+        let cookie = set_cookie("tok");
+        let cookie = cookie.to_str().unwrap();
+        for flag in ["Secure", "HttpOnly", "SameSite=Strict", "Path=/", "Max-Age=2592000"] {
+            assert!(cookie.contains(flag), "{cookie}");
+        }
+    }
+}

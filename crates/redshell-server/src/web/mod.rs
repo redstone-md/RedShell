@@ -1,0 +1,69 @@
+//! The public HTTP side: the REST API under `/api`, the WebSocket and the
+//! PWA. Every `/api` route needs a sign-in except `/api/auth/info`,
+//! `/api/auth/sign-in` and `/api/setup`.
+
+mod account;
+mod assets;
+mod auth;
+mod error;
+mod guard;
+mod sessions;
+mod ws;
+
+use std::sync::Arc;
+
+use axum::Router;
+use axum::middleware::from_fn_with_state;
+use axum::routing::{delete, get, patch, post};
+
+use crate::auth::Auth;
+use crate::bus::Bus;
+use crate::config::ServerConfig;
+use crate::sessions::Sessions;
+use crate::store::Store;
+use error::Failure;
+
+pub use assets::CSP;
+
+/// What request handlers share.
+pub struct AppState {
+    pub config: Arc<ServerConfig>,
+    pub auth: Auth,
+    pub sessions: Arc<Sessions>,
+    pub store: Arc<Store>,
+    pub bus: Bus,
+}
+
+pub type Shared = Arc<AppState>;
+
+pub fn router(app: Shared) -> Router {
+    let open = Router::new()
+        .route("/auth/info", get(auth::info))
+        .route("/auth/sign-in", post(auth::sign_in))
+        .route("/setup", post(auth::setup));
+    let signed_in = Router::new()
+        .route("/auth/sign-out", post(auth::sign_out))
+        .route("/auth/me", get(auth::me))
+        .route("/account/password", post(account::change_password))
+        .route("/account/devices", get(account::devices))
+        .route("/account/devices/{id}", delete(account::revoke_device))
+        .route("/account/sessions", get(account::browser_sessions))
+        .route("/account/sessions/{id}", delete(account::revoke_browser_session))
+        .route("/profiles", get(sessions::profiles))
+        .route("/sessions", get(sessions::list).post(sessions::create))
+        .route("/sessions/{id}", patch(sessions::rename).delete(sessions::kill))
+        .route("/approvals", get(sessions::approvals))
+        .route("/approvals/{id}", post(sessions::answer))
+        .route("/fs/folders", get(sessions::folders))
+        .route("/ws", get(ws::upgrade))
+        .route_layer(from_fn_with_state(app.clone(), guard::require_auth));
+    let api = open
+        .merge(signed_in)
+        .fallback(|| async { Failure::not_found("API endpoint") })
+        .layer(from_fn_with_state(app.clone(), guard::check_origin));
+    let mut router = Router::new().nest("/api", api).fallback(assets::serve);
+    for layer in assets::security_headers(app.config.tls.is_some()) {
+        router = router.layer(layer);
+    }
+    router.with_state(app)
+}

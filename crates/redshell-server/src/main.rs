@@ -1,0 +1,124 @@
+//! `redshell-server`: see `docs/REMOTE.md`.
+
+use std::path::PathBuf;
+
+use anyhow::Context as _;
+use clap::{Parser, Subcommand};
+use redshell_server::cli::{self, PasswordSource};
+use redshell_server::{RunningServer, ServerConfig};
+
+#[derive(Parser)]
+#[command(
+    name = "redshell-server",
+    version,
+    about = "Headless RedShell: terminal sessions for the desktop and RedShell Remote"
+)]
+struct Args {
+    /// Config directory: config.toml, the database and runtime files
+    /// [default: ~/.config/redshell-server]
+    #[arg(long, global = true, env = "REDSHELL_SERVER_CONFIG")]
+    config: Option<PathBuf>,
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Run the server (the default)
+    Serve,
+    /// Manage accounts
+    #[command(subcommand)]
+    User(UserCommand),
+    /// Report an agent event to the server (agents run this, not people)
+    #[command(subcommand, hide = true)]
+    Hook(HookCommand),
+}
+
+#[derive(Subcommand)]
+enum UserCommand {
+    /// Add an account
+    Add {
+        name: String,
+        /// Read the password from the first line of standard input
+        #[arg(long)]
+        password_stdin: bool,
+    },
+    /// Set an account's password and sign it out everywhere
+    Passwd {
+        name: String,
+        #[arg(long)]
+        password_stdin: bool,
+    },
+    /// Remove an account
+    Remove { name: String },
+    /// List accounts
+    List,
+}
+
+#[derive(Subcommand)]
+enum HookCommand {
+    /// Codex's `notify` program: posts its JSON payload to the session's hook URL
+    Codex {
+        /// The JSON payload Codex appends
+        payload: String,
+    },
+}
+
+fn source(stdin: bool) -> PasswordSource {
+    if stdin { PasswordSource::Stdin } else { PasswordSource::Prompt }
+}
+
+fn main() -> anyhow::Result<()> {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    let args = Args::parse();
+    let dir = args.config.unwrap_or_else(ServerConfig::default_dir);
+    match args.command.unwrap_or(Command::Serve) {
+        Command::Serve => serve(dir),
+        Command::User(UserCommand::Add { name, password_stdin }) => cli::add_user(&dir, &name, source(password_stdin)),
+        Command::User(UserCommand::Passwd { name, password_stdin }) => {
+            cli::set_password(&dir, &name, source(password_stdin))
+        }
+        Command::User(UserCommand::Remove { name }) => cli::remove_user(&dir, &name),
+        Command::User(UserCommand::List) => cli::list_users(&dir),
+        Command::Hook(HookCommand::Codex { payload }) => {
+            let url = std::env::var(redshell_server::HOOK_URL_ENV).with_context(|| {
+                format!("{} is not set: run by Codex inside a server session", redshell_server::HOOK_URL_ENV)
+            })?;
+            runtime(1)?.block_on(redshell_server::post_notify(&url, payload))
+        }
+    }
+}
+
+fn runtime(workers: usize) -> anyhow::Result<tokio::runtime::Runtime> {
+    Ok(tokio::runtime::Builder::new_multi_thread().worker_threads(workers).enable_all().build()?)
+}
+
+fn serve(dir: PathBuf) -> anyhow::Result<()> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let config = ServerConfig::load(&dir)?;
+    log::info!("config directory: {}", dir.display());
+    // Two workers are plenty for a handful of clients, and keep a Pi idle.
+    runtime(2)?.block_on(async {
+        let mut server = RunningServer::start(config).await?;
+        tokio::select! {
+            result = server.wait() => result?,
+            () = stop_signal() => log::info!("stopping"),
+        }
+        server.shutdown().await;
+        Ok(())
+    })
+}
+
+async fn stop_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut term = signal(SignalKind::terminate()).expect("installing a SIGTERM handler");
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = term.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = tokio::signal::ctrl_c().await;
+}

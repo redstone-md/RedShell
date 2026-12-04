@@ -1,0 +1,391 @@
+//! Who is signed in: first-run setup, password sign-in with backoff,
+//! browser sessions and device tokens.
+
+mod limiter;
+pub mod password;
+pub mod secret;
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use parking_lot::Mutex;
+use redshell_protocol::{ChangePasswordRequest, SetupRequest, SignInRequest, User};
+
+use crate::bus::{Bus, BusEvent};
+use crate::now_ms;
+use crate::store::{AuditEvent, Credential, Store};
+use limiter::Limiter;
+
+/// Name of the browser session cookie. The `__Host-` prefix makes browsers
+/// accept it only when Secure, for this host and path `/`.
+pub const COOKIE: &str = "__Host-redshell-session";
+/// A browser session lasts this long after it was last used.
+pub const SESSION_TTL: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+/// Use of a credential is written back at most this often.
+const TOUCH_EVERY_MS: i64 = 60 * 60 * 1000;
+/// How long a setup link works.
+const SETUP_TTL: Duration = Duration::from_secs(30 * 60);
+
+/// A signed-in request's user and credential.
+#[derive(Debug, Clone)]
+pub struct Principal {
+    pub user: User,
+    pub credential: Credential,
+    /// The device's name, or `browser`: who answered an approval.
+    pub label: String,
+    /// The browser session's expiry was pushed out: send the cookie again.
+    pub renewed: bool,
+}
+
+/// A credential handed out by sign-in or setup.
+#[derive(Debug, Clone)]
+pub enum Issued {
+    /// Goes into the session cookie.
+    Cookie(String),
+    /// Returned once to the device.
+    DeviceToken(String),
+}
+
+pub struct SignedIn {
+    pub user: User,
+    pub issued: Issued,
+}
+
+/// Where a request comes from, for throttling and the audit log.
+#[derive(Debug, Clone)]
+pub struct Client {
+    pub ip: String,
+    pub user_agent: Option<String>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum AuthError {
+    #[error("wrong username or password")]
+    InvalidCredentials,
+    #[error("too many failed attempts; try again in {} s", .0.as_secs().max(1))]
+    RateLimited(Duration),
+    #[error("{0}")]
+    BadRequest(String),
+    #[error("{0}")]
+    Forbidden(String),
+    #[error("{0}")]
+    Conflict(String),
+    #[error(transparent)]
+    Internal(#[from] anyhow::Error),
+}
+
+struct SetupCode {
+    code: String,
+    expires: Instant,
+}
+
+pub struct Auth {
+    store: Arc<Store>,
+    bus: Bus,
+    limiter: Limiter,
+    setup: Mutex<Option<SetupCode>>,
+    /// Where setup links point.
+    base_url: String,
+}
+
+impl Auth {
+    pub fn new(store: Arc<Store>, bus: Bus, base_url: String) -> Self {
+        Self { store, bus, limiter: Limiter::default(), setup: Mutex::new(None), base_url }
+    }
+
+    pub fn setup_required(&self) -> anyhow::Result<bool> {
+        Ok(self.store.user_count()? == 0)
+    }
+
+    /// While no account exists, makes sure a setup code is valid (a new one
+    /// when the last expired) and logs its link. Returns the link.
+    pub fn announce_setup(&self) -> anyhow::Result<Option<String>> {
+        if !self.setup_required()? {
+            *self.setup.lock() = None;
+            return Ok(None);
+        }
+        let mut setup = self.setup.lock();
+        let now = Instant::now();
+        let fresh = setup.as_ref().is_none_or(|s| s.expires <= now);
+        if fresh {
+            *setup = Some(SetupCode { code: secret::random_string(16), expires: now + SETUP_TTL });
+        }
+        let link =
+            format!("{}/setup?code={}", self.base_url, setup.as_ref().map(|s| s.code.as_str()).unwrap_or_default());
+        if fresh {
+            log::warn!("No account exists yet. Create the first one within 30 minutes at:\n\n    {link}\n");
+        }
+        Ok(Some(link))
+    }
+
+    /// Creates the first account with the code from the setup link.
+    pub async fn setup(&self, req: SetupRequest, client: &Client) -> Result<SignedIn, AuthError> {
+        let ip_key = format!("ip:{}", client.ip);
+        self.limiter.check(&ip_key, Instant::now()).map_err(AuthError::RateLimited)?;
+        let valid = self
+            .setup
+            .lock()
+            .as_ref()
+            .is_some_and(|s| s.expires > Instant::now() && secret::same_secret(&s.code, &req.code));
+        if !valid {
+            self.limiter.failure(&ip_key, Instant::now());
+            return Err(AuthError::Forbidden("the setup link is not valid; restart the server for a new one".into()));
+        }
+        if !self.setup_required()? {
+            return Err(AuthError::Conflict("setup is already done".into()));
+        }
+        check_username(&req.username)?;
+        password::check_new(&req.password).map_err(AuthError::BadRequest)?;
+        let hash = password::hash(req.password).await?;
+        let user = self
+            .store
+            .create_user(&req.username, &hash)?
+            .ok_or_else(|| AuthError::Conflict("that name is taken".into()))?;
+        *self.setup.lock() = None;
+        self.store.audit(AuditEvent::Setup, Some(user.id), Some(&user.username), Some(&client.ip), "");
+        log::info!("created the first account, {}", user.username);
+        self.issue(user, None, client)
+    }
+
+    /// Password sign-in. Unknown users and wrong passwords fail alike, in
+    /// time too; repeated failures are throttled per IP and per name.
+    pub async fn sign_in(&self, req: SignInRequest, client: &Client) -> Result<SignedIn, AuthError> {
+        let now = Instant::now();
+        let keys = [format!("ip:{}", client.ip), format!("user:{}", req.username.to_lowercase())];
+        for key in &keys {
+            if let Err(wait) = self.limiter.check(key, now) {
+                self.store.audit(AuditEvent::SignInThrottled, None, Some(&req.username), Some(&client.ip), key);
+                return Err(AuthError::RateLimited(wait));
+            }
+        }
+        let device = match req.device_name.as_deref().map(str::trim) {
+            Some(name) if name.is_empty() || name.chars().count() > 100 => {
+                return Err(AuthError::BadRequest("a device name has 1 to 100 characters".into()));
+            }
+            name => name.map(str::to_owned),
+        };
+        let record = self.store.find_user(&req.username)?;
+        let hash = record.as_ref().map(|r| r.password_hash.clone());
+        if !password::verify(req.password, hash).await {
+            for key in &keys {
+                self.limiter.failure(key, Instant::now());
+            }
+            self.store.audit(AuditEvent::SignInFailed, None, Some(&req.username), Some(&client.ip), "");
+            return Err(AuthError::InvalidCredentials);
+        }
+        for key in &keys {
+            self.limiter.success(key);
+        }
+        let user = record.map(|r| r.user).ok_or(AuthError::InvalidCredentials)?;
+        let detail = device.as_deref().map_or_else(|| "browser".to_owned(), |d| format!("device {d}"));
+        self.store.audit(AuditEvent::SignIn, Some(user.id), Some(&user.username), Some(&client.ip), &detail);
+        self.issue(user, device, client)
+    }
+
+    fn issue(&self, user: User, device: Option<String>, client: &Client) -> Result<SignedIn, AuthError> {
+        let token = secret::new_token();
+        let hash = secret::token_hash(&token);
+        let issued = match device {
+            Some(name) => {
+                self.store.create_device(user.id, &name, &hash, &client.ip)?;
+                Issued::DeviceToken(token)
+            }
+            None => {
+                let expires = now_ms() + SESSION_TTL.as_millis() as i64;
+                self.store.create_browser_session(user.id, &hash, expires, &client.ip, client.user_agent.as_deref())?;
+                Issued::Cookie(token)
+            }
+        };
+        Ok(SignedIn { user, issued })
+    }
+
+    /// The user behind a session cookie or a bearer device token. Use is
+    /// recorded (and a browser session extended) at most hourly.
+    pub fn authenticate(&self, cookie: Option<&str>, bearer: Option<&str>, client: &Client) -> Option<Principal> {
+        let (device, token) = match (bearer, cookie) {
+            (Some(token), _) => (true, token),
+            (None, Some(token)) => (false, token),
+            (None, None) => return None,
+        };
+        let owner = match self.store.find_token(device, &secret::token_hash(token)) {
+            Ok(owner) => owner?,
+            Err(err) => {
+                log::error!("checking a token: {err:#}");
+                return None;
+            }
+        };
+        let renewed = now_ms() - owner.last_seen_at >= TOUCH_EVERY_MS;
+        if renewed {
+            let expires = (!device).then(|| now_ms() + SESSION_TTL.as_millis() as i64);
+            if let Err(err) = self.store.touch(owner.credential, &client.ip, expires) {
+                log::error!("recording a sign-in's use: {err:#}");
+            }
+        }
+        Some(Principal {
+            user: owner.user,
+            credential: owner.credential,
+            label: owner.device_name.unwrap_or_else(|| "browser".into()),
+            renewed: renewed && !device,
+        })
+    }
+
+    pub fn sign_out(&self, principal: &Principal, client: &Client) -> anyhow::Result<()> {
+        self.revoke(principal, principal.credential, client).map(drop)
+    }
+
+    /// Revokes one of the principal's own credentials; `false` when it has
+    /// no such credential.
+    pub fn revoke(&self, principal: &Principal, credential: Credential, client: &Client) -> anyhow::Result<bool> {
+        let user = &principal.user;
+        if !self.store.revoke(user.id, credential)? {
+            return Ok(false);
+        }
+        let (event, detail) = match credential == principal.credential {
+            true => (AuditEvent::SignOut, String::new()),
+            false => (AuditEvent::CredentialRevoked, format!("{credential:?}")),
+        };
+        self.store.audit(event, Some(user.id), Some(&user.username), Some(&client.ip), &detail);
+        self.bus.send(BusEvent::Revoked(credential));
+        Ok(true)
+    }
+
+    /// Changes the password after checking the current one, and signs out
+    /// every other browser and device.
+    pub async fn change_password(
+        &self,
+        principal: &Principal,
+        req: ChangePasswordRequest,
+        client: &Client,
+    ) -> Result<(), AuthError> {
+        let user = &principal.user;
+        let key = format!("user:{}", user.username.to_lowercase());
+        self.limiter.check(&key, Instant::now()).map_err(AuthError::RateLimited)?;
+        password::check_new(&req.new_password).map_err(AuthError::BadRequest)?;
+        let current = self.store.user_by_id(user.id)?.map(|r| r.password_hash);
+        if !password::verify(req.current_password, current).await {
+            self.limiter.failure(&key, Instant::now());
+            self.store.audit(
+                AuditEvent::PasswordChangeFailed,
+                Some(user.id),
+                Some(&user.username),
+                Some(&client.ip),
+                "",
+            );
+            return Err(AuthError::InvalidCredentials);
+        }
+        let hash = password::hash(req.new_password).await?;
+        self.store.set_password(user.id, &hash)?;
+        self.store.revoke_all_except(user.id, Some(principal.credential))?;
+        self.store.audit(AuditEvent::PasswordChanged, Some(user.id), Some(&user.username), Some(&client.ip), "");
+        self.bus.send(BusEvent::RevokedAllBut { user_id: user.id, keep: principal.credential });
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub fn setup_code(&self) -> Option<String> {
+        self.setup.lock().as_ref().map(|s| s.code.clone())
+    }
+}
+
+/// Names have 1 to 64 letters, digits and `. _ - @`.
+fn check_username(name: &str) -> Result<(), AuthError> {
+    let ok = (1..=64).contains(&name.chars().count())
+        && name.chars().all(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '-' | '@'));
+    if ok {
+        Ok(())
+    } else {
+        Err(AuthError::BadRequest("a name has 1 to 64 letters, digits, '.', '_', '-' or '@'".into()))
+    }
+}
+
+/// Validation shared with the `user` CLI.
+pub fn valid_username(name: &str) -> Result<(), String> {
+    check_username(name).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn auth() -> Auth {
+        Auth::new(Arc::new(Store::in_memory()), Bus::default(), "http://127.0.0.1:4747".into())
+    }
+
+    fn client() -> Client {
+        Client { ip: "10.0.0.1".into(), user_agent: Some("test".into()) }
+    }
+
+    #[tokio::test]
+    async fn setup_then_sign_in_and_tokens() {
+        let auth = auth();
+        let link = auth.announce_setup().unwrap().unwrap();
+        let code = auth.setup_code().unwrap();
+        assert!(link.ends_with(&code));
+        let bad = SetupRequest { code: "nope".into(), username: "me".into(), password: "long password".into() };
+        assert!(matches!(auth.setup(bad, &client()).await, Err(AuthError::Forbidden(_))));
+        let req = SetupRequest { code, username: "me".into(), password: "long password".into() };
+        let done = auth.setup(req.clone(), &client()).await.unwrap();
+        let Issued::Cookie(cookie) = done.issued else { panic!("setup signs the browser in") };
+        assert!(auth.announce_setup().unwrap().is_none());
+        assert!(matches!(auth.setup(req, &client()).await, Err(AuthError::Forbidden(_))), "the code is used up");
+
+        let principal = auth.authenticate(Some(&cookie), None, &client()).unwrap();
+        assert_eq!(principal.user.username, "me");
+        let sign_in = |password: &str, device: Option<&str>| SignInRequest {
+            username: "ME".into(),
+            password: password.into(),
+            device_name: device.map(Into::into),
+        };
+        let device = auth.sign_in(sign_in("long password", Some("laptop")), &client()).await.unwrap();
+        let Issued::DeviceToken(token) = device.issued else { panic!("a named device gets a token") };
+        assert!(auth.authenticate(None, Some(&token), &client()).is_some());
+        assert!(auth.authenticate(None, Some(&cookie), &client()).is_none(), "a cookie is no bearer token");
+        assert!(matches!(auth.sign_in(sign_in("wrong", None), &client()).await, Err(AuthError::InvalidCredentials)));
+
+        auth.sign_out(&principal, &client()).unwrap();
+        assert!(auth.authenticate(Some(&cookie), None, &client()).is_none());
+    }
+
+    #[tokio::test]
+    async fn unknown_users_fail_like_wrong_passwords_and_get_throttled() {
+        let auth = auth();
+        auth.store.create_user("me", &password::hash("long password".into()).await.unwrap()).unwrap();
+        let attempt = |name: &str| SignInRequest { username: name.into(), password: "guess".into(), device_name: None };
+        for name in ["me", "ghost", "me"] {
+            assert!(matches!(auth.sign_in(attempt(name), &client()).await, Err(AuthError::InvalidCredentials)));
+        }
+        assert!(matches!(auth.sign_in(attempt("other"), &client()).await, Err(AuthError::RateLimited(_))));
+        let elsewhere = Client { ip: "10.0.0.2".into(), user_agent: None };
+        assert!(matches!(auth.sign_in(attempt("ghost"), &elsewhere).await, Err(AuthError::InvalidCredentials)));
+        let events = auth.store.audit_events();
+        assert_eq!(events.iter().filter(|(e, _)| e == "sign_in_failed").count(), 4);
+        assert!(events.iter().any(|(e, _)| e == "sign_in_throttled"));
+    }
+
+    #[tokio::test]
+    async fn changing_the_password_signs_out_everything_else() {
+        let auth = auth();
+        auth.store.create_user("me", &password::hash("long password".into()).await.unwrap()).unwrap();
+        let sign_in = |device: Option<&str>| SignInRequest {
+            username: "me".into(),
+            password: "long password".into(),
+            device_name: device.map(Into::into),
+        };
+        let Issued::Cookie(a) = auth.sign_in(sign_in(None), &client()).await.unwrap().issued else { panic!() };
+        let Issued::DeviceToken(b) = auth.sign_in(sign_in(Some("pc")), &client()).await.unwrap().issued else {
+            panic!()
+        };
+        let principal = auth.authenticate(Some(&a), None, &client()).unwrap();
+        let change = |current: &str| ChangePasswordRequest {
+            current_password: current.into(),
+            new_password: "new password".into(),
+        };
+        assert!(matches!(
+            auth.change_password(&principal, change("wrong"), &client()).await,
+            Err(AuthError::InvalidCredentials)
+        ));
+        auth.change_password(&principal, change("long password"), &client()).await.unwrap();
+        assert!(auth.authenticate(Some(&a), None, &client()).is_some());
+        assert!(auth.authenticate(None, Some(&b), &client()).is_none());
+    }
+}

@@ -1,0 +1,118 @@
+//! The loopback listener agent hooks post to.
+//!
+//! Routes: `POST /claude/{session}/{token}` and `POST /codex/{session}/{token}`.
+//! An unknown session and a wrong token get the same 404.
+
+use std::sync::Arc;
+
+use axum::Json;
+use axum::Router;
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::post;
+use redshell_protocol::{AgentState, ApprovalOutcome, EventKind};
+
+use super::claude::{self, Effect, HookInput};
+use super::codex::Notify;
+use crate::now_ms;
+use crate::sessions::{Ctx, Session, Sessions};
+
+/// Who settles an approval the agent moved on from.
+const IN_TERMINAL: &str = "terminal";
+
+pub fn router(sessions: Arc<Sessions>) -> Router {
+    Router::new()
+        .route("/claude/{session}/{token}", post(claude_hook))
+        .route("/codex/{session}/{token}", post(codex_hook))
+        .with_state(sessions)
+}
+
+fn session(sessions: &Sessions, id: &str, token: &str) -> Option<Arc<Session>> {
+    sessions.get(id).filter(|s| s.hook_token_matches(token))
+}
+
+async fn claude_hook(
+    State(sessions): State<Arc<Sessions>>,
+    Path((id, token)): Path<(String, String)>,
+    Json(input): Json<HookInput>,
+) -> Response {
+    let Some(session) = session(&sessions, &id, &token) else { return StatusCode::NOT_FOUND.into_response() };
+    let ctx = sessions.ctx().clone();
+    let effect = input.effect();
+    if matches!(effect, Effect::Ask | Effect::MovedOn(_) | Effect::Finished(_)) {
+        // Answered in Claude's own dialog: it never closes our request.
+        ctx.approvals.settle_session(&id, ApprovalOutcome::Terminal, Some(IN_TERMINAL));
+    }
+    match effect {
+        Effect::Ask => return ask(&ctx, &session, &input).await,
+        Effect::MovedOn(state) => {
+            if let Some(state) = state {
+                session.update_agent(|_, _| Some((state, None)));
+            }
+        }
+        Effect::Finished(message) => finished(&ctx, &session, message),
+        Effect::NeedsInput(message) => {
+            session.update_agent(|_, _| Some((AgentState::NeedsInput, None)));
+            ctx.event(&id, EventKind::NeedsInput, None, message);
+        }
+        Effect::Notify { title, body } => ctx.event(&id, EventKind::Notification, title, body),
+        Effect::Nothing => {}
+    }
+    StatusCode::OK.into_response()
+}
+
+/// Holds a PermissionRequest until it is answered, settled or times out.
+async fn ask(ctx: &Arc<Ctx>, session: &Session, input: &HookInput) -> Response {
+    let id = uuid::Uuid::new_v4().to_string();
+    let approval = input.approval(id.clone(), session.id.clone(), now_ms(), ctx.approval_timeout);
+    session.update_agent(|_, _| Some((AgentState::NeedsApproval, None)));
+    ctx.event(&session.id, EventKind::ApprovalRequested, Some(approval.tool.clone()), Some(approval.summary.clone()));
+    let reply = ctx.approvals.open(approval.clone());
+    session.changed();
+    // Claude may hang up first (it was answered and closed): settle then.
+    let _guard = SettleOnDrop { ctx: ctx.clone(), id: id.clone() };
+    let answer = match tokio::time::timeout(ctx.approval_timeout, reply).await {
+        Ok(answer) => answer.ok(),
+        Err(_) => {
+            ctx.approvals.settle(&id, ApprovalOutcome::TimedOut);
+            None
+        }
+    };
+    if let Some(state) = claude::after_answer(answer.as_ref()) {
+        session.update_agent(|_, _| Some((state, None)));
+    }
+    session.changed();
+    match claude::decision(answer.as_ref(), &approval) {
+        Some(body) => Json(body).into_response(),
+        None => StatusCode::OK.into_response(),
+    }
+}
+
+struct SettleOnDrop {
+    ctx: Arc<Ctx>,
+    id: String,
+}
+
+impl Drop for SettleOnDrop {
+    fn drop(&mut self) {
+        self.ctx.approvals.settle(&self.id, ApprovalOutcome::Terminal);
+    }
+}
+
+fn finished(ctx: &Ctx, session: &Session, message: Option<String>) {
+    session.update_agent(|_, _| Some((AgentState::Finished, message.clone())));
+    ctx.event(&session.id, EventKind::Finished, None, message);
+}
+
+async fn codex_hook(
+    State(sessions): State<Arc<Sessions>>,
+    Path((id, token)): Path<(String, String)>,
+    Json(notify): Json<Notify>,
+) -> StatusCode {
+    let Some(session) = session(&sessions, &id, &token) else { return StatusCode::NOT_FOUND };
+    if notify.turn_complete() {
+        finished(sessions.ctx(), &session, notify.last_assistant_message);
+    }
+    StatusCode::OK
+}

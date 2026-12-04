@@ -1,0 +1,79 @@
+//! Security-relevant events: sign-ins, failures, revocations, approvals.
+
+use rusqlite::params;
+
+use super::Store;
+use crate::now_ms;
+
+/// Entries older than this are dropped when the server starts.
+const RETAIN_MS: i64 = 180 * 24 * 60 * 60 * 1000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuditEvent {
+    Setup,
+    SignIn,
+    SignInFailed,
+    SignInThrottled,
+    SignOut,
+    PasswordChanged,
+    PasswordChangeFailed,
+    CredentialRevoked,
+    UserAdded,
+    UserRemoved,
+    ApprovalAnswered,
+}
+
+impl AuditEvent {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Setup => "setup",
+            Self::SignIn => "sign_in",
+            Self::SignInFailed => "sign_in_failed",
+            Self::SignInThrottled => "sign_in_throttled",
+            Self::SignOut => "sign_out",
+            Self::PasswordChanged => "password_changed",
+            Self::PasswordChangeFailed => "password_change_failed",
+            Self::CredentialRevoked => "credential_revoked",
+            Self::UserAdded => "user_added",
+            Self::UserRemoved => "user_removed",
+            Self::ApprovalAnswered => "approval_answered",
+        }
+    }
+}
+
+impl Store {
+    /// Appends to the audit log. A failure is logged, never raised: the
+    /// action itself already happened.
+    pub fn audit(
+        &self,
+        event: AuditEvent,
+        user_id: Option<i64>,
+        username: Option<&str>,
+        ip: Option<&str>,
+        detail: &str,
+    ) {
+        let result = self.with(|c| {
+            c.execute(
+                "INSERT INTO audit_log (at, event, user_id, username, ip, detail) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![now_ms(), event.name(), user_id, username, ip, detail],
+            )
+        });
+        if let Err(err) = result {
+            log::error!("audit log: {err:#}");
+        }
+    }
+
+    pub fn prune_audit_log(&self) -> anyhow::Result<()> {
+        self.with(|c| c.execute("DELETE FROM audit_log WHERE at < ?1", [now_ms() - RETAIN_MS]).map(drop))
+    }
+
+    #[cfg(test)]
+    pub fn audit_events(&self) -> Vec<(String, Option<String>)> {
+        self.with(|c| {
+            c.prepare("SELECT event, username FROM audit_log ORDER BY id")?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect()
+        })
+        .unwrap()
+    }
+}
