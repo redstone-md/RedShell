@@ -211,7 +211,8 @@ bind_port = 1080
 
 You rarely need to write these entries by hand: *Add SSH Host…* (the "+" next to the sidebar's
 SSH hosts) and *Edit…* in a host's right-click menu open a dialog with every field, and it saves
-the entry here, keeping your comments.
+the entry here, keeping your comments. `ssh_config_path` lists the `Host` entries of another file
+than `~/.ssh/config` (an absolute path); ssh itself still reads its usual configuration.
 
 A host whose `name` is a `Host` alias in `~/.ssh/config` connects through that alias, so the
 file's options apply, and the fields set here are passed on top of them (`port`, `user`, an
@@ -252,9 +253,9 @@ Linux and Windows they also end when RedShell is killed or crashes; on macOS the
 then, and the next start reports their ports as in use until you end the leftover `ssh -N`
 processes.
 
-Tunnels ask for passwords in the active window like tabs do (with `askpass` on), use `keep_alive_secs`
-(30 seconds when it is 0), exit as soon as their forward can't be set up (`ExitOnForwardFailure`),
-and never share a connection through `ControlMaster`, so stopping one really closes it.
+Tunnels ask for passwords in the active window (with `askpass` on), use `keep_alive_secs` (30
+seconds when it is 0), exit as soon as their forward can't be set up (`ExitOnForwardFailure`), and
+never share a connection through `ControlMaster`, so stopping one really closes it.
 
 *Browse Files…* connects the same way: its ssh runs the host's `sftp` subsystem, asks for
 passwords in the active window, uses `keep_alive_secs` (30 seconds when it is 0) and leaves out
@@ -292,8 +293,9 @@ never ask, and they skip keyboard-interactive logins such as one-time codes.
 This needs OpenSSH 8.4 or newer (`SSH_ASKPASS_REQUIRE`). Older clients, among them the OpenSSH
 8.1 that ships with Windows 10, keep prompting in the terminal and background connections need
 key or agent authentication; install a newer Win32-OpenSSH release and point `program` at it
-to get the dialogs. Only `ssh` processes RedShell starts for a host get the askpass setting: `ssh` or `git` run inside a local shell keep
-prompting in the terminal. `askpass = false` turns all of this off.
+to get the dialogs. Only `ssh` processes RedShell starts for a host get the askpass setting:
+`ssh` or `git` run inside a local shell keep prompting in the terminal. `askpass = false` turns
+all of this off.
 
 ## `[agents]`
 
@@ -350,21 +352,21 @@ url = "https://box.tailnet.ts.net"
 | Key | Notes |
 |---|---|
 | `name` | What the sidebar and the tabs call it. |
-| `url` | The address you open its web app at. Plain `http://` works only for a server on this computer. |
+| `url` | The address you open RedShell Remote at. Plain `http://` works only for a server on this computer. |
 
 The device token of each server is kept in the system keychain, not here.
 
 ## `[server]`
 
 Read only by `redshell-server` from its own config directory; the desktop ignores it. See
-[REMOTE.md](REMOTE.md) for running the server.
+[REMOTE.md](REMOTE.md#configuration) for running the server.
 
 | Key | Default | Notes |
 |---|---|---|
 | `listen` | `"127.0.0.1:4747"` | Address and port. A non-loopback address is refused unless `tls_cert` and `tls_key` are set. |
-| `public_url` | none | The HTTPS origin clients open, such as `https://box.tailnet.ts.net`. Used for the setup link and the Origin check: when it is https, browser requests from any other origin are refused. |
+| `public_url` | none | The https origin clients open, such as `https://box.tailnet.ts.net`. The setup and pairing links use it, passkeys need it, and when it is https, browsers may send changes from this origin only and the server sends HSTS. |
 | `tls_cert`, `tls_key` | none | PEM certificate chain and private key for built-in TLS. |
-| `trusted_proxies` | `[]` | Peer IP addresses whose `X-Forwarded-For` header names the real client (sign-in throttling and the audit log). Behind Tailscale Serve or cloudflared on the same machine, `["127.0.0.1", "::1"]`, which is also what an empty list means with an https `public_url` and a loopback `listen` without TLS. |
+| `trusted_proxies` | `[]` | Peer IP addresses whose `X-Forwarded-For` names the real client, for the sign-in backoff and the audit log. When it is empty, `public_url` is https and `listen` is loopback without TLS of its own, the server trusts `127.0.0.1` and `::1` (a TLS proxy on the same machine, such as Tailscale Serve or cloudflared). |
 | `approval_timeout_secs` | `600` | How long an agent's permission request waits for an answer before the agent asks in its own terminal. |
 
 ## `[keybindings]`
