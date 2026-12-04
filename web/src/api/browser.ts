@@ -67,7 +67,7 @@ const MOCK_KEY = "redshell:mock";
 
 /**
  * The mock scenario for this tab, or `null` for the real server. `?mock` (or `?mock=<scenario>`)
- * switches it on and is remembered for the tab; `VITE_MOCK=1` switches it on for a whole build.
+ * switches it on and is remembered for the tab; a mock build (`--mode mock`) is always on it.
  */
 function mockScenario(): string | null {
   const param = new URLSearchParams(location.search).get("mock");
@@ -78,11 +78,16 @@ function mockScenario(): string | null {
   }
   const remembered = sessionStorage.getItem(MOCK_KEY);
   if (remembered !== null) return remembered;
-  return import.meta.env.VITE_MOCK === "1" ? "default" : null;
+  return import.meta.env.MODE === "mock" ? "default" : null;
 }
 
-/** The transport the app runs on. The mock backend is a separate chunk, loaded only when asked for. */
+/**
+ * The transport the app runs on. The mock backend exists only in the dev server and in mock
+ * builds: in a production build the condition is a constant `false`, so the mock chunk is never
+ * emitted and no link can put a convincing fake app in front of a real server's users.
+ */
 export async function createTransport(): Promise<Transport> {
+  if (!(import.meta.env.DEV || import.meta.env.MODE === "mock")) return browserTransport();
   const scenario = mockScenario();
   if (scenario === null) return browserTransport();
   const { createMockTransport } = await import("./mock");
