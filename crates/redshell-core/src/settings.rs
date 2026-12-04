@@ -460,6 +460,8 @@ pub struct SshHost {
     pub multiplexer: Option<MultiplexerKind>,
     /// Attach to (or create) this multiplexer session on connect.
     pub attach_session: Option<String>,
+    /// Folder the host is listed under in the sidebar and pickers.
+    pub group: Option<String>,
     pub tags: Vec<String>,
 }
 
@@ -471,6 +473,11 @@ pub struct SshSettings {
     pub ssh_config_path: Option<PathBuf>,
     pub hosts: Vec<SshHost>,
     pub keep_alive_secs: u32,
+    /// Ask for passwords, passphrases and new host keys in a RedShell
+    /// dialog (and fill them in from the system keychain) instead of in the
+    /// terminal. Needs OpenSSH 8.4 or newer; older clients keep asking in
+    /// the terminal.
+    pub askpass: bool,
 }
 
 impl Default for SshSettings {
@@ -481,6 +488,7 @@ impl Default for SshSettings {
             ssh_config_path: None,
             hosts: Vec::new(),
             keep_alive_secs: 30,
+            askpass: true,
         }
     }
 }
