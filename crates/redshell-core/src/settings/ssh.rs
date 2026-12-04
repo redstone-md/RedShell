@@ -218,6 +218,31 @@ pub fn imported_entry(base: &SshHost, host: SshHost) -> SshHost {
     }
 }
 
+/// The host an entry saved over the `~/.ssh/config` host `base` stands
+/// for: `base` with the entry's fields laid over it (the reverse of
+/// [`imported_entry`]).
+pub fn layered(base: &SshHost, entry: &SshHost) -> SshHost {
+    fn over<T: PartialEq + Default + Clone>(base: &T, value: &T) -> T {
+        if *value == T::default() { base.clone() } else { value.clone() }
+    }
+    SshHost {
+        name: entry.name.clone(),
+        host: over(&base.host, &entry.host),
+        user: over(&base.user, &entry.user),
+        port: over(&base.port, &entry.port),
+        identity_file: over(&base.identity_file, &entry.identity_file),
+        jump_host: over(&base.jump_host, &entry.jump_host),
+        extra_args: over(&base.extra_args, &entry.extra_args),
+        multiplexer: over(&base.multiplexer, &entry.multiplexer),
+        attach_session: over(&base.attach_session, &entry.attach_session),
+        group: over(&base.group, &entry.group),
+        tags: over(&base.tags, &entry.tags),
+        forward_agent: over(&base.forward_agent, &entry.forward_agent),
+        startup_command: over(&base.startup_command, &entry.startup_command),
+        forwards: over(&base.forwards, &entry.forwards),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -271,7 +296,8 @@ mod tests {
         assert!(errors(Replacing::Imported(base), &edited).is_empty());
         let expected =
             SshHost { name: "box".into(), user: Some("root".into()), group: Some("Lab".into()), ..Default::default() };
-        assert_eq!(imported_entry(base, edited), expected);
+        assert_eq!(imported_entry(base, edited.clone()), expected);
+        assert_eq!(layered(base, &expected), edited);
     }
 
     #[test]

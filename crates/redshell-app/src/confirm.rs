@@ -51,6 +51,11 @@ pub enum ConfirmAction {
     },
     /// Kill a session on a RedShell server.
     KillServerSession(redshell_app::remote::SessionRef),
+    /// Replace server `server`'s host of that name with `host`.
+    ReplaceServerHost {
+        server: String,
+        host: Box<redshell_protocol::SshHost>,
+    },
     /// Delete a recorded session; `reopen` is the list to return to.
     DeleteSession {
         session: redshell_core::SessionId,

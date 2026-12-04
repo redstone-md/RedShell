@@ -44,6 +44,8 @@ use crate::window_state;
 
 #[path = "files.rs"]
 mod files;
+#[path = "host_upload.rs"]
+mod host_upload;
 #[path = "install_key.rs"]
 mod install_key;
 #[path = "overlays.rs"]
@@ -860,6 +862,7 @@ impl Workspace {
                 browser.update(cx, |browser, cx| browser.delete(paths, cx));
             }
             ConfirmAction::KillServerSession(target) => self.kill_remote(target, cx),
+            ConfirmAction::ReplaceServerHost { server, host } => self.replace_server_host(server, *host, cx),
         }
     }
 

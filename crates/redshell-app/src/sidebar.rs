@@ -340,6 +340,7 @@ impl Workspace {
         // Only a host with forwards has the submenu.
         let forwards = (!forwards.is_empty())
             .then(|| MenuEntry::submenu("Port Forwarding", forwards).icon(IconName::ArrowRightLeft));
+        let send = self.send_host_menu(name, cx);
         let menu = Menu::build(window, cx, |menu| {
             let menu = menu
                 .at(position)
@@ -354,6 +355,7 @@ impl Workspace {
                         .icon(IconName::Copy),
                 )
                 .entries(forwards)
+                .entries(send)
                 .entry(
                     MenuEntry::new(
                         "Install Key on Server…",

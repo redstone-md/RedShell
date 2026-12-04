@@ -321,6 +321,16 @@ impl HostBook {
         }
     }
 
+    /// Host `name` as ssh connects to it: an entry saved over a
+    /// `~/.ssh/config` host is laid over the file's.
+    pub fn resolved(&self, name: &str) -> Option<SshHost> {
+        let source = self.source(name)?;
+        Some(match (&source, self.alias(name)) {
+            (Source::Saved(_), Some(base)) => ssh::layered(base, &self.host(&source)),
+            _ => self.host(&source),
+        })
+    }
+
     /// The groups hosts are in, in the order they first appear.
     pub fn groups(&self) -> Vec<String> {
         let mut groups: Vec<String> = Vec::new();
@@ -507,6 +517,17 @@ mod tests {
 
     fn form(name: &str, address: &str) -> HostForm {
         HostForm::from_host(&host(name, address))
+    }
+
+    #[test]
+    fn hosts_resolve_as_ssh_sees_them() {
+        let mut book = book();
+        assert_eq!(book.resolved("web"), Some(host("web", "w.example")));
+        assert_eq!(book.resolved("box"), Some(book.aliases[0].clone()));
+        book.saved.push(SshHost { port: Some(22), ..host("box", "") });
+        let over = SshHost { user: Some("me".into()), port: Some(22), ..host("box", "10.0.0.5") };
+        assert_eq!(book.resolved("box"), Some(over));
+        assert_eq!(book.resolved("nowhere"), None);
     }
 
     fn errors(source: &Source, form: &HostForm) -> Vec<HostError> {
