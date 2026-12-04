@@ -4,6 +4,9 @@
 //! the platform input handler (typing, IME composition) onto it and paints
 //! the text, selection and caret. Emits [`InputEvent`]s so owners (pickers,
 //! search, settings) react without knowing about key handling.
+//!
+//! A [masked](TextInput::masked) input (passwords) paints a bullet per
+//! character and keeps its text off the clipboard.
 
 use std::ops::Range;
 
@@ -23,6 +26,8 @@ actions!(text_input, [SelectAll, Copy, Cut, Paste]);
 
 const CONTEXT: &str = "TextInput";
 const CARET_WIDTH: Pixels = px(1.5);
+/// What a masked input shows for each character.
+const BULLET: char = '•';
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InputEvent {
@@ -41,6 +46,7 @@ pub struct TextInput {
     editor: LineEditor,
     placeholder: SharedString,
     prefix: Option<IconName>,
+    masked: bool,
     /// The shaped text and where it was painted, for mouse hit-testing and
     /// placing the IME candidate window.
     last_layout: Option<(ShapedLine, Bounds<Pixels>)>,
@@ -65,6 +71,7 @@ impl TextInput {
             editor: LineEditor::default(),
             placeholder: "".into(),
             prefix: None,
+            masked: false,
             last_layout: None,
             scroll_x: px(0.),
             selecting: false,
@@ -103,6 +110,12 @@ impl TextInput {
 
     pub fn prefix(mut self, icon: IconName) -> Self {
         self.prefix = Some(icon);
+        self
+    }
+
+    /// Shows bullets instead of the text and turns off copy and cut.
+    pub fn masked(mut self, masked: bool) -> Self {
+        self.masked = masked;
         self
     }
 
@@ -185,6 +198,9 @@ impl TextInput {
     }
 
     fn copy(&mut self, _: &Copy, _w: &mut Window, cx: &mut Context<Self>) {
+        if self.masked {
+            return;
+        }
         let selected = self.editor.selected_text();
         if !selected.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(selected.to_owned()));
@@ -192,7 +208,7 @@ impl TextInput {
     }
 
     fn cut(&mut self, _: &Cut, _w: &mut Window, cx: &mut Context<Self>) {
-        if !self.editor.selection().is_empty() {
+        if !self.masked && !self.editor.selection().is_empty() {
             let mut taken = String::new();
             self.edit(cx, |e| taken = e.take_selection());
             cx.write_to_clipboard(ClipboardItem::new_string(taken));
@@ -205,11 +221,21 @@ impl TextInput {
         }
     }
 
+    /// Where text offset `offset` falls in what is painted.
+    fn shown_offset(&self, offset: usize) -> usize {
+        if self.masked { mask_offset(self.editor.text(), offset) } else { offset }
+    }
+
+    /// The text offset of `shown`, an offset in what is painted.
+    fn unmasked_offset(&self, shown: usize) -> usize {
+        if self.masked { unmask_offset(self.editor.text(), shown) } else { shown }
+    }
+
     /// Text offset under a window position (the placeholder counts as empty).
     fn offset_at(&self, position: Point<Pixels>) -> usize {
         match &self.last_layout {
             Some((line, bounds)) if !self.editor.text().is_empty() => {
-                line.closest_index_for_x(position.x - bounds.left() + self.scroll_x)
+                self.unmasked_offset(line.closest_index_for_x(position.x - bounds.left() + self.scroll_x))
             }
             _ => 0,
         }
@@ -219,9 +245,11 @@ impl TextInput {
         self.focus.focus(window);
         let offset = self.offset_at(ev.position);
         self.selecting = ev.click_count == 1;
+        let masked = self.masked;
         self.edit(cx, |e| match ev.click_count {
             1 => e.move_to(offset, ev.modifiers.shift),
-            2 => e.select_word_at(offset),
+            // Words would give away where a masked text has spaces.
+            2 if !masked => e.select_word_at(offset),
             _ => e.select_all(),
         });
     }
@@ -236,6 +264,16 @@ impl TextInput {
     fn on_mouse_up(&mut self, _: &MouseUpEvent, _w: &mut Window, _cx: &mut Context<Self>) {
         self.selecting = false;
     }
+}
+
+/// Byte offset in a masked text's bullets of byte `offset` in `text`.
+fn mask_offset(text: &str, offset: usize) -> usize {
+    text[..offset].chars().count() * BULLET.len_utf8()
+}
+
+/// Byte offset in `text` of byte `shown` in its bullets.
+fn unmask_offset(text: &str, shown: usize) -> usize {
+    text.char_indices().nth(shown / BULLET.len_utf8()).map_or(text.len(), |(i, _)| i)
 }
 
 /// Typing, IME commits and pre-edit text from the platform.
@@ -315,7 +353,7 @@ impl EntityInputHandler for TextInput {
     ) -> Option<Bounds<Pixels>> {
         let (line, _) = self.last_layout.as_ref()?;
         let range = self.editor.range_from_utf16(&range_utf16);
-        let x = |i| bounds.left() + line.x_for_index(i) - self.scroll_x;
+        let x = |i| bounds.left() + line.x_for_index(self.shown_offset(i)) - self.scroll_x;
         Some(Bounds::from_corners(point(x(range.start), bounds.top()), point(x(range.end), bounds.bottom())))
     }
 
@@ -392,6 +430,8 @@ impl Element for TextLine {
         let style = window.text_style();
         let (text, color) = if editor.text().is_empty() {
             (input.placeholder.clone(), ui.muted_foreground.into())
+        } else if input.masked {
+            (SharedString::from(BULLET.to_string().repeat(editor.text().chars().count())), style.color)
         } else {
             (SharedString::from(editor.text().to_owned()), style.color)
         };
@@ -403,7 +443,7 @@ impl Element for TextLine {
             underline: None,
             strikethrough: None,
         };
-        let runs = match editor.marked() {
+        let runs = match editor.marked().map(|r| input.shown_offset(r.start)..input.shown_offset(r.end)) {
             Some(marked) => {
                 let underline = UnderlineStyle { color: Some(color), thickness: px(1.), wavy: false };
                 [
@@ -421,14 +461,14 @@ impl Element for TextLine {
         let line = window.text_system().shape_line(text, font_size, &runs, None);
 
         let width = bounds.size.width;
-        let caret_x = line.x_for_index(editor.caret());
+        let caret_x = line.x_for_index(input.shown_offset(editor.caret()));
         let mut scroll_x = input.scroll_x;
         if caret_x - scroll_x > width - CARET_WIDTH {
             scroll_x = caret_x - width + CARET_WIDTH;
         }
         scroll_x = scroll_x.min(caret_x).min((line.width - width + CARET_WIDTH).max(px(0.))).max(px(0.));
         let sel = editor.selection();
-        let selection = line.x_for_index(sel.start)..line.x_for_index(sel.end);
+        let selection = line.x_for_index(input.shown_offset(sel.start))..line.x_for_index(input.shown_offset(sel.end));
         TextLinePaint { line, scroll_x, selection, caret_x }
     }
 
@@ -504,5 +544,21 @@ impl Render for TextInput {
             .cursor_text()
             .children(self.prefix.map(|icon| Icon::new(icon).color(ui.muted_foreground)))
             .child(TextLine { input: cx.entity() })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{mask_offset, unmask_offset};
+
+    #[test]
+    fn masked_offsets_map_characters_to_bullets_and_back() {
+        let text = "aé€😀b";
+        let bullets = "•".repeat(text.chars().count());
+        for (n, (offset, _)) in text.char_indices().chain([(text.len(), ' ')]).enumerate() {
+            let shown = mask_offset(text, offset);
+            assert_eq!(shown, bullets.char_indices().nth(n).map_or(bullets.len(), |(i, _)| i));
+            assert_eq!(unmask_offset(text, shown), offset);
+        }
     }
 }
