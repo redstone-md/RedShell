@@ -128,6 +128,7 @@ commands! {
     ConnectSsh => "ssh.connect", "Launch", "Connect to SSH Host…", &["cmd-shift-s"], &["ctrl-shift-s"];
     AddSshHost => "ssh.add_host", "Launch", "Add SSH Host…", &[], &[];
     EditSshHost => "ssh.edit_host", "Launch", "Edit SSH Host…", &[], &[];
+    SshTunnels => "ssh.tunnels", "Launch", "SSH Tunnels…", &[], &[];
     SelectTheme => "theme.select", "Appearance", "Select Theme…", &[], &[];
     ImportTheme => "theme.import_clipboard", "Appearance", "Import tweakcn Theme from Clipboard", &[], &[];
     InsertSnippet => "snippet.insert", "Terminal", "Insert Snippet…", &["cmd-shift-e"], &["ctrl-shift-e"];

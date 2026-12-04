@@ -365,6 +365,12 @@ impl Broker {
         self.shared.honours_askpass(program);
     }
 
+    /// Whether the probe of `program` is done, so its processes get askpass
+    /// if it honours it.
+    pub fn probed(&self, program: &str) -> bool {
+        matches!(self.shared.versions.lock().get(program), Some(Probe::Done(_)))
+    }
+
     /// The askpass environment for one process pointed at `target`, without
     /// checking the ssh version.
     pub fn issue(&self, target: AskpassTarget, mode: AskpassMode) -> BTreeMap<String, String> {

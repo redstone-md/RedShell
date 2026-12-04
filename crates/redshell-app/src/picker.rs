@@ -28,6 +28,8 @@ pub enum PickerKind {
     SshHosts,
     /// SSH hosts to edit.
     EditHost,
+    /// Every port forward of every host; Enter starts or stops its tunnel.
+    Tunnels,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -206,6 +208,12 @@ impl Picker {
         self.edit = true;
         self.hints =
             vec![("up down", "navigate"), ("enter", confirm_label), (Self::EDIT_KEY, "edit"), ("escape", "close")];
+        self
+    }
+
+    /// Names what Enter does in the footer.
+    pub fn with_confirm(mut self, confirm_label: &'static str) -> Self {
+        self.hints = vec![("up down", "navigate"), ("enter", confirm_label), ("escape", "close")];
         self
     }
 

@@ -4,7 +4,10 @@
 //! This is a child module of `workspace` so it can manage the overlay
 //! directly.
 
+use redshell_remote::TunnelState;
+
 use super::*;
+use crate::tunnels::Tunnels;
 
 impl Workspace {
     /// The command palette: built-in commands, then plugin commands.
@@ -42,6 +45,61 @@ impl Workspace {
             ("SSH hosts", "Connect to…")
         };
         self.open_picker(kind, title, placeholder, items, None, window, cx);
+    }
+
+    /// Every port forward of every host with its tunnel's state. Enter
+    /// starts or stops the tunnel and leaves the picker open, so the state
+    /// can be watched as it changes.
+    pub(super) fn open_tunnel_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let items = Self::tunnel_items(cx);
+        self.open_picker(PickerKind::Tunnels, "SSH tunnels", "Start or stop a tunnel…", items, None, window, cx);
+    }
+
+    /// Picker rows of the tunnels: the forward, its host and route, its state.
+    fn tunnel_items(cx: &App) -> Vec<PickerItem> {
+        Tunnels::entries(cx)
+            .into_iter()
+            .map(|entry| {
+                // The title is the kind and route, unless the forward has a label.
+                let mut subtitle = match entry.forward.label {
+                    Some(_) => format!("{} · {} {}", entry.key.host, entry.forward.kind.label(), entry.forward.route()),
+                    None => entry.key.host.clone(),
+                };
+                if let TunnelState::Failed(reason) = &entry.state {
+                    subtitle = format!("{subtitle} · {reason}");
+                }
+                let variant = match entry.state {
+                    TunnelState::Up => BadgeVariant::Success,
+                    TunnelState::Failed(_) => BadgeVariant::Destructive,
+                    TunnelState::Starting | TunnelState::Stopped => BadgeVariant::Secondary,
+                };
+                PickerItem {
+                    id: entry.key.id(),
+                    icon: Some(IconName::ArrowRightLeft),
+                    title: entry.forward.title(),
+                    subtitle,
+                    badge: Some((entry.state.label().to_owned(), variant)),
+                    ..Default::default()
+                }
+            })
+            .collect()
+    }
+
+    /// Starts or stops the tunnel picked as `id`.
+    pub(super) fn toggle_tunnel(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(entry) = Tunnels::entries(cx).into_iter().find(|e| e.key.id() == id) {
+            Tunnels::toggle(&entry.key, cx);
+        }
+    }
+
+    /// Shows the tunnels' current states in an open tunnel picker.
+    pub(super) fn refresh_tunnel_picker(&mut self, cx: &mut Context<Self>) {
+        if let Some(Overlay::Picker(picker)) = &self.overlay
+            && picker.read(cx).kind == PickerKind::Tunnels
+        {
+            let items = Self::tunnel_items(cx);
+            picker.update(cx, |picker, cx| picker.set_items(items, cx));
+        }
     }
 
     /// The SSH host editor, for the host `name` or a new one.

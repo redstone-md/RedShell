@@ -21,6 +21,7 @@ mod settings_view;
 mod ssh_hosts;
 mod state;
 mod terminal_view;
+mod tunnels;
 mod update;
 mod window_state;
 mod workspace;
@@ -30,6 +31,7 @@ use redshell_core::AppEvent;
 use redshell_ui::TitleBar;
 
 use crate::state::{AppState, after_settings_change, window_background_appearance};
+use crate::tunnels::Tunnels;
 use crate::workspace::Workspace;
 
 /// Opens a workspace window. The first one (`beside` is `None`) restores
@@ -68,6 +70,8 @@ fn main() {
         state.start_askpass();
         cx.set_global(state);
         Workspace::answer_askpass_requests(cx);
+        Tunnels::init(cx);
+        Workspace::follow_tunnels(cx);
         after_settings_change(cx);
         cx.global_mut::<AppState>().emit(AppEvent::Started { version: env!("CARGO_PKG_VERSION").into() });
 
@@ -79,9 +83,10 @@ fn main() {
         })
         .detach();
         // However the app ends (Quit, the last window's close button), plugins
-        // hear of it and the history is written out.
+        // hear of it, the tunnels stop and the history is written out.
         cx.on_app_quit(|cx| {
             cx.global_mut::<AppState>().emit(AppEvent::Quitting);
+            Tunnels::stop_all(cx);
             if let Some(history) = &cx.global::<AppState>().history {
                 history.flush();
             }
@@ -90,6 +95,7 @@ fn main() {
         .detach();
 
         open_window(None, cx);
+        Tunnels::auto_start(cx);
         cx.activate(true);
     });
 }

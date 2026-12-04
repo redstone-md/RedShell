@@ -412,11 +412,15 @@ struct Reapply {
     keybindings: bool,
     window_background: bool,
     update_checks: bool,
+    /// Tunnels whose forward changed or went away stop.
+    tunnels: bool,
 }
 
 impl Reapply {
-    const NOTHING: Self = Self { theme: false, keybindings: false, window_background: false, update_checks: false };
-    const EVERYTHING: Self = Self { theme: true, keybindings: true, window_background: true, update_checks: true };
+    const NOTHING: Self =
+        Self { theme: false, keybindings: false, window_background: false, update_checks: false, tunnels: false };
+    const EVERYTHING: Self =
+        Self { theme: true, keybindings: true, window_background: true, update_checks: true, tunnels: true };
 
     fn between(old: &Settings, new: &Settings) -> Self {
         if old == new {
@@ -427,6 +431,7 @@ impl Reapply {
             keybindings: old.keybindings != new.keybindings,
             window_background: old.appearance.window_background != new.appearance.window_background,
             update_checks: old.updates != new.updates,
+            tunnels: old.ssh != new.ssh,
         }
     }
 }
@@ -442,6 +447,9 @@ fn reapply(cx: &mut App, changes: Reapply) {
     }
     if changes.window_background {
         apply_window_background(cx);
+    }
+    if changes.tunnels {
+        crate::tunnels::Tunnels::reconcile(cx);
     }
     if changes.update_checks {
         crate::update::Updater::sync(cx);
@@ -642,7 +650,7 @@ mod tests {
         assert_eq!(Reapply::between(&old, &new), Reapply { theme: true, ..Reapply::NOTHING });
         new.appearance.window_background = WindowBackground::Blurred;
         new.keybindings.insert("f2".into(), "tab.new".into());
-        let all_but_updates = Reapply { update_checks: false, ..Reapply::EVERYTHING };
+        let all_but_updates = Reapply { update_checks: false, tunnels: false, ..Reapply::EVERYTHING };
         assert_eq!(Reapply::between(&old, &new), all_but_updates);
     }
 

@@ -55,6 +55,8 @@ mod status_bar;
 mod tab_bar;
 #[path = "tmux_native.rs"]
 mod tmux_native;
+#[path = "tunnel_events.rs"]
+mod tunnel_events;
 
 /// Longest path shown as a tab or sidebar label before it is cut down to its
 /// last components.
@@ -1195,6 +1197,7 @@ impl Workspace {
             match kind {
                 PickerKind::History => p = p.with_item_actions(),
                 PickerKind::SshHosts => p = p.with_edit("connect"),
+                PickerKind::Tunnels => p = p.with_confirm("start or stop"),
                 _ => {}
             }
             if let Some(id) = &select {
@@ -1225,6 +1228,7 @@ impl Workspace {
                 }
             }
             PickerEvent::Action { .. } => {}
+            PickerEvent::Confirmed { kind: PickerKind::Tunnels, id, .. } => self.toggle_tunnel(&id, cx),
             PickerEvent::Edit { id, .. } => {
                 let name = cx.global::<AppState>().find_profile(&id).map(|p| p.name);
                 self.open_host_editor(name.as_deref(), window, cx);
@@ -1263,7 +1267,7 @@ impl Workspace {
                         }
                     }
                     PickerKind::NativeMux => self.native_pick(&id, window, cx),
-                    PickerKind::Fonts => {}
+                    PickerKind::Fonts | PickerKind::Tunnels => {}
                     PickerKind::History => {
                         if let Ok(uuid) = id.parse() {
                             self.open_recording(uuid, strong, window, cx);
@@ -1798,6 +1802,7 @@ impl CommandTarget for Workspace {
             "ssh.connect" => self.open_host_picker(PickerKind::SshHosts, window, cx),
             "ssh.add_host" => self.open_host_editor(None, window, cx),
             "ssh.edit_host" => self.open_host_picker(PickerKind::EditHost, window, cx),
+            "ssh.tunnels" => self.open_tunnel_picker(window, cx),
             "theme.select" => self.open_theme_picker(window, cx),
             "theme.import_clipboard" => self.import_theme_from_clipboard(cx),
             "snippet.insert" => self.open_snippet_picker(window, cx),

@@ -13,8 +13,12 @@ use redshell_core::display_path::PathDisplay;
 use redshell_core::settings::{AppearanceSettings, SidebarSection};
 use redshell_core::{LaunchKind, LaunchProfile, SessionId};
 use redshell_history::SessionRecord;
+use redshell_remote::TunnelState;
 use redshell_remote::{MuxSession, MuxTarget};
-use redshell_ui::{Button, ButtonSize, ButtonVariant, IconName, ListItem, Menu, MenuEntry, StyledExt, ThemeExt, alpha};
+use redshell_ui::{
+    Button, ButtonSize, ButtonVariant, Icon, IconName, IconSize, ListItem, Menu, MenuEntry, StyledExt, ThemeExt,
+    Tooltip, alpha,
+};
 
 use super::tab_bar::on_workspace;
 use super::{DragGhost, PATH_LABEL_MAX_CHARS, Tab, Workspace};
@@ -22,6 +26,7 @@ use crate::commands::CommandTarget;
 use crate::mux_listings::{self, ListingError, SidebarHost, sidebar_hosts};
 use crate::ssh_hosts::{self, HostBook, Source};
 use crate::state::{AppState, Surfaces, update_settings};
+use crate::tunnels::Tunnels;
 
 /// Drag payload of the sidebar's resize handle.
 #[derive(Clone)]
@@ -282,7 +287,9 @@ impl Workspace {
             rows.extend(group.map(|group| group_label(group, cx)));
             rows.extend(hosts.into_iter().map(|p| {
                 let name = p.name.clone();
+                let tunnels = tunnel_indicator(Tunnels::up_on(&name, cx), cx);
                 profile_row(p, cx)
+                    .when_some(tunnels, ListItem::end)
                     .on_right_click(cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
                         // Keep the root from taking focus away from the menu.
                         window.prevent_default();
@@ -295,8 +302,9 @@ impl Workspace {
     }
 
     /// The right-click menu of SSH host `name`: connect, edit, duplicate,
-    /// install the user's key on it, and delete it (or reset it to its `~/.ssh/config` entry). A host only
-    /// in `~/.ssh/config` can't be deleted.
+    /// start and stop its port forwards, install the user's key on it, and
+    /// delete it (or reset it to its `~/.ssh/config` entry). A host only in
+    /// `~/.ssh/config` can't be deleted.
     fn open_host_menu(&mut self, name: &str, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let book = HostBook::load(cx);
         let Some(source) = book.source(name) else { return };
@@ -315,6 +323,22 @@ impl Workspace {
             });
             MenuEntry::new(label, confirm).icon(icon)
         });
+        let forwards: Vec<_> = Tunnels::of_host(name, cx)
+            .into_iter()
+            .map(|entry| {
+                let detail = match &entry.state {
+                    TunnelState::Failed(reason) => format!("Failed: {reason}"),
+                    state => format!("{} · {}", entry.forward.route(), state.label()),
+                };
+                let key = entry.key.clone();
+                MenuEntry::new(entry.forward.title(), move |_, cx| Tunnels::toggle(&key, cx))
+                    .detail(Some(detail))
+                    .checked(entry.state.is_active())
+            })
+            .collect();
+        // Only a host with forwards has the submenu.
+        let forwards = (!forwards.is_empty())
+            .then(|| MenuEntry::submenu("Port Forwarding", forwards).icon(IconName::ArrowRightLeft));
         let menu = Menu::build(window, cx, |menu| {
             let menu = menu
                 .at(position)
@@ -327,6 +351,7 @@ impl Workspace {
                     MenuEntry::new("Duplicate", on(|_, name, _, cx| _ = ssh_hosts::duplicate(cx, name)))
                         .icon(IconName::Copy),
                 )
+                .entries(forwards)
                 .entry(
                     MenuEntry::new(
                         "Install Key on Server…",
@@ -393,6 +418,19 @@ fn mux_row(key: &str, s: &MuxSession, cx: &mut Context<Workspace>) -> AnyElement
             }
         }))
         .into_any_element()
+}
+
+/// The mark of a host with `up` tunnels up, if it has any.
+fn tunnel_indicator(up: usize, cx: &App) -> Option<AnyElement> {
+    let color = cx.theme().ui().chart_2;
+    let tip = if up == 1 { "1 tunnel up".to_owned() } else { format!("{up} tunnels up") };
+    (up > 0).then(|| {
+        div()
+            .id("tunnels-up")
+            .tooltip(Tooltip::text(tip))
+            .child(Icon::new(IconName::ArrowRightLeft).size(IconSize::XSmall).color(color))
+            .into_any_element()
+    })
 }
 
 /// A muted heading: a machine above its sessions, a group above its hosts.
