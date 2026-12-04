@@ -53,6 +53,7 @@ impl Harness {
             .post(format!("{origin}/api/setup"))
             .header("origin", origin)
             .header("content-type", "application/json")
+            .header(redshell_protocol::CHANGE_HEADER, redshell_protocol::CHANGE_HEADER_VALUE)
             .body(body.to_string())
             .send()
             .await

@@ -170,7 +170,10 @@ impl Api {
         url: Url,
         body: Option<&impl Serialize>,
     ) -> Result<reqwest::RequestBuilder, ApiFailure> {
-        let mut request = self.http.request(method, url);
+        let mut request = self
+            .http
+            .request(method, url)
+            .header(redshell_protocol::CHANGE_HEADER, redshell_protocol::CHANGE_HEADER_VALUE);
         if let Some(token) = &self.token {
             request = request.bearer_auth(token.as_str());
         }

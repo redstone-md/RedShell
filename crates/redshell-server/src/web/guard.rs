@@ -24,13 +24,12 @@ use axum::http::{HeaderMap, HeaderValue, Method, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
+use redshell_protocol::{CHANGE_HEADER, CHANGE_HEADER_VALUE};
+
 use super::Shared;
 use super::error::Failure;
 use crate::auth::{COOKIE, Client, Principal, SESSION_TTL};
 use crate::config::ServerConfig;
-
-/// The header every state-changing `/api` request carries, with the value `1`.
-pub const CSRF_HEADER: &str = "x-redshell";
 
 impl FromRequestParts<Shared> for Client {
     type Rejection = std::convert::Infallible;
@@ -96,7 +95,8 @@ pub async fn check_origin(State(app): State<Shared>, req: Request, next: Next) -
             _ => {}
         }
     }
-    if changes_state && req.headers().get(CSRF_HEADER).is_none_or(|v| v.as_bytes() != b"1") {
+    if changes_state && req.headers().get(CHANGE_HEADER).is_none_or(|v| v.as_bytes() != CHANGE_HEADER_VALUE.as_bytes())
+    {
         return Failure::forbidden("a request that changes something needs the header X-RedShell: 1").into_response();
     }
     next.run(req).await

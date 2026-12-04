@@ -121,8 +121,10 @@ impl Harness {
 
 /// An HTTP client that sends `X-RedShell: 1`, as every client of the API does.
 fn client() -> reqwest::Client {
-    let headers =
-        HeaderMap::from_iter([(reqwest::header::HeaderName::from_static("x-redshell"), HeaderValue::from_static("1"))]);
+    let headers = HeaderMap::from_iter([(
+        reqwest::header::HeaderName::from_static(redshell_protocol::CHANGE_HEADER),
+        HeaderValue::from_static(redshell_protocol::CHANGE_HEADER_VALUE),
+    )]);
     reqwest::Client::builder().default_headers(headers).build().unwrap()
 }
 
