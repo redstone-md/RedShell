@@ -80,6 +80,7 @@ impl From<AuthError> for Failure {
             AuthError::BadRequest(_) => Self::new(ErrorCode::BadRequest, message),
             AuthError::Forbidden(_) => Self::new(ErrorCode::Forbidden, message),
             AuthError::Conflict(_) => Self::new(ErrorCode::Conflict, message),
+            AuthError::NotFound(_) => Self::new(ErrorCode::NotFound, message),
             AuthError::Internal(err) => err.into(),
         }
     }

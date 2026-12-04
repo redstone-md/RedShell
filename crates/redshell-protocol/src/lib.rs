@@ -2,7 +2,8 @@
 //!
 //! Everything that crosses the wire between `redshell-server` and its
 //! clients: REST request and response bodies ([`api`]), sessions, agents and
-//! approvals ([`session`]), SSH hosts ([`hosts`]), and the WebSocket messages and binary framing
+//! approvals ([`session`]), SSH hosts ([`hosts`]), desktop pairing
+//! ([`pairing`]), and the WebSocket messages and binary framing
 //! ([`ws`]). The PWA uses the same types as TypeScript, generated into
 //! `web/src/protocol/` by this crate's tests (`cargo test -p
 //! redshell-protocol`), so there is one source of truth.
@@ -14,11 +15,13 @@
 
 pub mod api;
 pub mod hosts;
+pub mod pairing;
 pub mod session;
 pub mod ws;
 
 pub use api::*;
 pub use hosts::*;
+pub use pairing::*;
 pub use session::*;
 pub use ws::*;
 
@@ -67,6 +70,10 @@ mod typescript {
             RenameSessionRequest,
             ApprovalAnswer,
             SshHost,
+            PairRequest,
+            PairStarted,
+            PairStatus,
+            PairingInfo,
             ClientMessage,
             ServerMessage,
         );

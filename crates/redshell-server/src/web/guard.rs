@@ -19,7 +19,7 @@ use axum::response::{IntoResponse, Response};
 
 use super::Shared;
 use super::error::Failure;
-use crate::auth::{COOKIE, Client, SESSION_TTL};
+use crate::auth::{COOKIE, Client, Principal, SESSION_TTL};
 use crate::config::ServerConfig;
 
 impl FromRequestParts<Shared> for Client {
@@ -84,8 +84,9 @@ pub async fn require_auth(State(app): State<Shared>, req: Request, next: Next) -
     let (mut parts, body) = req.into_parts();
     let client = client(&app.config, &parts);
     let cookie = session_cookie(&parts.headers);
-    let principal = app.auth.authenticate(cookie.as_deref(), bearer(&parts.headers).as_deref(), &client);
-    let Some(principal) = principal else { return Failure::unauthorized().into_response() };
+    let Some(principal) = principal(&app, &parts.headers, &client) else {
+        return Failure::unauthorized().into_response();
+    };
     let renewed = principal.renewed;
     parts.extensions.insert(principal);
     let mut response = next.run(Request::from_parts(parts, body)).await;
@@ -96,6 +97,11 @@ pub async fn require_auth(State(app): State<Shared>, req: Request, next: Next) -
         response.headers_mut().append(header::SET_COOKIE, set_cookie(&token));
     }
     response
+}
+
+/// Who is signed in with the request's cookie or bearer token.
+pub fn principal(app: &Shared, headers: &HeaderMap, client: &Client) -> Option<Principal> {
+    app.auth.authenticate(session_cookie(headers).as_deref(), bearer(headers).as_deref(), client)
 }
 
 /// The session cookie's token, if the request has one.
@@ -110,7 +116,7 @@ pub fn session_cookie(headers: &HeaderMap) -> Option<String> {
         .map(|(_, value)| value.to_owned())
 }
 
-fn bearer(headers: &HeaderMap) -> Option<String> {
+pub fn bearer(headers: &HeaderMap) -> Option<String> {
     let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
     let (scheme, token) = value.split_once(' ')?;
     scheme.eq_ignore_ascii_case("bearer").then(|| token.trim().to_owned())

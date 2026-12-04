@@ -22,6 +22,10 @@ pub enum AuditEvent {
     ApprovalAnswered,
     HostSaved,
     HostRemoved,
+    PairingRequested,
+    PairingApproved,
+    PairingRejected,
+    Paired,
 }
 
 impl AuditEvent {
@@ -39,6 +43,10 @@ impl AuditEvent {
             Self::ApprovalAnswered => "approval_answered",
             Self::HostSaved => "host_saved",
             Self::HostRemoved => "host_removed",
+            Self::PairingRequested => "pairing_requested",
+            Self::PairingApproved => "pairing_approved",
+            Self::PairingRejected => "pairing_rejected",
+            Self::Paired => "paired",
         }
     }
 }

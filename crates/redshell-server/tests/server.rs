@@ -267,6 +267,74 @@ async fn static_pages_carry_security_headers() {
 }
 
 #[tokio::test]
+async fn desktops_pair_with_a_code_typed_in_a_signed_in_browser() {
+    let h = Harness::start("").await;
+    let cookie = format!("__Host-redshell-session={}", h.setup().await);
+    let pair = |name: &str| h.post("/api/pair", json!({"device_name": name, "platform": "Linux"})).send();
+    let started: Value = pair("Work laptop").await.unwrap().json().await.unwrap();
+    let (id, code, secret) = (&started["id"], started["code"].as_str().unwrap(), &started["poll_secret"]);
+    assert_eq!(started["url"], format!("{}/pair", h.origin()));
+    let poll =
+        |secret: &str| h.http.get(h.url(&format!("/api/pair/{}", id.as_str().unwrap()))).bearer_auth(secret).send();
+    let status: Value = poll(secret.as_str().unwrap()).await.unwrap().json().await.unwrap();
+    assert_eq!(status["state"], "pending", "polled before approval");
+    assert_eq!(poll("wrong secret").await.unwrap().status(), StatusCode::NOT_FOUND);
+
+    // The browser: the code needs a sign-in, comes only in the path, and a wrong one is not found.
+    let browser = |method: reqwest::Method, path: &str| {
+        h.http.request(method, h.url(path)).header("cookie", &cookie).header("origin", h.origin())
+    };
+    let anonymous = h.http.get(h.url(&format!("/api/pair/{code}"))).send().await.unwrap();
+    assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+    let wrong = browser(reqwest::Method::GET, "/api/pair/ZZZ-ZZZ").send().await.unwrap();
+    assert_eq!(wrong.status(), StatusCode::NOT_FOUND);
+    let info: Value = browser(reqwest::Method::GET, &format!("/api/pair/{}", code.to_lowercase()))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!((info["device_name"].as_str(), info["platform"].as_str()), (Some("Work laptop"), Some("Linux")));
+    let from_link =
+        browser(reqwest::Method::POST, &format!("/api/pair/{code}/approve?code={code}")).send().await.unwrap();
+    assert_eq!(from_link.status(), StatusCode::BAD_REQUEST, "a code in a link is not accepted");
+    let cross_site = h.http.post(h.url(&format!("/api/pair/{code}/approve"))).header("cookie", &cookie);
+    let cross_site = cross_site.header("origin", "https://evil.example").send().await.unwrap();
+    assert_eq!(cross_site.status(), StatusCode::FORBIDDEN);
+    let approved = browser(reqwest::Method::POST, &format!("/api/pair/{code}/approve")).send().await.unwrap();
+    assert_eq!(approved.status(), StatusCode::OK);
+    let again = browser(reqwest::Method::POST, &format!("/api/pair/{code}/reject")).send().await.unwrap();
+    assert_eq!(again.status(), StatusCode::CONFLICT);
+
+    // The device collects its token once.
+    let status: Value = poll(secret.as_str().unwrap()).await.unwrap().json().await.unwrap();
+    assert_eq!((status["state"].as_str(), status["user"]["username"].as_str()), (Some("approved"), Some("me")));
+    let token = status["device_token"].as_str().unwrap();
+    let devices: Value =
+        h.http.get(h.url("/api/account/devices")).bearer_auth(token).send().await.unwrap().json().await.unwrap();
+    assert_eq!(devices[0]["name"], "Work laptop");
+    assert_eq!(poll(secret.as_str().unwrap()).await.unwrap().status(), StatusCode::NOT_FOUND, "only once");
+
+    // A rejected request tells the device so.
+    let started: Value = pair("Stranger").await.unwrap().json().await.unwrap();
+    let code = started["code"].as_str().unwrap();
+    browser(reqwest::Method::POST, &format!("/api/pair/{code}/reject")).send().await.unwrap();
+    let url = h.url(&format!("/api/pair/{}", started["id"].as_str().unwrap()));
+    let status: Value = h
+        .http
+        .get(url)
+        .bearer_auth(started["poll_secret"].as_str().unwrap())
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(status["state"], "rejected");
+}
+
+#[tokio::test]
 async fn hosts_are_saved_in_the_config_and_offered_at_once() {
     let h = Harness::start("").await;
     h.setup().await;

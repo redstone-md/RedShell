@@ -194,6 +194,24 @@ another. After `approval_timeout_secs` a request is settled with no decision.
 Agent states: `idle` (started), `working`, `needs_approval`, `needs_input` (Claude's idle and
 question prompts), `finished` (with the last message).
 
+## Pairing a desktop
+
+The desktop can sign in with a name and password, or be approved from a browser that is signed
+in already, with a passkey for example, so the desktop never sees a password:
+
+1. The desktop asks for a pairing request (`POST /api/pair` with its name and system) and shows
+   the short code it gets, such as `KX7-4MP`, then opens `<public_url>/pair`.
+2. In the browser, you type that code. The page shows the device's name and system and the
+   address the request came from, and you approve or reject it.
+3. The desktop polls its request with the secret only it holds and receives its device token,
+   once. The device then shows under the account like any other.
+
+The code is only ever typed: the pairing page has no link that fills it in, and the server
+refuses a code that comes with a query string, so a request someone else started cannot be
+approved by clicking a link. A request expires after 10 minutes. Requests are rate-limited per
+address, at most 64 wait at once, and wrong codes slow down further attempts of that user;
+requests, approvals, rejections and collected tokens are in the audit log.
+
 ## SSH hosts
 
 The hosts API reads and writes the server's `[[ssh.hosts]]` in `config.toml`, in place: comments
@@ -227,8 +245,8 @@ fields that differ, which ssh layers over the file's own.
   other than `public_url` or the host they were sent to (`https`, or `http` when the server has
   no TLS of its own), and when a cookie comes without any `Origin`. Clients that are not
   browsers send no `Origin` and use bearer tokens.
-- Every `/api` endpoint needs a sign-in except `/api/auth/info`, `/api/auth/sign-in` and
-  `/api/setup`. Responses never include password or token hashes.
+- Every `/api` endpoint needs a sign-in except `/api/auth/info`, `/api/auth/sign-in`,
+  `/api/setup`, and starting and polling a pairing request. Responses never include password or token hashes.
 - Every response carries `Content-Security-Policy` (below), `X-Frame-Options: DENY`,
   `Referrer-Policy: no-referrer` and `X-Content-Type-Options: nosniff`, plus HSTS with
   built-in TLS:
@@ -273,6 +291,10 @@ break an older client.
 | `GET /api/approvals` | → `Approval[]` waiting for an answer |
 | `POST /api/approvals/{id}` | `ApprovalAnswer` → `{}` |
 | `GET /api/fs/folders?path=<absolute>` | → `FolderListing`: up to 200 subfolders, for path completion |
+| `POST /api/pair` | `PairRequest` → `PairStarted` (open, rate-limited) |
+| `GET /api/pair/{id}` | with `Authorization: Bearer <poll_secret>` → `PairStatus` (open) |
+| `GET /api/pair/{code}` | → `PairingInfo`: the waiting request a typed code names |
+| `POST /api/pair/{code}/approve`, `/reject` | → `PairingInfo` |
 | `GET /api/hosts` | → `SshHost[]`: saved hosts (`origin: "redshell"`), then those only in `~/.ssh/config` (`"ssh_config"`) |
 | `POST /api/hosts` | `SshHost` → `SshHost` (201) |
 | `PUT /api/hosts/{name}` | `SshHost` → `SshHost`: saves over `name`, renaming it if the body says so |

@@ -8,6 +8,7 @@ mod auth;
 mod error;
 mod guard;
 mod hosts;
+mod pairing;
 mod sessions;
 mod ws;
 
@@ -41,7 +42,10 @@ pub fn router(app: Shared) -> Router {
     let open = Router::new()
         .route("/auth/info", get(auth::info))
         .route("/auth/sign-in", post(auth::sign_in))
-        .route("/setup", post(auth::setup));
+        .route("/setup", post(auth::setup))
+        .route("/pair", post(pairing::start))
+        // A request id (the device polling) or a code (a signed-in browser): see `pairing::show`.
+        .route("/pair/{key}", get(pairing::show));
     let signed_in = Router::new()
         .route("/auth/sign-out", post(auth::sign_out))
         .route("/auth/me", get(auth::me))
@@ -56,6 +60,8 @@ pub fn router(app: Shared) -> Router {
         .route("/approvals", get(sessions::approvals))
         .route("/approvals/{id}", post(sessions::answer))
         .route("/fs/folders", get(sessions::folders))
+        .route("/pair/{code}/approve", post(pairing::approve))
+        .route("/pair/{code}/reject", post(pairing::reject))
         .route("/hosts", get(hosts::list).post(hosts::create))
         .route("/hosts/{name}", put(hosts::replace).delete(hosts::remove))
         .route("/ws", get(ws::upgrade))

@@ -2,6 +2,7 @@
 //! browser sessions and device tokens.
 
 mod limiter;
+mod pairing;
 pub mod password;
 pub mod secret;
 mod user_agent;
@@ -16,6 +17,8 @@ use crate::bus::{Bus, BusEvent};
 use crate::now_ms;
 use crate::store::{AuditEvent, Credential, Store};
 use limiter::Limiter;
+use pairing::Pairings;
+pub use pairing::is_code as is_pairing_code;
 
 /// Name of the browser session cookie. The `__Host-` prefix makes browsers
 /// accept it only when Secure, for this host and path `/`.
@@ -75,6 +78,8 @@ pub enum AuthError {
     Forbidden(String),
     #[error("{0}")]
     Conflict(String),
+    #[error("{0}")]
+    NotFound(String),
     #[error(transparent)]
     Internal(#[from] anyhow::Error),
 }
@@ -94,6 +99,7 @@ pub struct Auth {
     /// Password checks run one at a time: each takes 19 MiB, and a burst of
     /// guesses must meet the backoff the previous guess earned.
     password_checks: tokio::sync::Semaphore,
+    pairings: Pairings,
 }
 
 impl Auth {
@@ -105,6 +111,7 @@ impl Auth {
             setup: Mutex::new(None),
             base_url,
             password_checks: tokio::sync::Semaphore::new(1),
+            pairings: Pairings::default(),
         }
     }
 
@@ -178,12 +185,7 @@ impl Auth {
                 return Err(AuthError::RateLimited(wait));
             }
         }
-        let device = match req.device_name.as_deref().map(str::trim) {
-            Some(name) if name.is_empty() || name.chars().count() > 100 => {
-                return Err(AuthError::BadRequest("a device name has 1 to 100 characters".into()));
-            }
-            name => name.map(str::to_owned),
-        };
+        let device = req.device_name.as_deref().map(device_name).transpose()?;
         let record = self.store.find_user(&req.username)?;
         let hash = record.as_ref().map(|r| r.password_hash.clone());
         if !password::verify(req.password, hash).await {
@@ -328,6 +330,16 @@ impl Auth {
     #[cfg(test)]
     pub fn setup_code(&self) -> Option<String> {
         self.setup.lock().as_ref().map(|s| s.code.clone())
+    }
+}
+
+/// A device's name, trimmed: 1 to 100 characters, no control characters.
+fn device_name(name: &str) -> Result<String, AuthError> {
+    let name = name.trim();
+    if (1..=100).contains(&name.chars().count()) && !name.chars().any(char::is_control) {
+        Ok(name.to_owned())
+    } else {
+        Err(AuthError::BadRequest("a device name has 1 to 100 characters".into()))
     }
 }
 
