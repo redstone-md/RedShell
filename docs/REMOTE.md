@@ -229,7 +229,9 @@ token), or be paired from a browser that signed in with one.
 
 Every ceremony's state stays on the server, under a random id the client sends back, for five
 minutes and one use; a registration can only be finished by the browser or device that started
-it. Failed passkey sign-ins count against the address like wrong passwords.
+it. Starting a sign-in needs no account, so each client address holds a few sign-in ceremonies
+at most and registrations are kept apart from them. Failed passkey sign-ins count against the
+address like wrong passwords.
 
 **Passkey-only.** With at least one passkey, a user can turn password sign-in off. Then the
 right password is answered with `passkey_required` (a wrong one still with
