@@ -260,6 +260,7 @@ impl Workspace {
             }
             SettingsEvent::ImportTheme => this.import_theme_from_clipboard(cx),
             SettingsEvent::RevealConfig => this.run_command("settings.reveal", window, cx),
+            SettingsEvent::Notice(title, detail) => this.toasts.push(ToastKind::Info, title.clone(), detail.clone()),
         });
         self.set_overlay(Overlay::Settings(view), Some(sub), window, cx);
     }

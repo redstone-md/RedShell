@@ -14,15 +14,19 @@ use crate::state::{AppState, update_settings};
 
 mod options;
 mod pages;
+mod servers;
 use options::{Tab, follows_system, font_choices, pick_theme};
 use pages::reset_section;
+use servers::{Notice, ServersPage};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SettingsEvent {
     Close,
     EditFile,
     ImportTheme,
     RevealConfig,
+    /// A toast for the window: its title and details.
+    Notice(String, Option<String>),
 }
 
 /// Which font setting the font picker edits.
@@ -38,16 +42,19 @@ pub struct SettingsView {
     font_picker: Option<(FontTarget, Entity<Picker>, Subscription)>,
     /// The section whose reset button was clicked once (a second click resets).
     reset_armed: Option<Tab>,
+    /// The Servers page, once shown; it keeps its dialogs and typed text.
+    servers: Option<(Entity<ServersPage>, Subscription)>,
 }
 
 impl EventEmitter<SettingsEvent> for SettingsView {}
 
 impl Focusable for SettingsView {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        match &self.font_picker {
-            Some((_, picker, _)) => picker.focus_handle(cx),
-            None => self.focus.clone(),
+        if let Some((_, picker, _)) = &self.font_picker {
+            return picker.focus_handle(cx);
         }
+        let dialog = self.servers.as_ref().and_then(|(page, _)| page.read(cx).dialog_focus(cx));
+        dialog.unwrap_or_else(|| self.focus.clone())
     }
 }
 
@@ -55,7 +62,20 @@ impl SettingsView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window);
-        Self { focus, tab: Tab::Appearance, font_picker: None, reset_armed: None }
+        Self { focus, tab: Tab::Appearance, font_picker: None, reset_armed: None, servers: None }
+    }
+
+    /// The Servers page, made the first time it is shown.
+    fn servers_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<ServersPage> {
+        if let Some((page, _)) = &self.servers {
+            return page.clone();
+        }
+        let page = cx.new(|cx| ServersPage::new(window, cx));
+        let sub = cx.subscribe(&page, |_, _, Notice(title, detail): &Notice, cx| {
+            cx.emit(SettingsEvent::Notice(title.clone(), detail.clone()));
+        });
+        self.servers = Some((page.clone(), sub));
+        page
     }
 
     fn open_font_picker(&mut self, target: FontTarget, window: &mut Window, cx: &mut Context<Self>) {
@@ -267,12 +287,18 @@ impl SettingsView {
 }
 
 impl Render for SettingsView {
-    fn render(&mut self, _w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.theme().clone();
         let ui = *t.ui();
-        let rows = self.tab.rows(&cx.global::<AppState>().settings);
-        let body: Vec<AnyElement> = rows.into_iter().filter_map(|row| row.render(cx)).collect();
-        let reset = self.reset_button(cx);
+        // The Servers page is not a list of settings, and has nothing to reset.
+        let (body, reset): (Vec<AnyElement>, Option<AnyElement>) = if self.tab == Tab::Servers {
+            (vec![self.servers_page(window, cx).into_any_element()], None)
+        } else {
+            let rows = self.tab.rows(&cx.global::<AppState>().settings);
+            (rows.into_iter().filter_map(|row| row.render(cx)).collect(), Some(self.reset_button(cx)))
+        };
+        let dialog =
+            self.servers.as_ref().filter(|_| self.tab == Tab::Servers).and_then(|(page, _)| page.read(cx).dialog());
         let problems = cx.global::<AppState>().problems.clone();
         let this = cx.entity().downgrade();
         let close = this.clone();
@@ -352,10 +378,15 @@ impl Render for SettingsView {
                                     .child(SharedString::from(p))
                             }))
                             .children(body)
-                            .child(reset),
+                            .children(reset),
                     ),
             );
-        // The font picker opens on top of the settings card.
-        div().absolute().inset_0().child(modal).children(self.font_picker.as_ref().map(|(_, p, _)| p.clone()))
+        // The font picker and the sign-in dialogs open on top of the settings card.
+        div()
+            .absolute()
+            .inset_0()
+            .child(modal)
+            .children(self.font_picker.as_ref().map(|(_, p, _)| p.clone()))
+            .children(dialog)
     }
 }

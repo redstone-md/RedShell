@@ -55,11 +55,13 @@ pub enum Tab {
     Terminal,
     Safety,
     Sessions,
+    Servers,
     Keys,
 }
 
 impl Tab {
-    pub const ALL: [Self; 5] = [Self::Appearance, Self::Terminal, Self::Safety, Self::Sessions, Self::Keys];
+    pub const ALL: [Self; 6] =
+        [Self::Appearance, Self::Terminal, Self::Safety, Self::Sessions, Self::Servers, Self::Keys];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -67,6 +69,7 @@ impl Tab {
             Self::Terminal => "Terminal",
             Self::Safety => "Safety",
             Self::Sessions => "Sessions",
+            Self::Servers => "Servers",
             Self::Keys => "Keybindings",
         }
     }
@@ -77,6 +80,7 @@ impl Tab {
             Self::Terminal => IconName::Terminal,
             Self::Safety => IconName::Shield,
             Self::Sessions => IconName::History,
+            Self::Servers => IconName::Cloud,
             Self::Keys => IconName::Keyboard,
         }
     }

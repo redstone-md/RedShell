@@ -184,6 +184,8 @@ impl Tab {
             Tab::Terminal => terminal(s),
             Tab::Safety => safety(s),
             Tab::Sessions => sessions(s),
+            // A page of its own (`servers.rs`): no rows, and nothing to reset.
+            Tab::Servers => Vec::new(),
             Tab::Keys => keybindings(s),
         }
     }

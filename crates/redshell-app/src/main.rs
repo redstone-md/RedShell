@@ -19,6 +19,8 @@ mod plugins_view;
 mod prompt_dialog;
 mod restore;
 mod search;
+mod server_dialogs;
+mod servers;
 mod settings_view;
 mod sftp_view;
 mod ssh_hosts;
@@ -33,6 +35,7 @@ use gpui::{App, AppContext as _, Application, Window, WindowOptions};
 use redshell_core::AppEvent;
 use redshell_ui::TitleBar;
 
+use crate::servers::Servers;
 use crate::state::{AppState, after_settings_change, window_background_appearance};
 use crate::tunnels::Tunnels;
 use crate::workspace::Workspace;
@@ -75,6 +78,7 @@ fn main() {
         Workspace::answer_askpass_requests(cx);
         Tunnels::init(cx);
         Workspace::follow_tunnels(cx);
+        Servers::init(cx);
         after_settings_change(cx);
         cx.global_mut::<AppState>().emit(AppEvent::Started { version: env!("CARGO_PKG_VERSION").into() });
 

@@ -414,13 +414,27 @@ struct Reapply {
     update_checks: bool,
     /// Tunnels whose forward changed or went away stop.
     tunnels: bool,
+    /// Servers connect and disconnect to match `[remote]`.
+    servers: bool,
 }
 
 impl Reapply {
-    const NOTHING: Self =
-        Self { theme: false, keybindings: false, window_background: false, update_checks: false, tunnels: false };
-    const EVERYTHING: Self =
-        Self { theme: true, keybindings: true, window_background: true, update_checks: true, tunnels: true };
+    const NOTHING: Self = Self {
+        theme: false,
+        keybindings: false,
+        window_background: false,
+        update_checks: false,
+        tunnels: false,
+        servers: false,
+    };
+    const EVERYTHING: Self = Self {
+        theme: true,
+        keybindings: true,
+        window_background: true,
+        update_checks: true,
+        tunnels: true,
+        servers: true,
+    };
 
     fn between(old: &Settings, new: &Settings) -> Self {
         if old == new {
@@ -432,6 +446,7 @@ impl Reapply {
             window_background: old.appearance.window_background != new.appearance.window_background,
             update_checks: old.updates != new.updates,
             tunnels: old.ssh != new.ssh,
+            servers: old.remote != new.remote,
         }
     }
 }
@@ -453,6 +468,10 @@ fn reapply(cx: &mut App, changes: Reapply) {
     }
     if changes.update_checks {
         crate::update::Updater::sync(cx);
+    }
+    // Not yet there while the settings are first applied, before it starts.
+    if changes.servers && cx.has_global::<crate::servers::Servers>() {
+        crate::servers::Servers::reconcile(cx);
     }
     cx.refresh_windows();
 }
@@ -650,7 +669,7 @@ mod tests {
         assert_eq!(Reapply::between(&old, &new), Reapply { theme: true, ..Reapply::NOTHING });
         new.appearance.window_background = WindowBackground::Blurred;
         new.keybindings.insert("f2".into(), "tab.new".into());
-        let all_but_updates = Reapply { update_checks: false, tunnels: false, ..Reapply::EVERYTHING };
+        let all_but_updates = Reapply { update_checks: false, tunnels: false, servers: false, ..Reapply::EVERYTHING };
         assert_eq!(Reapply::between(&old, &new), all_but_updates);
     }
 
