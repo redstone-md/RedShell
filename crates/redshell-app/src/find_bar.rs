@@ -52,7 +52,7 @@ impl FindBar {
             InputEvent::Submit | InputEvent::Up => cx.emit(FindEvent::Step(SearchDirection::Older)),
             InputEvent::Down => cx.emit(FindEvent::Step(SearchDirection::Newer)),
             InputEvent::Cancel => cx.emit(FindEvent::Close),
-            InputEvent::SubmitStrong | InputEvent::Tab => {}
+            InputEvent::SubmitStrong | InputEvent::Tab | InputEvent::BackTab => {}
         });
         input.read(cx).focus(window);
         Self { input, case_sensitive: false, regex: false, status: FindStatus::Idle, _sub: sub }

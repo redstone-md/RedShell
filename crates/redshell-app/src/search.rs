@@ -170,7 +170,7 @@ impl SessionSearch {
                 let q = q.clone();
                 self.run_query(&q);
             }
-            InputEvent::Up => self.selected = self.selected.saturating_sub(1),
+            InputEvent::Up | InputEvent::BackTab => self.selected = self.selected.saturating_sub(1),
             InputEvent::Down | InputEvent::Tab => {
                 self.selected = (self.selected + 1).min(self.rows.len().saturating_sub(1))
             }

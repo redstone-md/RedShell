@@ -39,6 +39,8 @@ pub enum InputEvent {
     Up,
     Down,
     Tab,
+    /// Shift+Tab.
+    BackTab,
 }
 
 pub struct TextInput {
@@ -173,6 +175,7 @@ impl TextInput {
             "escape" => cx.emit(InputEvent::Cancel),
             "up" => cx.emit(InputEvent::Up),
             "down" => cx.emit(InputEvent::Down),
+            "tab" if m.shift => cx.emit(InputEvent::BackTab),
             "tab" => cx.emit(InputEvent::Tab),
             "n" if m.control => cx.emit(InputEvent::Down),
             "p" if m.control => cx.emit(InputEvent::Up),

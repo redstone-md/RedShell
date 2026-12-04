@@ -268,7 +268,7 @@ impl Picker {
                 }
                 cx.notify();
             }
-            InputEvent::Up => self.move_by(-1, cx),
+            InputEvent::Up | InputEvent::BackTab => self.move_by(-1, cx),
             InputEvent::Down | InputEvent::Tab => self.move_by(1, cx),
             InputEvent::Submit => self.confirm(false, cx),
             InputEvent::SubmitStrong => self.confirm(true, cx),
