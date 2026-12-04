@@ -5,7 +5,33 @@ import { countChanges, diffHunks, type Hunk } from "./diff";
 export type ApprovalPreview =
   | { kind: "command"; command: string }
   | { kind: "diff"; path: string; newFile: boolean; hunks: Hunk[]; added: number; removed: number }
-  | { kind: "fields"; fields: [key: string, value: string][] };
+  | { kind: "fields"; fields: PreviewField[] };
+
+/** One key of another tool's input: "URL" and its value, prose set as language, data as mono. */
+export interface PreviewField {
+  label: string;
+  value: string;
+  prose: boolean;
+}
+
+const ACRONYMS = new Set(["api", "html", "http", "id", "json", "pr", "ssh", "uri", "url"]);
+
+/** `url` → "URL", `file_path` → "File path", `maxResults` → "Max results". */
+export function humanizeKey(key: string): string {
+  const words = key
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .split(/[\s_-]+/)
+    .filter(Boolean)
+    .map((word) => word.toLowerCase());
+  return words
+    .map((word, i) => (ACRONYMS.has(word) ? word.toUpperCase() : i === 0 ? word.charAt(0).toUpperCase() + word.slice(1) : word))
+    .join(" ");
+}
+
+/** A sentence for a person (a prompt, a question), not a path, URL, command or JSON. */
+export function isProse(value: string): boolean {
+  return value.trim().split(/\s+/).length >= 3 && !/[{}[\]<>=;$|`\\]/.test(value) && !/^[/~]/.test(value);
+}
 
 type JsonObject = { [key: string]: JsonValue };
 
@@ -52,7 +78,10 @@ export function approvalPreview(approval: Approval): ApprovalPreview {
 
   const fields = Object.entries(input)
     .filter(([key]) => key !== "description")
-    .map(([key, value]): [string, string] => [key, show(value)]);
+    .map(([key, value]) => {
+      const text = show(value);
+      return { label: humanizeKey(key), value: text, prose: isProse(text) };
+    });
   return { kind: "fields", fields };
 }
 

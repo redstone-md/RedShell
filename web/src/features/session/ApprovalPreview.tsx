@@ -1,15 +1,16 @@
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import type { Approval } from "../../api/types";
 import { Button } from "../../components/Button";
 import { cx, displayPath } from "../../lib/platform";
 import type { Hunk } from "../../lib/diff";
-import { approvalPreview } from "../../lib/preview";
+import { approvalPreview, type PreviewField } from "../../lib/preview";
 
 const COMMAND_LINES = 8;
 const NEW_FILE_LINES = 40;
 const FIELD_LINES = 4;
 
-const block = "rounded-md bg-sunken font-mono text-mono-body text-foreground";
+// No ligatures: a preview shows the characters that will run or be written ("=>", not "⇒").
+const block = "rounded-md bg-sunken font-mono text-mono-body text-foreground [font-variant-ligatures:none]";
 /** Wraps with a 2-character hanging indent, never scrolling sideways. */
 const hanging = "whitespace-pre-wrap break-words pl-[2ch] -indent-[2ch]";
 
@@ -48,6 +49,15 @@ function firstLines(hunks: Hunk[], limit: number): Hunk[] {
   return out;
 }
 
+/**
+ * The line the preview opens at, one line of context above the first change; `null` when that is
+ * the first line anyway (a new file), so the preview opens at its top.
+ */
+function anchorLine(hunks: Hunk[]): number | null {
+  const first = hunks[0]?.findIndex((line) => line.kind !== "context") ?? -1;
+  return first > 1 ? first - 1 : null;
+}
+
 function DiffBlock({ approval }: { approval: Approval }) {
   const preview = approvalPreview(approval);
   const [all, setAll] = useState(false);
@@ -55,10 +65,12 @@ function DiffBlock({ approval }: { approval: Approval }) {
   const total = preview.hunks.reduce((sum, hunk) => sum + hunk.length, 0);
   const limit = preview.newFile && !all ? NEW_FILE_LINES : Infinity;
   const hunks = firstLines(preview.hunks, limit);
+  const anchor = anchorLine(hunks);
 
   return (
-    <div className={cx(block, "overflow-hidden")}>
-      <div className="flex h-9 items-center gap-3 border-b border-border px-3">
+    // `overflow-clip`, not hidden: the file header stays stuck to the top of the sheet's scroller.
+    <div className={cx(block, "overflow-clip")}>
+      <div data-preview-header className="sticky top-0 z-10 flex h-9 items-center gap-3 border-b border-border bg-sunken px-3">
         <span className="truncate-start min-w-0 flex-1">
           <bdi>{preview.newFile ? "New file" : displayPath(preview.path)}</bdi>
         </span>
@@ -82,6 +94,7 @@ function DiffBlock({ approval }: { approval: Approval }) {
                 return (
                   <div
                     key={i}
+                    data-preview-anchor={h === 0 && i === anchor ? "" : undefined}
                     className={cx(
                       "flex px-3",
                       line.kind === "add" && "bg-diff-add-bg",
@@ -94,7 +107,7 @@ function DiffBlock({ approval }: { approval: Approval }) {
                     >
                       {sign}
                     </span>
-                    <span className="min-w-0 flex-1 break-words whitespace-pre-wrap">
+                    <span className={cx("min-w-0 flex-1", hanging)}>
                       <span className="sr-only">{line.kind === "add" ? "Added: " : line.kind === "del" ? "Removed: " : ""}</span>
                       {line.text || " "}
                     </span>
@@ -110,31 +123,57 @@ function DiffBlock({ approval }: { approval: Approval }) {
   );
 }
 
-function FieldValue({ value }: { value: string }) {
+/** A URL or path that may break after each "/", rather than in the middle of a name. */
+function BreakAfterSlashes({ text }: { text: string }) {
+  const parts = text.split("/");
+  return parts.map((part, i) => (
+    <Fragment key={i}>
+      {part}
+      {i < parts.length - 1 && (
+        <>
+          /<wbr />
+        </>
+      )}
+    </Fragment>
+  ));
+}
+
+function FieldValue({ field }: { field: PreviewField }) {
   const [all, setAll] = useState(false);
-  const long = value.split("\n").length > FIELD_LINES || value.length > 200;
+  const long = field.value.split("\n").length > FIELD_LINES || field.value.length > 200;
   return (
     <dd>
-      <p className={cx("font-mono break-words whitespace-pre-wrap", long && !all && "line-clamp-4")}>{value}</p>
+      <p
+        className={cx(
+          "break-words whitespace-pre-wrap",
+          field.prose ? "font-sans text-body" : "font-mono",
+          long && !all && "line-clamp-4",
+        )}
+      >
+        {field.prose ? field.value : <BreakAfterSlashes text={field.value} />}
+      </p>
       {long && !all && <ShowAll onClick={() => setAll(true)} />}
     </dd>
   );
 }
 
-function FieldsBlock({ fields }: { fields: [string, string][] }) {
+function FieldsBlock({ fields }: { fields: PreviewField[] }) {
   return (
     <dl className={cx(block, "flex flex-col gap-3 p-3")}>
-      {fields.map(([key, value]) => (
-        <div key={key}>
-          <dt className="font-sans text-footnote text-muted-foreground">{key}</dt>
-          <FieldValue value={value} />
+      {fields.map((field) => (
+        <div key={field.label}>
+          <dt className="font-sans text-footnote text-muted-foreground">{field.label}</dt>
+          <FieldValue field={field} />
         </div>
       ))}
     </dl>
   );
 }
 
-/** The preview of §3.9: a command, a diff, or the tool's input as keys and values. */
+/**
+ * The preview of §3.9: a command, a diff, or the tool's input as keys and values. A diff marks
+ * the line to open at (`data-preview-anchor`) and its sticky file header (`data-preview-header`).
+ */
 export function ApprovalPreview({ approval }: { approval: Approval }) {
   const preview = approvalPreview(approval);
   switch (preview.kind) {
