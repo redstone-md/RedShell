@@ -4,102 +4,90 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.0.3] - 2026-12-04
+
+This release adds `redshell-server`, which keeps shells and coding agents running on an
+always-on machine such as a Raspberry Pi, for the desktop and for RedShell Remote, the web app it
+serves to phones. SSH hosts also get a home in the app: an editor instead of `config.toml`,
+password dialogs backed by the system keychain, port forwards and a file browser.
+
+**Upgrading from 0.0.2.** `ssh.askpass` is on by default: with OpenSSH 8.4 or newer, ssh's
+password, passphrase and host key prompts now appear in a RedShell dialog instead of the
+terminal, and older clients, such as the OpenSSH 8.1 that ships with Windows 10, keep prompting
+in the terminal. Set `ssh.askpass = false` to keep the terminal prompts everywhere. A host in
+`[[ssh.hosts]]` whose `name` is also a `Host` alias in `~/.ssh/config` now connects through the
+alias, so the alias's `IdentityFile`, `ProxyJump` and other options apply under the fields set in
+RedShell; rename the entry if it was meant to bypass the alias. Entries RedShell adds to
+`config.toml` now list their keys in the order of the settings, starting with an SSH host's
+`name`, and leave empty host fields out; existing entries are not touched, so this is cosmetic.
 
 ### Added
-- SSH hosts are added and edited in a dialog instead of `config.toml`: *Add SSH Host…* (also the
-  "+" next to the sidebar's SSH hosts) and *Edit SSH Host…* in the command palette, a right-click
-  menu on each host in the sidebar to connect, edit, duplicate or delete it, and an edit button
-  (Alt+E) in the *Connect to SSH Host* picker.
-- Hosts can be put in groups, which the sidebar lists them under and the host picker shows.
-- Editing a host from `~/.ssh/config` keeps the changes in RedShell and leaves the file alone;
-  *Reset to ~/.ssh/config* drops them again.
-- RedShell asks for SSH passwords, key passphrases and new host keys itself and can remember
-  passwords and passphrases in the system keychain (`ssh.askpass`, OpenSSH 8.4 or newer). Each
-  question shows in the window of the tab that asks, one at a time over any open dialog, and
-  security key prompts show as a notice until they are done.
-- The host editor shows whether a host's password is saved in the keychain and changes or
-  removes it; renaming or deleting a host takes its password along.
+- SSH hosts are added and edited in a dialog: *Add SSH Host…* (also the "+" next to the
+  sidebar's SSH hosts), *Edit SSH Host…*, a right-click menu on each host in the sidebar to
+  connect, edit, duplicate or delete it, and Alt+E in the *Connect to SSH Host* picker.
+- Hosts can be put in groups, which the sidebar and the host picker show. Editing a host from
+  `~/.ssh/config` keeps the changes in RedShell and leaves the file alone; *Reset to
+  ~/.ssh/config* drops them.
+- RedShell asks for SSH passwords, key passphrases and new host keys itself, in the window of the
+  tab that asks, and can remember passwords and passphrases in the system keychain
+  (`ssh.askpass`, OpenSSH 8.4 or newer). The host editor shows, changes or removes a host's saved
+  password, and native tmux attach over SSH works with password logins.
 - *Install Key on Server…* adds your public key to a host's `authorized_keys`, as `ssh-copy-id`
   does, and creates an ed25519 key first if you have none.
-- SSH hosts carry port forwards (local, remote and SOCKS) that run as background tunnels: start
-  and stop them from a host's *Port Forwarding* menu or *SSH Tunnels…*, open them with RedShell
-  (`auto_start`), and see which hosts have one up in the sidebar. A failed tunnel says why and
-  stays down until you start it again; quitting closes them all.
-- The host editor has a *Port forwarding* section, a *Forward agent* switch (`forward_agent`) and
-  a *Startup command* run after login, before the shell or the `attach_session` session.
-- *Browse Files…* shows an SSH host's files over SFTP: from a host's menu, an SSH tab's menu, the
-  folder button (Alt+F) in the *Connect to SSH Host* picker or *Browse SSH Host Files…* in the
-  command palette. It sorts by name, size or date, downloads files and folders, uploads picked or
-  dropped files, creates, renames and deletes, copies paths and opens a terminal in the folder
-  shown. Transfers show progress, can be cancelled and keep going while you browse elsewhere or
-  after the dialog closes.
-  passwords and passphrases in the system keychain (`ssh.askpass`, OpenSSH 8.4 or newer).
-- `redshell-server`, a headless server that keeps terminal sessions (shells, coding agents, SSH
-  hosts) running on an always-on machine for the desktop and the RedShell Remote PWA. It has
-  first-run setup, password sign-in with backoff, browser sessions and device tokens, a REST
-  API and one WebSocket per client. See [docs/REMOTE.md](docs/REMOTE.md).
-- Claude Code permission requests can be answered from any connected client, and Claude Code
-  and Codex report when they finish or wait for input.
-- `redshell-protocol`, the wire types shared by the server, the desktop and (as TypeScript) the
-  PWA.
-- RedShell Remote, the installable PWA of `redshell-server` for phones and browsers: an inbox
-  of sessions that need you, full terminals with a composer and a key bar, approval sheets with
-  diffs, new sessions in any folder, and a two-column layout on wide screens.
-- A `[server]` section in `config.toml`, read only by the server.
-- The server signs in with passkeys (Face ID, Touch ID, Windows Hello, security keys) without
-  typing a name. Passkeys are named, listed with when they were last used, renamed and revoked
-  under the account, and an account can turn password sign-in off while it has one;
-  `redshell-server user reset-passkeys` gives the password back to someone who lost theirs.
-- A desktop can be paired from a signed-in browser by typing the short code it shows, so it
-  never sees the password.
-- Web Push notifications from the server when an agent asks for approval, waits for input or
-  finishes, when a program fails or raises a notification, chosen per browser and held back
-  while you are typing into that session.
-- The server's SSH hosts can be listed, added, edited and removed through its API, which
-  writes `config.toml` in place and keeps its comments.
-- RedShell Remote signs in with passkeys (also from the username field's autofill), approves or
-  rejects a desktop's pairing code, turns notifications on per browser with a switch for each
-  kind of event, and edits a host's port forwards, agent forwarding and startup command. On a
-  server without an https address it leaves passkeys out and says why.
-- Browser sessions are named after the browser and system they signed in from ("Safari on
-  iPhone"), which also says who answered an approval.
+- Port forwards (local, remote and SOCKS) on SSH hosts, run as background tunnels: start and stop
+  them from a host's *Port Forwarding* menu or *SSH Tunnels…*, open them with RedShell
+  (`auto_start`), and see in the sidebar which hosts have one up.
+- The host editor sets agent forwarding (`forward_agent`) and a startup command that runs after
+  login, before the shell or the `attach_session` session.
+- *Browse Files…* shows an SSH host's files over SFTP (from a host's or an SSH tab's menu, Alt+F
+  in the host picker, or *Browse SSH Host Files…*): download, upload by picking or dropping,
+  create, rename, delete, and open a terminal in the folder. Transfers outlive the dialog.
+- `redshell-server`, a headless server that keeps shells, coding agents and SSH sessions running
+  on an always-on machine, every client seeing the same screen. Releases carry it for Linux on
+  x86_64 and aarch64 (`.deb` with a per-user systemd unit, and `.tar.gz`) and for macOS. See
+  [docs/REMOTE.md](docs/REMOTE.md).
+- The server signs in with a password, with backoff, or a passkey (Face ID, Touch ID, Windows
+  Hello, a security key). Browsers and devices are listed with when they were last seen and can be
+  revoked, an account can turn password sign-in off, and `redshell-server user` manages accounts.
+- Claude Code permission requests can be answered from any connected client or in Claude Code's
+  own dialog, whichever comes first, and Claude Code and Codex report when they work, wait for
+  input or finish. A Codex `notify` program of your own still runs.
+- Web Push notifications when an agent asks for approval, waits for input or finishes, and when
+  a program fails or raises a notification, chosen per browser and held back while you are
+  typing into that session.
+- RedShell Remote, the web app the server serves, for phones and browsers: an inbox of sessions
+  that need you, terminals with a key bar and a composer, approval sheets with diffs, new sessions
+  in any folder, passkeys, notifications and the server's SSH hosts, in two columns on wide screens.
 - The desktop connects to RedShell servers: add them under *Settings → Servers* (`[remote]` in
-  `config.toml`) and sign in with a password or by pairing from the browser, with the device
-  token kept in the system keychain. A *Servers* section in the sidebar lists their sessions
-  with what their agents are doing, starts new ones from the server's profiles, and renames or
-  kills them.
-- Server sessions open as tabs fed by the server: closing one only detaches, they come back on
-  the next start, and an agent's pending approval shows above its terminal with *Allow*, *Deny*
-  and *Answer in terminal*. A session in another tab that asks for approval or input raises a
-  notice.
-- *Send to Server* in an SSH host's menu sends the host to a server, without its identity file.
+  `config.toml`) and sign in with a password, or with a short code you approve in a signed-in
+  browser. The device token is kept in the system keychain.
+- A *Servers* section in the sidebar lists a server's sessions with what their agents are doing.
+  They open as tabs that only detach when closed and come back on the next start, with an agent's
+  pending approval above the terminal.
+- *Send to Server* in an SSH host's menu copies the host to a server, without its identity file.
+- `redshell-protocol`, the wire types shared by the server, the desktop and (as TypeScript)
+  RedShell Remote.
+
+### Changed
+- Shift+Tab moves back through dialogs and lists, as Tab moves on.
 
 ### Fixed
-- A client that joined a server session while a full-screen program was up gets the screen back
-  when the program exits, instead of a blank one.
-- An approval answered in Claude Code's own dialog is settled by that very call finishing, so a
-  second request Claude asks for in parallel stays open.
-- A Codex `notify` program set in `~/.codex/config.toml` still runs for server sessions.
-- A device or browser that only keeps a WebSocket open shows as recently seen.
+- Native tmux tabs get the right size on tmux 3.2, which ignores per-window sizes.
 
 ### Security
-- `redshell-server` accepts browser requests only from its own origin (exactly `public_url`
-  when that is https), sends HSTS whenever clients use https, and needs `X-RedShell: 1` on
-  every request that changes something (protocol version 2).
+- `redshell-server` accepts browser requests only from its own origin (exactly `public_url` when
+  that is https), needs `X-RedShell: 1` on every request that changes something (protocol
+  version 2), and sends HSTS whenever clients reach it over https.
 - Adding or removing a passkey, turning passkey-only on or off, approving a pairing and signing
-  out another browser or device need a re-authentication within five minutes
-  (`POST /api/auth/reauth`, error `reauth_required`). Turning passkey-only on ends the
-  password's sign-ins, a password change drops waiting pairing approvals, and `user passwd`
-  lists the user's passkeys and takes `--revoke-passkeys`.
-- A revoked sign-in's WebSocket can no longer survive through a reused row id, and a pairing
-  is handed out only while the sign-in that approved it holds.
-- Pairing requests say whether they come from the approver's address.
-- Strangers can no longer fill the server's passkey sign-ins or pairing requests, flood its log
-  and audit log, or hold its connections: sign-in ceremonies are stateless, limits count IPv6
-  by /64, bodies, names and connections are bounded, slow clients time out, and a TLS proxy on
-  the same machine is trusted without `trusted_proxies`. The per-name sign-in backoff stops at
-  2 minutes, and a passkey-only account's right password counts as a failed attempt.
+  out another browser or device need a re-authentication within the last five minutes.
+- Turning passkey-only on ends the password's sign-ins, a password change drops pairing approvals
+  still waiting, and `user passwd` lists the passkeys that still sign in and takes
+  `--revoke-passkeys`.
+- Strangers cannot fill the server's memory, log or connections: passkey sign-ins are stateless,
+  limits count IPv6 by /64, bodies, names, pairing requests and connections are bounded, and slow
+  clients time out. The sign-in backoff stops at 15 minutes per address and 2 per name.
+- Push messages go only to public https endpoints on port 443, and *Browse Files…* skips
+  downloaded names that could leave the target folder.
 
 ## [0.0.2] - 2026-12-01
 
@@ -279,5 +267,6 @@ First public preview.
   themes; settings UI for fonts, opacity, background image, cursor, safety, history and
   keybindings; hot-reloaded `config.toml`.
 
+[0.0.3]: https://github.com/redstone-md/RedShell/compare/v0.0.2...v0.0.3
 [0.0.2]: https://github.com/redstone-md/RedShell/compare/v0.0.1...v0.0.2
 [0.0.1]: https://github.com/redstone-md/RedShell/releases/tag/v0.0.1
