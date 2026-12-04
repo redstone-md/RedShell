@@ -279,7 +279,7 @@ mod tests {
         });
         assert_eq!(
             out,
-            "[appearance]\ntheme = \"nord\"\n\n[safety]\nconfirm_quit = \"never\"\n\n[terminal.env]\nEDITOR = \"vim\"\n"
+            "[appearance]\ntheme = \"nord\"\n\n[terminal.env]\nEDITOR = \"vim\"\n\n[safety]\nconfirm_quit = \"never\"\n"
         );
     }
 
@@ -321,9 +321,16 @@ mod tests {
         let out = edited(&out, |s| {
             s.ssh.hosts.pop();
             s.ssh.hosts.push(SshHost { name: "c".into(), host: "c.example".into(), ..Default::default() });
-            s.ssh.hosts.push(SshHost { name: "d".into(), host: "d.example".into(), ..Default::default() });
+            s.ssh.hosts.push(SshHost {
+                name: "d".into(),
+                host: "d.example".into(),
+                group: Some("work".into()),
+                ..Default::default()
+            });
         });
         assert!(out.starts_with(first), "{out}");
+        // New entries keep the field order of `SshHost`: the name first.
+        assert!(out.ends_with("[[ssh.hosts]]\nname = \"d\"\nhost = \"d.example\"\ngroup = \"work\"\n"), "{out}");
         assert!(!out.contains("b.example"));
         let out = edited(&out, |s| s.ssh.hosts.truncate(1));
         assert_eq!(out.matches("[[ssh.hosts]]").count(), 1);
