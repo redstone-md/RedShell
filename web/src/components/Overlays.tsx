@@ -1,8 +1,9 @@
 import { Check, CircleAlert } from "lucide-react";
-import { type PointerEvent, useRef } from "react";
+import { type PointerEvent, useRef, useState } from "react";
 import { useNav } from "../lib/nav";
 import { cx } from "../lib/platform";
-import { useUi } from "../state/ui";
+import { useUpdate } from "../pwa/register";
+import { type Toast, useUi } from "../state/ui";
 import { Button } from "./Button";
 import { AgentTile } from "./StateBadge";
 
@@ -24,41 +25,61 @@ function useSwipe(direction: "up" | "down", onSwipe: () => void) {
   };
 }
 
+const toastSlot =
+  "pointer-events-none fixed inset-x-0 bottom-[calc(var(--toast-offset,var(--safe-bottom))+0.75rem)] z-50 flex justify-center px-4";
+
+/** The toast's card: text with an optional icon and one action. */
+function ToastCard({ toast, onDismiss }: { toast: Omit<Toast, "id">; onDismiss: () => void }) {
+  const swipe = useSwipe("down", onDismiss);
+  return (
+    <div
+      {...swipe}
+      className="pointer-events-auto flex min-h-12 w-full max-w-[420px] animate-enter touch-none items-center gap-3 rounded-lg border border-border bg-popover py-1.5 pr-1.5 pl-4 shadow-float"
+    >
+      {toast.tone === "done" && <Check size={16} className="shrink-0 text-state-done" aria-hidden />}
+      {toast.tone === "error" && <CircleAlert size={16} className="shrink-0 text-destructive" aria-hidden />}
+      <p className="flex-1 py-1 text-footnote">{toast.text}</p>
+      {toast.action && (
+        <Button
+          variant="ghost"
+          className="min-h-9"
+          onClick={() => {
+            toast.action?.run();
+            onDismiss();
+          }}
+        >
+          {toast.action.label}
+        </Button>
+      )}
+    </div>
+  );
+}
+
 /** The toast of §3.10: bottom centre, above whatever chrome the screen has at the bottom. */
 export function ToastHost() {
   const toast = useUi((state) => state.toast);
   const dismiss = useUi((state) => state.dismissToast);
-  const swipe = useSwipe("down", () => {
-    if (toast) dismiss(toast.id);
-  });
   return (
-    <div
-      role="status"
-      className="pointer-events-none fixed inset-x-0 bottom-[calc(var(--toast-offset,var(--safe-bottom))+0.75rem)] z-50 flex justify-center px-4"
-    >
-      {toast && (
-        <div
-          key={toast.id}
-          {...swipe}
-          className="pointer-events-auto flex min-h-12 w-full max-w-[420px] animate-enter touch-none items-center gap-3 rounded-lg border border-border bg-popover py-1.5 pr-1.5 pl-4 shadow-float"
-        >
-          {toast.tone === "done" && <Check size={16} className="shrink-0 text-state-done" aria-hidden />}
-          {toast.tone === "error" && <CircleAlert size={16} className="shrink-0 text-destructive" aria-hidden />}
-          <p className="flex-1 py-1 text-footnote">{toast.text}</p>
-          {toast.action && (
-            <Button
-              variant="ghost"
-              className="min-h-9"
-              onClick={() => {
-                toast.action?.run();
-                dismiss(toast.id);
-              }}
-            >
-              {toast.action.label}
-            </Button>
-          )}
-        </div>
-      )}
+    <div role="status" className={toastSlot}>
+      {toast && <ToastCard key={toast.id} toast={toast} onDismiss={() => dismiss(toast.id)} />}
+    </div>
+  );
+}
+
+/**
+ * "A new version is ready" with Reload, while a new service worker waits. It stays until
+ * dismissed; the layout shows it on the inbox only, never over a session.
+ */
+export function UpdateToast() {
+  const apply = useUpdate((state) => state.apply);
+  const [dismissed, setDismissed] = useState(false);
+  if (!apply || dismissed) return null;
+  return (
+    <div role="status" className={toastSlot}>
+      <ToastCard
+        toast={{ text: "A new version is ready", tone: "plain", action: { label: "Reload", run: apply } }}
+        onDismiss={() => setDismissed(true)}
+      />
     </div>
   );
 }

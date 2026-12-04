@@ -2,11 +2,12 @@ import { useQueryClient } from "@tanstack/react-query";
 import { lazy, Suspense, useEffect, ViewTransition } from "react";
 import { matchPath, Navigate, Outlet, useLocation, useMatch } from "react-router";
 import { keys, useApi, useMe } from "../api/queries";
-import { BannerHost } from "../components/Overlays";
+import { BannerHost, UpdateToast } from "../components/Overlays";
 import { Unreachable } from "../features/auth/Unreachable";
 import { Inbox, Sidebar } from "../features/inbox/Inbox";
 import { useWide } from "../lib/hooks";
 import { NAV_BACK, NAV_FORWARD } from "../lib/nav";
+import { useAppBadge } from "../pwa/badge";
 import { bindConnection } from "../state/connection";
 import { bindLive } from "../state/live";
 import { useUi } from "../state/ui";
@@ -37,8 +38,10 @@ function useLiveConnection() {
 
 function SignedIn() {
   useLiveConnection();
+  useAppBadge();
   const wide = useWide();
   const session = useMatch("/s/:id")?.params.id;
+  const home = useMatch("/") !== null;
   const newSessionOpen = useUi((state) => state.newSessionOpen);
   return (
     <>
@@ -61,6 +64,7 @@ function SignedIn() {
         </Suspense>
       )}
       <BannerHost />
+      {home && <UpdateToast />}
     </>
   );
 }
