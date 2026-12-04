@@ -1,11 +1,14 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { Bell, CircleCheck, TimerOff } from "lucide-react";
 import { type SubmitEvent, type ReactNode, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import { ApiRequestError } from "../../api/http";
 import { keys, useApi, useInfo } from "../../api/queries";
 import { Button } from "../../components/Button";
+import { EmptyState } from "../../components/EmptyState";
 import { Field, PasswordField } from "../../components/Field";
-import { isIOS, needsInstallForPush } from "../../lib/platform";
+import { InlineError } from "../../components/InlineError";
+import { cx, isIOS, needsInstallForPush } from "../../lib/platform";
 import { useEnablePush } from "../../pwa/push";
 import { InstallHint } from "../settings/Notifications";
 import { PasskeyIcon } from "../../components/PasskeyIcon";
@@ -21,21 +24,39 @@ function useSteps(): Step[] {
   return info.data?.passkeys === false ? STEPS.filter((step) => step !== "passkey") : STEPS;
 }
 
-/** A setup step: "Step 1 of 3", the title and body, the content, and the actions pinned at the bottom. */
-function StepScreen({ step, title, body, children, actions }: { step?: Step; title: string; body?: ReactNode; children?: ReactNode; actions: ReactNode }) {
+interface StepScreenProps {
+  step?: Step;
+  /** A 48px glyph for a step without a form; its title block is then centred in the free space. */
+  glyph?: ReactNode;
+  title: string;
+  body?: ReactNode;
+  children?: ReactNode;
+  actions: ReactNode;
+}
+
+/**
+ * A setup step: "Step 1 of 3", the title and body, the content, and the actions pinned at the
+ * bottom. The step line keeps its height on screens without one, so titles never jump.
+ */
+function StepScreen({ step, glyph, title, body, children, actions }: StepScreenProps) {
   const steps = useSteps();
   const index = step ? steps.indexOf(step) + 1 : 0;
   return (
     <div key={title} className="mx-auto flex min-h-dvh w-full max-w-[400px] animate-enter flex-col px-4 pt-safe [--enter-from:0px]">
-      <div className="flex-1 pt-3">
-        {index > 0 && (
-          <p className="flex h-11 items-center text-footnote text-muted-foreground">
-            Step {index} of {steps.length}
-          </p>
-        )}
-        <h1 className="text-title">{title}</h1>
-        {body && <p className="mt-2 text-body text-muted-foreground">{body}</p>}
-        <div className="mt-6">{children}</div>
+      <div className="flex flex-1 flex-col pt-3">
+        <p className="flex h-11 shrink-0 items-center text-footnote text-muted-foreground">
+          {index > 0 && `Step ${index} of ${steps.length}`}
+        </p>
+        <div className={cx(glyph !== undefined && "flex flex-1 flex-col justify-center pb-[12vh]")}>
+          {glyph && (
+            <span aria-hidden className="mb-4 block text-muted-foreground [&>svg]:size-12">
+              {glyph}
+            </span>
+          )}
+          <h1 className="text-title">{title}</h1>
+          {body && <p className="mt-2 text-body text-muted-foreground">{body}</p>}
+          {children && <div className="mt-6">{children}</div>}
+        </div>
       </div>
       <div className="sticky bottom-0 flex flex-col gap-1 bg-background pt-3 pb-[calc(var(--safe-bottom)+1rem)]">{actions}</div>
     </div>
@@ -101,9 +122,7 @@ function AccountStep({ code, onDone, onExpired }: { code: string; onDone: () => 
             required
           />
           {create.isError && !(create.error instanceof ApiRequestError && create.error.code === "forbidden") && (
-            <p role="alert" className="text-footnote text-destructive">
-              Couldn't create the account. Try again.
-            </p>
+            <InlineError alert>Couldn't create the account. Try again.</InlineError>
           )}
         </div>
       </StepScreen>
@@ -116,11 +135,16 @@ function PasskeyStep({ onDone }: { onDone: () => void }) {
   return (
     <StepScreen
       step="passkey"
+      glyph={<PasskeyIcon />}
       title="Add a passkey"
       body="Sign in with Face ID, Touch ID, Windows Hello or a security key instead of a password."
       actions={
         <>
-          {add.isError && !isUserCancel(add.error) && <p className="mb-2 text-footnote text-destructive">Couldn't add the passkey. Try again.</p>}
+          {add.isError && !isUserCancel(add.error) && (
+            <InlineError alert className="mb-2">
+              Couldn't add the passkey. Try again.
+            </InlineError>
+          )}
           <Button variant="primary" size="large" keepLabel icon={<PasskeyIcon />} pending={add.isPending} onClick={() => add.mutate(undefined, { onSuccess: onDone })}>
             Add a passkey
           </Button>
@@ -139,6 +163,7 @@ function NotificationsStep({ onDone }: { onDone: () => void }) {
     return (
       <StepScreen
         step="notifications"
+        glyph={<Bell />}
         title="Get notified when an agent needs you"
         body="Notifications work once RedShell is on your Home Screen."
         actions={
@@ -154,6 +179,7 @@ function NotificationsStep({ onDone }: { onDone: () => void }) {
   return (
     <StepScreen
       step="notifications"
+      glyph={<Bell />}
       title="Get notified when an agent needs you"
       body="Approvals, questions and finished work reach this device, even with RedShell closed."
       actions={
@@ -184,16 +210,18 @@ export function Setup() {
 
   if (step === "account" && (expired || !code || !info.data.setup_required)) {
     return (
-      <StepScreen
-        title="This setup link has expired"
-        body={
-          <>
-            Setup links work for 30 minutes. Restart redshell-server to get a new link, or create the account with{" "}
-            <code className="font-mono text-foreground">redshell-server user add</code> on the server.
-          </>
-        }
-        actions={null}
-      />
+      <div className="flex min-h-dvh flex-col justify-center pt-safe pb-safe">
+        <EmptyState
+          heading="h1"
+          icon={<TimerOff />}
+          title="This setup link has expired"
+          body="Setup links work for 30 minutes. Restart redshell-server to get a new link, or create the account on the server with:"
+        >
+          <code className="max-w-full overflow-x-auto rounded-md bg-sunken p-3 font-mono text-mono-body whitespace-nowrap text-foreground">
+            redshell-server user add
+          </code>
+        </EmptyState>
+      </div>
     );
   }
 
@@ -213,6 +241,7 @@ export function Setup() {
     case "done":
       return (
         <StepScreen
+          glyph={<CircleCheck className="text-state-done" />}
           title="You're set"
           body="Your account is ready. Agents and shells you start on this server show up in Sessions, here and in RedShell on your computer."
           actions={

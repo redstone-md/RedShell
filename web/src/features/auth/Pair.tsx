@@ -4,6 +4,8 @@ import { useState } from "react";
 import { ApiRequestError } from "../../api/http";
 import { keys, useApi } from "../../api/queries";
 import { Button } from "../../components/Button";
+import { EmptyState } from "../../components/EmptyState";
+import { InlineError } from "../../components/InlineError";
 import { inputClass } from "../../components/styles";
 import { Screen } from "../../components/Screen";
 import { useNow } from "../../lib/hooks";
@@ -45,18 +47,14 @@ export function Pair() {
     const approved = answer.variables;
     return (
       <Screen title="Pair a device" back="/settings/devices">
-        <div className="flex flex-col items-center px-8 pt-[14vh] text-center">
-          {approved ? <Check size={40} className="text-state-done" aria-hidden /> : <X size={40} className="text-muted-foreground" aria-hidden />}
-          <h2 className="mt-4 text-heading">
-            {answer.data.device_name} {approved ? "is paired" : "was turned away"}
-          </h2>
-          <p className="mt-1 text-body text-muted-foreground">
-            {approved ? "RedShell on that computer is signing in now." : "It can't sign in with this request."}
-          </p>
-          <Button className="mt-6" onClick={() => nav.back("/")}>
-            Done
-          </Button>
-        </div>
+        <EmptyState
+          icon={approved ? <Check className="text-state-done" /> : <X />}
+          title={`${answer.data.device_name} ${approved ? "is paired" : "was turned away"}`}
+          body={approved ? "RedShell on that computer is signing in now." : "It can't sign in with this request."}
+          className="pt-[14vh]"
+        >
+          <Button onClick={() => nav.back("/")}>Done</Button>
+        </EmptyState>
       </Screen>
     );
   }
@@ -64,7 +62,7 @@ export function Pair() {
   return (
     <Screen title="Pair a device" back="/settings/devices">
       <div className="px-4 pt-2">
-        <p className="px-1 text-body text-muted-foreground">Enter the code shown in RedShell on your computer.</p>
+        <p className="text-body text-muted-foreground">Enter the code shown in RedShell on your computer.</p>
         <input
           aria-label="Pairing code"
           aria-describedby={problem ? "pair-error" : undefined}
@@ -74,18 +72,17 @@ export function Pair() {
           autoCapitalize="characters"
           autoCorrect="off"
           spellCheck={false}
-          placeholder="KX7-4MP"
           value={code}
           onChange={(event) => {
             setCode(formatCode(event.target.value));
             answer.reset();
           }}
-          className={cx(inputClass, "mt-4 text-center font-mono text-mono-code uppercase placeholder:tracking-[0.08em] placeholder:opacity-50")}
+          className={cx(inputClass, "mt-4 text-center font-mono text-mono-code uppercase")}
         />
         {problem && (
-          <p id="pair-error" className="mt-2 text-footnote text-destructive">
+          <InlineError id="pair-error" className="mt-2">
             {problem}
-          </p>
+          </InlineError>
         )}
         {request.data && (
           <div className="mt-6 animate-enter rounded-xl border border-border bg-card p-4">
@@ -96,7 +93,11 @@ export function Pair() {
             <p className="mt-0.5 text-footnote text-muted-foreground">
               From <span className="font-mono">{request.data.ip}</span>
             </p>
-            {answer.isError && <p className="mt-3 text-footnote text-destructive">Couldn't send your answer. Try again.</p>}
+            {answer.isError && (
+              <InlineError alert className="mt-3">
+                Couldn't send your answer. Try again.
+              </InlineError>
+            )}
             <div className="mt-4 grid grid-cols-2 gap-2">
               <Button pending={answer.isPending && !answer.variables} onClick={() => answer.mutate(false)}>
                 Reject

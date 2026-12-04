@@ -5,7 +5,9 @@ import { ApiRequestError, NetworkError } from "../../api/http";
 import { keys, useApi, useInfo, useMe } from "../../api/queries";
 import { Button } from "../../components/Button";
 import { Field, PasswordField } from "../../components/Field";
+import { InlineError } from "../../components/InlineError";
 import { useNow } from "../../lib/hooks";
+import { shortHost } from "../../lib/platform";
 import { clock } from "../../lib/time";
 import { Unreachable } from "./Unreachable";
 import { PasskeyIcon } from "../../components/PasskeyIcon";
@@ -18,13 +20,13 @@ function useNext(): string {
   return next?.startsWith("/") && !next.startsWith("//") ? next : "/";
 }
 
-/** The app icon and "Sign in to <host>", shared by sign-in and setup's closing screen. */
-export function AppMark({ title }: { title: string }) {
+/** The app icon, "Sign in to pi" (the host's short name, as in "Sign out of pi?") and the full host. */
+function AppMark() {
   const api = useApi();
   return (
     <div className="flex flex-col items-center text-center">
       <img src="/pwa-192.png" alt="" width={64} height={64} className="size-16" />
-      <h1 className="mt-4 text-title">{title}</h1>
+      <h1 className="mt-4 text-title">Sign in to {shortHost(api.host)}</h1>
       <p className="mt-1 font-mono text-footnote text-muted-foreground">{api.host}</p>
     </div>
   );
@@ -33,7 +35,7 @@ export function AppMark({ title }: { title: string }) {
 function signInError(error: Error | null): string | null {
   if (!(error instanceof ApiRequestError) || error.code === "rate_limited") return null;
   if (error.code === "passkey_required") return "This account signs in with a passkey.";
-  if (error.code === "invalid_credentials" || error.status === 401) return "Username or password is incorrect";
+  if (error.code === "invalid_credentials" || error.status === 401) return "Username or password is incorrect.";
   return "Couldn't sign in. Try again.";
 }
 
@@ -156,7 +158,7 @@ export function SignIn() {
   return (
     <div className="flex min-h-dvh flex-col justify-center px-4 pt-[calc(var(--safe-top)+1.5rem)] pb-[calc(var(--safe-bottom)+1.5rem)]">
       <div className="mx-auto w-full max-w-[400px]">
-        <AppMark title="Sign in to" />
+        <AppMark />
         <div className="mt-8 flex flex-col">
           {passkeys && (
             <>
@@ -171,9 +173,9 @@ export function SignIn() {
                 Sign in with passkey
               </Button>
               {passkeyFailed && (
-                <p className="mt-2 text-footnote text-destructive">
+                <InlineError alert className="mt-2">
                   {passkey.error instanceof NetworkError ? "Couldn't reach the server. Try again." : "That passkey didn't work. Try again or use your password."}
-                </p>
+                </InlineError>
               )}
               <div className="my-6 flex items-center gap-3 text-footnote text-muted-foreground" aria-hidden>
                 <span className="h-px flex-1 bg-border" />
