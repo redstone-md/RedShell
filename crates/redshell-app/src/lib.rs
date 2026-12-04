@@ -1,4 +1,5 @@
-//! The parts of RedShell that run without a window (reachable from
-//! integration tests): the keychain.
+//! The parts of RedShell that run without a window: the SSH askpass broker
+//! and the keychain (reachable from integration tests).
 
+pub mod askpass;
 pub mod secrets;

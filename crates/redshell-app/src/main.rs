@@ -55,6 +55,11 @@ pub fn open_window(beside: Option<&Window>, cx: &mut App) {
 }
 
 fn main() {
+    // Started by ssh as its askpass helper: answer the prompt and exit
+    // before the logger or GPUI start.
+    if let Some(code) = redshell_remote::askpass::helper_main() {
+        std::process::exit(code);
+    }
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
 
     Application::new().with_assets(redshell_ui::Assets).run(|cx: &mut App| {

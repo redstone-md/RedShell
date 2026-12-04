@@ -45,6 +45,8 @@ tokio = { version = "1", default-features = false, features = ["rt"] }
 # store per platform below.
 keyring-core = "1"
 zeroize = "1"
+# Askpass tokens.
+getrandom = "0.3"
 
 [target.'cfg(windows)'.dependencies]
 # gpui's copy, with features gpui already enables (nothing is rebuilt): reads

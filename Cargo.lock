@@ -4730,6 +4730,7 @@ dependencies = [
  "embed-resource",
  "env_logger",
  "futures",
+ "getrandom 0.3.4",
  "gpui",
  "image",
  "keyring-core",
