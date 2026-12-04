@@ -83,6 +83,24 @@ All notable changes to this project are documented here. The format follows
 - A Codex `notify` program set in `~/.codex/config.toml` still runs for server sessions.
 - A device or browser that only keeps a WebSocket open shows as recently seen.
 
+### Security
+- `redshell-server` accepts browser requests only from its own origin (exactly `public_url`
+  when that is https), sends HSTS whenever clients use https, and needs `X-RedShell: 1` on
+  every request that changes something (protocol version 2).
+- Adding or removing a passkey, turning passkey-only on or off, approving a pairing and signing
+  out another browser or device need a re-authentication within five minutes
+  (`POST /api/auth/reauth`, error `reauth_required`). Turning passkey-only on ends the
+  password's sign-ins, a password change drops waiting pairing approvals, and `user passwd`
+  lists the user's passkeys and takes `--revoke-passkeys`.
+- A revoked sign-in's WebSocket can no longer survive through a reused row id, and a pairing
+  is handed out only while the sign-in that approved it holds.
+- Pairing requests say whether they come from the approver's address.
+- Strangers can no longer fill the server's passkey sign-ins or pairing requests, flood its log
+  and audit log, or hold its connections: sign-in ceremonies are stateless, limits count IPv6
+  by /64, bodies, names and connections are bounded, slow clients time out, and a TLS proxy on
+  the same machine is trusted without `trusted_proxies`. The per-name sign-in backoff stops at
+  2 minutes, and a passkey-only account's right password counts as a failed attempt.
+
 ## [0.0.2] - 2026-12-01
 
 This release gives RedShell its own title bar, makes it feel at home on Windows, and fixes the

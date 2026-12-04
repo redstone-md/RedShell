@@ -47,7 +47,8 @@ Everything the server keeps lives in its config directory (`--config <dir>`, or
 ```
 redshell-server [--config <dir>] [serve]
 redshell-server user add <name> [--password-stdin]
-redshell-server user passwd <name> [--password-stdin]   # also signs the user out everywhere
+redshell-server user passwd <name> [--password-stdin] [--revoke-passkeys]
+                                       # also signs the user out everywhere
 redshell-server user remove <name>
 redshell-server user reset-passkeys <name>              # removes them; the password works again
 redshell-server user list
@@ -55,6 +56,8 @@ redshell-server user list
 
 The `user` commands write to the database directly, so they also work while the server runs.
 `--password-stdin` reads the password from the first line of standard input, for scripts.
+`user passwd` lists the passkeys the user keeps, which still sign in; `--revoke-passkeys` removes
+them too (and turns passkey-only off), for a reset after a lost device or a takeover.
 
 ### Configuration
 
@@ -68,7 +71,7 @@ mean the same thing. Unlike the desktop, a file that does not parse stops the se
 | `listen` | `"127.0.0.1:4747"` | Address and port. A non-loopback address is refused unless `tls_cert` and `tls_key` are set. |
 | `public_url` | none | The HTTPS origin clients open (`https://box.tailnet.ts.net`). The setup and pairing links use it, it is an allowed `Origin`, and passkeys need it. |
 | `tls_cert`, `tls_key` | none | PEM certificate chain and key for built-in TLS (rustls). |
-| `trusted_proxies` | `[]` | Peer addresses whose `X-Forwarded-For` names the real client, for sign-in throttling and the audit log. |
+| `trusted_proxies` | `[]` | Peer addresses whose `X-Forwarded-For` names the real client, for sign-in throttling and the audit log. Empty with an https `public_url` and a loopback `listen` without TLS: `127.0.0.1` and `::1` (a TLS proxy on the same machine), which the log says at start. |
 | `approval_timeout_secs` | `600` | How long an agent's permission request waits for an answer before the agent asks in its terminal. |
 
 ## Reaching it from a phone
@@ -96,8 +99,10 @@ public_url = "https://box.tailnet.ts.net"
 trusted_proxies = ["127.0.0.1", "::1"]
 ```
 
-Without `trusted_proxies` every client looks like `127.0.0.1`, so a failing client slows down
-sign-ins for everyone instead of only for itself.
+Without `trusted_proxies` every client would look like `127.0.0.1`, and a failing client would
+slow down sign-ins for everyone instead of only for itself, so with this setup (an https
+`public_url`, a loopback `listen`, no TLS of its own) the server trusts loopback unless you name
+the proxy, and logs that it does. Name it when clients can reach the port some other way.
 
 That address is all passkeys and push notifications need: `public_url` is `https`, and its
 host (`box.tailnet.ts.net`) becomes the passkeys' relying party. A complete setup:
@@ -198,7 +203,9 @@ sessions stay the real terminal programs the desktop shows.
 Hooks post to a second listener bound to 127.0.0.1 on a random port, which is never part of the
 public listener. Every hook URL carries the session id and a random per-session token; the
 token for Codex travels in the session's environment (`REDSHELL_HOOK_URL`), not on a command
-line that every user of the machine can read.
+line that every user of the machine can read. The token is checked before a hook's body is
+read, and a body is at most 1 MiB: a PostToolUse bigger than that is refused, and a request it
+would have settled is settled by the agent's next prompt or stop.
 
 A permission request is held open and shown to every client subscribed to events. Claude shows
 its own dialog at the same time, and the first answer wins: *allow*, *allow always* (applies the
@@ -227,16 +234,23 @@ passkey, so "Sign in with a passkey" needs no name: the authenticator says whose
 desktop can sign in with a passkey too (it names itself with `device_name` and gets a device
 token), or be paired from a browser that signed in with one.
 
-Every ceremony's state stays on the server, under a random id the client sends back, for five
-minutes and one use; a registration can only be finished by the browser or device that started
-it. Starting a sign-in needs no account, so each client address holds a few sign-in ceremonies
-at most and registrations are kept apart from them. Failed passkey sign-ins count against the
-address like wrong passwords.
+A ceremony lasts five minutes and is finished once. Starting a sign-in needs no account, so it
+stores nothing that strangers could use up: its state travels in the ceremony id, signed with a
+key the server makes at start, and only finished sign-ins are remembered until they expire. A
+registration's state stays on the server and can only be finished by the browser or device that
+started it; when every place is taken, the oldest goes. Failed passkey sign-ins count against
+the address like wrong passwords; starting one is free.
 
-**Passkey-only.** With at least one passkey, a user can turn password sign-in off. Then the
-right password is answered with `passkey_required` (a wrong one still with
-`invalid_credentials`, so strangers learn nothing), and revoking the last passkey is refused
-until passkey-only is turned off: a user cannot lock themselves out by accident. Someone who
+Adding or removing a passkey and turning passkey-only on or off need a recent
+re-authentication (see the security model).
+
+**Passkey-only.** With at least one passkey, a user can turn password sign-in off. That ends
+their other sign-ins made with the password, and devices paired from one; sign-ins from before
+this version count as password sign-ins. Then the right password is answered with
+`passkey_required` (a wrong one still with `invalid_credentials`, so strangers learn nothing,
+and both count against the backoff), the password no longer re-authenticates, and revoking the
+last passkey is refused until passkey-only is turned off: a user cannot lock themselves out by
+accident. Someone who
 lost every passkey gets their password back with `redshell-server user reset-passkeys <name>`
 on the server, which removes their passkeys and turns passkey-only off.
 
@@ -259,9 +273,10 @@ and goes when that signs out; one its push service no longer knows is dropped.
 
 A push endpoint comes from the browser, so the server treats it as input: it posts only to
 `https` on port 443, to a host name that resolves to public addresses only (never loopback,
-private, link-local, CGNAT or tailnet addresses, checked again on every send), with redirects
-and proxies off. Failures are logged without the endpoint, and an endpoint stays with the
-account that subscribed it.
+private, link-local, CGNAT or tailnet addresses, nor IPv6 ranges that lead to IPv4 ones: 6to4,
+Teredo, NAT64; checked again on every send), with redirects and proxies off. Failures are logged
+without the endpoint, a test message answers only whether it was taken, and an endpoint stays
+with the account that subscribed it.
 
 ## Pairing a desktop
 
@@ -270,16 +285,22 @@ in already, with a passkey for example, so the desktop never sees a password:
 
 1. The desktop asks for a pairing request (`POST /api/pair` with its name and system) and shows
    the short code it gets, such as `KX7-4MP`, then opens `<public_url>/pair`.
-2. In the browser, you type that code. The page shows the device's name and system and the
-   address the request came from, and you approve or reject it.
+2. In the browser, you type that code. The page shows the device's name (as the device calls
+   itself) and system, the address the request came from and whether that is your own address
+   (`same_address`), and you approve or reject it. Approving needs a recent re-authentication.
 3. The desktop polls its request with the secret only it holds and receives its device token,
    once. The device then shows under the account like any other.
 
 The code is only ever typed: the pairing page has no link that fills it in, and the server
 refuses a code that comes with a query string, so a request someone else started cannot be
-approved by clicking a link. A request expires after 10 minutes. Requests are rate-limited per
-address, at most 64 wait at once, and wrong codes slow down further attempts of that user;
-requests, approvals, rejections and collected tokens are in the audit log.
+approved by clicking a link. Someone can still send you a code and ask you to type it, which is
+why the page warns that approving signs that device in as you, and says when the request came
+from somewhere else. A request expires after 10 minutes. Requests are rate-limited per address;
+at most 64 wait at once and 4 per address (an IPv6 /64), and past either a new one pushes out the
+oldest unanswered one. Wrong codes slow down further attempts of that user. The token is handed
+out only while the sign-in that approved it holds, and a password change drops the approvals
+waiting for their device. Requests, approvals, rejections and collected tokens are in the audit
+log.
 
 ## The desktop
 
@@ -336,6 +357,13 @@ address that does not start with `-` (or none when the name is a `~/.ssh/config`
 from 1 to 65535, no control characters, a startup command that does not start with `-` and
 closes its quotes, and port forwards with their ports, a target unless they are SOCKS proxies,
 plain addresses, and a listening port no other forward of the host takes. Saving a host that is
+how the desktop sends a host to the server. `SshHost` has no field for a secret, and a body with
+any field it does not have is refused. A host is checked as the desktop's host editor checks
+it: a unique name that does not start with `-`, an address that does not start with `-` (or
+none when the name is a `~/.ssh/config` alias), a port from 1 to 65535, names and addresses of
+at most 255 characters, paths, arguments and the startup command of at most 4,096, and at most
+64 entries in a list. The audit log keeps a saved host's extra arguments and startup command in
+full. Saving a host that is
 only in the server user's `~/.ssh/config` (`PUT` under its own name) writes an entry with the
 fields that differ, which ssh layers over the file's own.
 
@@ -345,9 +373,23 @@ fields that differ, which ssh layers over the file's own.
   the log, or from the `user` command.
 - Passwords are Argon2id hashes and need at least 10 characters; nothing else is enforced.
   Sign-in has the same error, and takes the same time, for an unknown name and a wrong password.
-  After 3 failures per client address and per name, each attempt waits 1 s, 2 s, 4 s, … up to
-  15 minutes after the last failure; every attempt is in the audit log.
-- Tokens are 256-bit random values. The database keeps only their SHA-256.
+  After 3 failures per client address (an IPv6 /64) and per name, each attempt waits 1 s, 2 s,
+  4 s, … after the last failure, up to 15 minutes for an address and 2 minutes for a name. Anyone
+  who knows a name can earn its backoff and lock its owner out, so that one stays short, while
+  guesses spread over many addresses still meet it. Every attempt is in the audit log; throttled
+  ones are logged at most once a minute. A name longer than 64 characters is refused before
+  anything records it, and password checks (Argon2) run one at a time, sign-ins apart from
+  signed-in users, with at most 16 waiting before more are answered `rate_limited`.
+- A signed-in browser or device re-authenticates before a change that could hand the account
+  to whoever holds a stolen or forgotten session: adding or removing a passkey, turning
+  passkey-only on or off, approving a pairing, signing out another browser or device, and
+  changing the password of a passkey-only account (others give the current password). Signing
+  in with a password or passkey counts; `POST /api/auth/reauth` does it again. It holds for five
+  minutes; otherwise these answer `reauth_required` (403). A paired device starts without one.
+- Tokens are 256-bit random values. The database keeps only their SHA-256. Ids of accounts,
+  browser sessions and devices are never used twice, and an open WebSocket stays only while its
+  own token does. Device tokens do not expire: each shows when and from where it was last used,
+  and can be revoked.
 - Browsers get a `__Host-redshell-session` cookie (HttpOnly, Secure, SameSite=Strict) that
   lasts 30 days from its last use. Other clients get a named bearer device token. Both are
   listed under the account, a browser named after its User-Agent (`Safari on iPhone`), with
@@ -356,14 +398,27 @@ fields that differ, which ssh layers over the file's own.
   password (which signs out everything else) close its open WebSockets at once. Changes made
   with the `user` command, and a cookie that expires, close them within 30 seconds.
 - A state-changing request and the WebSocket upgrade are refused when they carry an `Origin`
-  other than `public_url` or the host they were sent to (`https`, or `http` when the server has
-  no TLS of its own), and when a cookie comes without any `Origin`. Clients that are not
+  other than our own: exactly `public_url` when it is `https`; otherwise `public_url`, or
+  `https://<Host>` when there is none, and `http://<Host>` only for a loopback host on a server
+  without TLS of its own. A cookie without any `Origin` is refused too. Clients that are not
   browsers send no `Origin` and use bearer tokens.
+- Every state-changing `/api` request (any method but GET, HEAD and OPTIONS) carries the header
+  `X-RedShell: 1`, from every client. A page of another site cannot add it without a CORS
+  preflight, which the server never answers.
+- Bodies are at most 16 KiB on endpoints that need no sign-in and 64 KiB on the others (1 MiB
+  for agent hooks, whose token is checked before the body is read). A client gets 10 seconds
+  for a request's headers, also between requests on a kept-alive connection, and 10 for a TLS
+  handshake; at most 256 connections are open at once, WebSockets included.
 - Every `/api` endpoint needs a sign-in except `/api/auth/info`, `/api/auth/sign-in`,
-  `/api/auth/passkey/*`, `/api/setup`, and starting and polling a pairing request. Responses never include password or token hashes.
+  `/api/auth/passkey/*`, `/api/setup`, and starting and polling a pairing request. Responses
+  never include password or token hashes. The log carries no command lines of sessions (their
+  record in the database does), and the audit log is pruned of entries older than 180 days at
+  start and then daily, as entries are written.
 - Every response carries `Content-Security-Policy` (below), `X-Frame-Options: DENY`,
-  `Referrer-Policy: no-referrer` and `X-Content-Type-Options: nosniff`, plus HSTS with
-  built-in TLS:
+  `Referrer-Policy: no-referrer` and `X-Content-Type-Options: nosniff`, plus HSTS for a year
+  when clients reach the server over https (built-in TLS or an https `public_url`). HSTS leaves
+  out `includeSubDomains`: the server's name is often one of many under a domain it does not
+  own, such as a tailnet's, whose other hosts may still serve plain http:
 
   ```
   default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:;
@@ -381,7 +436,7 @@ definitions in `web/src/protocol/` (`index.ts` re-exports them with `PROTOCOL_VE
 uses `snake_case`, tagged unions carry a `type` field, times are Unix milliseconds. Errors are
 an `ApiError` (`{code, message, retry_after_secs?}`) with a matching status.
 `GET /api/auth/info` reports the server's `protocol_version`; it goes up when a change would
-break an older client.
+break an older client. Version 2 requires `X-RedShell: 1` on every state-changing request.
 
 ### REST
 
@@ -393,8 +448,10 @@ break an older client.
 | `POST /api/auth/passkey/begin` | → `PasskeyChallenge` for `navigator.credentials.get()` (open) |
 | `POST /api/auth/passkey/finish` | `PasskeySignInRequest` → `SignInResponse`: a cookie, or with `device_name` a `device_token` (open) |
 | `POST /api/auth/sign-out` | → `{}`, revokes this cookie or token |
+| `POST /api/auth/reauth` | `ReauthRequest` (`{method: "password", password}` or `{method: "passkey", ceremony, credential}`) → `ReauthResponse` |
+| `POST /api/auth/reauth/passkey/begin` | → `PasskeyChallenge` for `navigator.credentials.get()`, with the user's passkeys |
 | `GET /api/auth/me` | → `User` |
-| `GET /api/account` | → `Account`: the user, passkey-only, how many passkeys, whether passkeys are offered |
+| `GET /api/account` | → `Account`: the user, passkey-only, how many passkeys, whether passkeys are offered, until when the last re-authentication holds |
 | `POST /api/account/password` | `ChangePasswordRequest` → `{}` |
 | `GET /api/account/passkeys` | → `Passkey[]` |
 | `POST /api/account/passkeys/begin` | → `PasskeyChallenge` for `navigator.credentials.create()` |
@@ -416,8 +473,8 @@ break an older client.
 | `GET /api/fs/folders?path=<absolute>` | → `FolderListing`: up to 200 subfolders, for path completion |
 | `POST /api/pair` | `PairRequest` → `PairStarted` (open, rate-limited) |
 | `GET /api/pair/{id}` | with `Authorization: Bearer <poll_secret>` → `PairStatus` (open) |
-| `GET /api/pair/{code}` | → `PairingInfo`: the waiting request a typed code names |
-| `POST /api/pair/{code}/approve`, `/reject` | → `PairingInfo` |
+| `GET /api/pair/{code}` | → `PairingInfo`: the waiting request a typed code names, and whether it came from the caller's address |
+| `POST /api/pair/{code}/approve`, `/reject` | → `PairingInfo` (approving needs a recent re-authentication) |
 | `GET /api/push/key` | → `PushKey`: the VAPID key to subscribe with |
 | `GET /api/push/subscriptions` | → `PushSubscriptionInfo[]`: the user's subscriptions |
 | `POST /api/push/subscriptions` | `PushSubscribeRequest` → `{}`: subscribes this browser |
@@ -466,7 +523,8 @@ The server pings every 30 seconds; a revoked credential's socket is closed with 
 An idle server does no work: there are no timers while nothing happens, besides a WebSocket
 ping every 30 seconds per connected client. Each session costs a PTY reader thread and a small
 event thread, plus its scrollback. Output to a client is queued at most 32 chunks deep on each
-side of the socket. Measured on Linux x86_64 (release build): 8.8 MB resident at start, most of
+side of the socket, and input waiting for a program that does not read it at most 4 MiB (more
+is refused with an `error`). Measured on Linux x86_64 (release build): 8.8 MB resident at start, most of
 it the binary's own pages, 11.5 MB with five idle shell sessions, and no CPU time at all over
 15 idle seconds. Each password check briefly takes 19 MiB for Argon2, which goes back to the OS
 afterwards.

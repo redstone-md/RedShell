@@ -26,7 +26,7 @@ listen = "127.0.0.1:4747"            # anything but loopback needs tls_cert and 
 # public_url = "https://box.example.ts.net"
 # tls_cert = "/etc/redshell-server/cert.pem"
 # tls_key = "/etc/redshell-server/key.pem"
-# trusted_proxies = ["127.0.0.1", "::1"]  # behind Tailscale Serve or cloudflared
+# trusted_proxies = ["127.0.0.1", "::1"]  # the proxy; loopback by default with an https public_url
 approval_timeout_secs = 600
 
 [ssh]
