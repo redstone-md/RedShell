@@ -21,6 +21,7 @@ export function Switch({ checked, onCheckedChange, className, ...props }: Switch
         {...{ switch: "" }}
         role="switch"
         checked={checked}
+        aria-checked={checked}
         onChange={(event) => onCheckedChange(event.target.checked)}
         className={cx("shrink-0 accent-foreground", className)}
         {...props}
@@ -33,6 +34,7 @@ export function Switch({ checked, onCheckedChange, className, ...props }: Switch
         type="checkbox"
         role="switch"
         checked={checked}
+        aria-checked={checked}
         onChange={(event) => onCheckedChange(event.target.checked)}
         className="peer absolute inset-0 z-10 m-0 appearance-none rounded-full opacity-0 disabled:cursor-default"
         {...props}

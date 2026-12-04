@@ -36,7 +36,7 @@ const TOAST_MS = 4000;
 const TOAST_WITH_ACTION_MS = 6000;
 const BANNER_MS = 6000;
 
-/** One toast and one banner at a time; each newer one replaces the last and times itself out. */
+/** Transient UI: at most one toast and one banner, each dismissed after a few seconds. */
 export const useUi = create<UiState>()((set, get) => ({
   toast: null,
   banner: null,

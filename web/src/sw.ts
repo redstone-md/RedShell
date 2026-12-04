@@ -38,18 +38,16 @@ function isPushPayload(value: unknown): value is PushPayload {
 self.addEventListener("push", (event: PushEvent) => {
   const payload: unknown = event.data?.json();
   if (!isPushPayload(payload)) return;
-  const url = `/s/${encodeURIComponent(payload.session)}`;
-  event.waitUntil(
-    self.registration.showNotification(payload.title, {
-      body: payload.body,
-      tag: payload.session,
-      icon: "/pwa-192.png",
-      badge: "/badge-96.png",
-      data: { url },
-      // `renotify` is missing from the DOM typings of NotificationOptions.
-      ...{ renotify: payload.renotify },
-    }),
-  );
+  // `renotify` is missing from the DOM typings of NotificationOptions.
+  const options: NotificationOptions & { renotify: boolean } = {
+    body: payload.body,
+    tag: payload.session,
+    icon: "/pwa-192.png",
+    badge: "/badge-96.png",
+    data: { url: `/s/${encodeURIComponent(payload.session)}` },
+    renotify: payload.renotify,
+  };
+  event.waitUntil(self.registration.showNotification(payload.title, options));
 });
 
 self.addEventListener("notificationclick", (event: NotificationEvent) => {
