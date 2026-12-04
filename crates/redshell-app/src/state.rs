@@ -300,8 +300,12 @@ impl AppState {
         if self.settings != old {
             self.save(&old);
         }
-        // Only the shell settings change the profiles (searching PATH for shells).
-        if self.settings.terminal != old.terminal {
+        // Only the shell and SSH settings change the profiles (searching PATH
+        // for shells, reading ~/.ssh/config).
+        if self.settings.ssh != old.ssh {
+            self.ssh = SshProvider::new(&self.settings.ssh);
+        }
+        if self.settings.terminal != old.terminal || self.settings.ssh != old.ssh {
             self.refresh_profiles();
         }
         old
