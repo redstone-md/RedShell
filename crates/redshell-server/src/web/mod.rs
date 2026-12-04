@@ -9,6 +9,7 @@ mod error;
 mod guard;
 mod hosts;
 mod pairing;
+mod passkeys;
 mod sessions;
 mod ws;
 
@@ -43,13 +44,21 @@ pub fn router(app: Shared) -> Router {
         .route("/auth/info", get(auth::info))
         .route("/auth/sign-in", post(auth::sign_in))
         .route("/setup", post(auth::setup))
+        .route("/auth/passkey/begin", post(passkeys::sign_in_options))
+        .route("/auth/passkey/finish", post(passkeys::sign_in))
         .route("/pair", post(pairing::start))
         // A request id (the device polling) or a code (a signed-in browser): see `pairing::show`.
         .route("/pair/{key}", get(pairing::show));
     let signed_in = Router::new()
         .route("/auth/sign-out", post(auth::sign_out))
         .route("/auth/me", get(auth::me))
+        .route("/account", get(passkeys::account))
         .route("/account/password", post(account::change_password))
+        .route("/account/passkeys", get(passkeys::list))
+        .route("/account/passkeys/begin", post(passkeys::registration_options))
+        .route("/account/passkeys/finish", post(passkeys::register))
+        .route("/account/passkeys/{id}", patch(passkeys::rename).delete(passkeys::revoke))
+        .route("/account/passkey-only", put(passkeys::passkey_only))
         .route("/account/devices", get(account::devices))
         .route("/account/devices/{id}", delete(account::revoke_device))
         .route("/account/sessions", get(account::browser_sessions))

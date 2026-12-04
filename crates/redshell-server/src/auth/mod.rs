@@ -3,6 +3,7 @@
 
 mod limiter;
 mod pairing;
+mod passkeys;
 pub mod password;
 pub mod secret;
 mod user_agent;
@@ -19,6 +20,7 @@ use crate::store::{AuditEvent, Credential, Store};
 use limiter::Limiter;
 use pairing::Pairings;
 pub use pairing::is_code as is_pairing_code;
+use passkeys::Passkeys;
 
 /// Name of the browser session cookie. The `__Host-` prefix makes browsers
 /// accept it only when Secure, for this host and path `/`.
@@ -80,6 +82,13 @@ pub enum AuthError {
     Conflict(String),
     #[error("{0}")]
     NotFound(String),
+    #[error("this account signs in with a passkey only")]
+    PasskeyRequired,
+    #[error("{0}")]
+    PasskeyRejected(String),
+    /// A feature this server's configuration does not offer.
+    #[error("{0}")]
+    Unavailable(String),
     #[error(transparent)]
     Internal(#[from] anyhow::Error),
 }
@@ -100,10 +109,13 @@ pub struct Auth {
     /// guesses must meet the backoff the previous guess earned.
     password_checks: tokio::sync::Semaphore,
     pairings: Pairings,
+    /// The WebAuthn relying party, or why passkeys are off.
+    passkeys: Result<Passkeys, String>,
 }
 
 impl Auth {
-    pub fn new(store: Arc<Store>, bus: Bus, base_url: String) -> Self {
+    /// `base_url` is where links point; passkeys need `public_origin`.
+    pub fn new(store: Arc<Store>, bus: Bus, base_url: String, public_origin: Option<&str>) -> Self {
         Self {
             store,
             bus,
@@ -112,6 +124,7 @@ impl Auth {
             base_url,
             password_checks: tokio::sync::Semaphore::new(1),
             pairings: Pairings::default(),
+            passkeys: Passkeys::new(public_origin),
         }
     }
 
@@ -143,7 +156,7 @@ impl Auth {
     /// Creates the first account with the code from the setup link.
     pub async fn setup(&self, req: SetupRequest, client: &Client) -> Result<SignedIn, AuthError> {
         let _turn = self.password_checks.acquire().await.map_err(anyhow::Error::from)?;
-        let ip_key = format!("ip:{}", client.ip);
+        let ip_key = ip_key(client);
         self.limiter.check(&ip_key, Instant::now()).map_err(AuthError::RateLimited)?;
         let valid = self
             .setup
@@ -177,7 +190,7 @@ impl Auth {
     pub async fn sign_in(&self, req: SignInRequest, client: &Client) -> Result<SignedIn, AuthError> {
         let _turn = self.password_checks.acquire().await.map_err(anyhow::Error::from)?;
         let now = Instant::now();
-        let keys = [format!("ip:{}", client.ip), format!("user:{}", req.username.to_lowercase())];
+        let keys = [ip_key(client), format!("user:{}", req.username.to_lowercase())];
         for key in &keys {
             if let Err(wait) = self.limiter.check(key, now) {
                 // Logged, not audited: throttled attempts are free to make.
@@ -198,7 +211,15 @@ impl Auth {
         for key in &keys {
             self.limiter.success(key);
         }
-        let user = record.map(|r| r.user).ok_or(AuthError::InvalidCredentials)?;
+        let record = record.ok_or(AuthError::InvalidCredentials)?;
+        if record.passkey_only {
+            // Said only to someone who knows the password, so it tells strangers nothing.
+            let user = &record.user;
+            let ip = Some(client.ip.as_str());
+            self.store.audit(AuditEvent::SignInFailed, Some(user.id), Some(&user.username), ip, "passkey only");
+            return Err(AuthError::PasskeyRequired);
+        }
+        let user = record.user;
         let detail = device.as_deref().map_or_else(|| "browser".to_owned(), |d| format!("device {d}"));
         self.store.audit(AuditEvent::SignIn, Some(user.id), Some(&user.username), Some(&client.ip), &detail);
         self.issue(user, device, client)
@@ -333,6 +354,11 @@ impl Auth {
     }
 }
 
+/// The throttling key of a client address, shared by every way of signing in.
+fn ip_key(client: &Client) -> String {
+    format!("ip:{}", client.ip)
+}
+
 /// A device's name, trimmed: 1 to 100 characters, no control characters.
 fn device_name(name: &str) -> Result<String, AuthError> {
     let name = name.trim();
@@ -364,7 +390,7 @@ mod tests {
     use super::*;
 
     fn auth() -> Auth {
-        Auth::new(Arc::new(Store::in_memory()), Bus::default(), "http://127.0.0.1:4747".into())
+        Auth::new(Arc::new(Store::in_memory()), Bus::default(), "http://127.0.0.1:4747".into(), None)
     }
 
     fn client() -> Client {

@@ -38,7 +38,7 @@ Everything the server keeps lives in its config directory (`--config <dir>`, or
 | Path | What |
 |---|---|
 | `config.toml` | The desktop's configuration format with an extra `[server]` section. |
-| `server.sqlite3` | Accounts, sign-ins, the audit log and which sessions ran. |
+| `server.sqlite3` | Accounts, passkeys, sign-ins, the audit log and which sessions ran. |
 | `run/` | Files that only live while the server runs, such as agent hook settings. |
 | `shell-integration/` | The scripts that report a shell's folder and prompts. |
 
@@ -49,6 +49,7 @@ redshell-server [--config <dir>] [serve]
 redshell-server user add <name> [--password-stdin]
 redshell-server user passwd <name> [--password-stdin]   # also signs the user out everywhere
 redshell-server user remove <name>
+redshell-server user reset-passkeys <name>              # removes them; the password works again
 redshell-server user list
 ```
 
@@ -65,7 +66,7 @@ mean the same thing. Unlike the desktop, a file that does not parse stops the se
 | Key | Default | Notes |
 |---|---|---|
 | `listen` | `"127.0.0.1:4747"` | Address and port. A non-loopback address is refused unless `tls_cert` and `tls_key` are set. |
-| `public_url` | none | The HTTPS origin clients open (`https://box.tailnet.ts.net`). The setup link uses it, and it is an allowed `Origin`. |
+| `public_url` | none | The HTTPS origin clients open (`https://box.tailnet.ts.net`). The setup and pairing links use it, it is an allowed `Origin`, and passkeys need it. |
 | `tls_cert`, `tls_key` | none | PEM certificate chain and key for built-in TLS (rustls). |
 | `trusted_proxies` | `[]` | Peer addresses whose `X-Forwarded-For` names the real client, for sign-in throttling and the audit log. |
 | `approval_timeout_secs` | `600` | How long an agent's permission request waits for an answer before the agent asks in its terminal. |
@@ -194,6 +195,32 @@ another. After `approval_timeout_secs` a request is settled with no decision.
 Agent states: `idle` (started), `working`, `needs_approval`, `needs_input` (Claude's idle and
 question prompts), `finished` (with the last message).
 
+## Passkeys
+
+Passkeys sign in with Face ID, Touch ID, Windows Hello, an Android screen lock or a security
+key, with nothing to type and nothing to phish. They need the server's address in
+`public_url`, over `https` (or `http://localhost` while developing); without it the passkey
+endpoints answer `unavailable` and `/api/auth/info` reports `passkeys: false`. The host of
+`public_url` is the relying party, so a passkey works for that address only: keep it when
+you move the server.
+
+Add passkeys under the account while signed in, and name each one; the list shows when each
+was last used, and each can be renamed or revoked. Registration asks for a discoverable
+passkey, so "Sign in with a passkey" needs no name: the authenticator says whose it is. A
+desktop can sign in with a passkey too (it names itself with `device_name` and gets a device
+token), or be paired from a browser that signed in with one.
+
+Every ceremony's state stays on the server, under a random id the client sends back, for five
+minutes and one use; a registration can only be finished by the browser or device that started
+it. Failed passkey sign-ins count against the address like wrong passwords.
+
+**Passkey-only.** With at least one passkey, a user can turn password sign-in off. Then the
+right password is answered with `passkey_required` (a wrong one still with
+`invalid_credentials`, so strangers learn nothing), and revoking the last passkey is refused
+until passkey-only is turned off: a user cannot lock themselves out by accident. Someone who
+lost every passkey gets their password back with `redshell-server user reset-passkeys <name>`
+on the server, which removes their passkeys and turns passkey-only off.
+
 ## Pairing a desktop
 
 The desktop can sign in with a name and password, or be approved from a browser that is signed
@@ -246,7 +273,7 @@ fields that differ, which ssh layers over the file's own.
   no TLS of its own), and when a cookie comes without any `Origin`. Clients that are not
   browsers send no `Origin` and use bearer tokens.
 - Every `/api` endpoint needs a sign-in except `/api/auth/info`, `/api/auth/sign-in`,
-  `/api/setup`, and starting and polling a pairing request. Responses never include password or token hashes.
+  `/api/auth/passkey/*`, `/api/setup`, and starting and polling a pairing request. Responses never include password or token hashes.
 - Every response carries `Content-Security-Policy` (below), `X-Frame-Options: DENY`,
   `Referrer-Policy: no-referrer` and `X-Content-Type-Options: nosniff`, plus HSTS with
   built-in TLS:
@@ -276,9 +303,18 @@ break an older client.
 | `GET /api/auth/info` | → `ServerInfo` (version, protocol version, setup required, password minimum) |
 | `POST /api/setup` | `SetupRequest` → `SignInResponse`, sets the cookie |
 | `POST /api/auth/sign-in` | `SignInRequest` → `SignInResponse`: a cookie, or with `device_name` a `device_token` |
+| `POST /api/auth/passkey/begin` | → `PasskeyChallenge` for `navigator.credentials.get()` (open) |
+| `POST /api/auth/passkey/finish` | `PasskeySignInRequest` → `SignInResponse`: a cookie, or with `device_name` a `device_token` (open) |
 | `POST /api/auth/sign-out` | → `{}`, revokes this cookie or token |
 | `GET /api/auth/me` | → `User` |
+| `GET /api/account` | → `Account`: the user, passkey-only, how many passkeys, whether passkeys are offered |
 | `POST /api/account/password` | `ChangePasswordRequest` → `{}` |
+| `GET /api/account/passkeys` | → `Passkey[]` |
+| `POST /api/account/passkeys/begin` | → `PasskeyChallenge` for `navigator.credentials.create()` |
+| `POST /api/account/passkeys/finish` | `RegisterPasskeyRequest` → `Passkey` |
+| `PATCH /api/account/passkeys/{id}` | `RenamePasskeyRequest` → `Passkey` |
+| `DELETE /api/account/passkeys/{id}` | → `{}` |
+| `PUT /api/account/passkey-only` | `PasskeyOnlyRequest` → `Account` |
 | `GET /api/account/devices` | → `Device[]` |
 | `DELETE /api/account/devices/{id}` | → `{}` |
 | `GET /api/account/sessions` | → `BrowserSession[]` |

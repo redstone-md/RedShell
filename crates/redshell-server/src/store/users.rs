@@ -11,7 +11,19 @@ use crate::now_ms;
 pub struct UserRecord {
     pub user: User,
     pub password_hash: String,
+    /// Password sign-in is off: passkeys only.
+    pub passkey_only: bool,
 }
+
+fn record(row: &Row) -> rusqlite::Result<UserRecord> {
+    Ok(UserRecord {
+        user: user(row)?,
+        password_hash: row.get("password_hash")?,
+        passkey_only: row.get("passkey_only")?,
+    })
+}
+
+const SELECT_RECORD: &str = "SELECT id, username, created_at, password_hash, passkey_only FROM users";
 
 fn user(row: &Row) -> rusqlite::Result<User> {
     Ok(User { id: row.get("id")?, username: row.get("username")?, created_at: row.get("created_at")? })
@@ -27,8 +39,8 @@ impl Store {
         self.with(|c| {
             let now = now_ms();
             let inserted = c.execute(
-                "INSERT INTO users (username, password_hash, created_at, password_changed_at)
-                 VALUES (?1, ?2, ?3, ?3) ON CONFLICT(username) DO NOTHING",
+                "INSERT INTO users (username, password_hash, created_at, password_changed_at, webauthn_id)
+                 VALUES (?1, ?2, ?3, ?3, randomblob(16)) ON CONFLICT(username) DO NOTHING",
                 params![username, password_hash, now],
             )?;
             Ok((inserted == 1).then(|| User {
@@ -40,23 +52,11 @@ impl Store {
     }
 
     pub fn find_user(&self, username: &str) -> anyhow::Result<Option<UserRecord>> {
-        self.with(|c| {
-            c.query_row(
-                "SELECT id, username, created_at, password_hash FROM users WHERE username = ?1",
-                [username],
-                |r| Ok(UserRecord { user: user(r)?, password_hash: r.get("password_hash")? }),
-            )
-            .optional()
-        })
+        self.with(|c| c.query_row(&format!("{SELECT_RECORD} WHERE username = ?1"), [username], record).optional())
     }
 
     pub fn user_by_id(&self, id: i64) -> anyhow::Result<Option<UserRecord>> {
-        self.with(|c| {
-            c.query_row("SELECT id, username, created_at, password_hash FROM users WHERE id = ?1", [id], |r| {
-                Ok(UserRecord { user: user(r)?, password_hash: r.get("password_hash")? })
-            })
-            .optional()
-        })
+        self.with(|c| c.query_row(&format!("{SELECT_RECORD} WHERE id = ?1"), [id], record).optional())
     }
 
     pub fn users(&self) -> anyhow::Result<Vec<User>> {

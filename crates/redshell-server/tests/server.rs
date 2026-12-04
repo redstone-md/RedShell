@@ -29,10 +29,21 @@ type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<t
 
 impl Harness {
     async fn start(extra: &str) -> Self {
+        Self::start_with("listen = \"127.0.0.1:0\"", extra).await
+    }
+
+    /// A server whose `public_url` is `http://localhost:<port>`, which
+    /// passkeys accept while developing.
+    async fn on_localhost() -> Self {
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        Self::start_with(&format!("listen = \"127.0.0.1:{port}\"\npublic_url = \"http://localhost:{port}\""), "").await
+    }
+
+    async fn start_with(server: &str, extra: &str) -> Self {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let dir = tempfile::tempdir().unwrap();
         let config = format!(
-            "[server]\nlisten = \"127.0.0.1:0\"\napproval_timeout_secs = 5\n[ssh]\nimport_ssh_config = false\n\
+            "[server]\n{server}\napproval_timeout_secs = 5\n[ssh]\nimport_ssh_config = false\n\
              [terminal]\nshell = \"/bin/sh\"\nshell_integration = false\n{extra}"
         );
         std::fs::write(dir.path().join("config.toml"), config).unwrap();
@@ -264,6 +275,151 @@ async fn static_pages_carry_security_headers() {
     let api = h.http.get(h.url("/api/nope")).send().await.unwrap();
     assert_eq!(api.status(), StatusCode::NOT_FOUND);
     assert_eq!(api.json::<Value>().await.unwrap()["code"], "not_found");
+}
+
+/// A browser with a software passkey, standing in for the user's phone.
+struct Browser<'a> {
+    h: &'a Harness,
+    cookie: String,
+    key: webauthn_authenticator_rs::softpasskey::SoftPasskey,
+    origin: reqwest::Url,
+}
+
+impl Browser<'_> {
+    fn post(&self, path: &str, body: Value) -> reqwest::RequestBuilder {
+        self.h.post(path, body).header("cookie", &self.cookie)
+    }
+
+    /// Registers a passkey; returns its credential id and the user handle.
+    async fn register(&mut self, name: &str) -> (String, String) {
+        use webauthn_authenticator_rs::WebauthnAuthenticator as _;
+        let begin: Value =
+            self.post("/api/account/passkeys/begin", json!({})).send().await.unwrap().json().await.unwrap();
+        let mut options = begin["options"].clone();
+        let selection = &mut options["publicKey"]["authenticatorSelection"];
+        assert_eq!(selection["residentKey"], "required", "a discoverable passkey");
+        // The software key stores no credentials of its own; the test keeps the user handle instead.
+        selection["requireResidentKey"] = json!(false);
+        selection["residentKey"] = json!("discouraged");
+        let handle = options["publicKey"]["user"]["id"].as_str().unwrap().to_owned();
+        let credential =
+            self.key.do_registration(self.origin.clone(), serde_json::from_value(options).unwrap()).unwrap();
+        let credential = serde_json::to_value(credential).unwrap();
+        let finish = json!({"ceremony": begin["ceremony"], "credential": credential, "name": name});
+        let res = self.post("/api/account/passkeys/finish", finish).send().await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK, "{}", res.text().await.unwrap());
+        (credential["id"].as_str().unwrap().to_owned(), handle)
+    }
+
+    /// Answers a sign-in challenge as a browser would with a discoverable passkey.
+    fn sign_in_answer(&mut self, begin: &Value, credential_id: &str, handle: &str) -> Value {
+        use webauthn_authenticator_rs::WebauthnAuthenticator as _;
+        let mut options = begin["options"].clone();
+        assert!(options["publicKey"]["allowCredentials"].as_array().is_none_or(Vec::is_empty), "no name needed");
+        options["publicKey"]["allowCredentials"] = json!([{"type": "public-key", "id": credential_id}]);
+        let answer = self.key.do_authentication(self.origin.clone(), serde_json::from_value(options).unwrap()).unwrap();
+        let mut answer = serde_json::to_value(answer).unwrap();
+        answer["response"]["userHandle"] = json!(handle);
+        answer
+    }
+}
+
+#[tokio::test]
+async fn passkeys_register_sign_in_and_can_replace_the_password() {
+    let h = Harness::on_localhost().await;
+    let info: Value = h.http.get(h.url("/api/auth/info")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(info["passkeys"], true);
+    let session = format!("__Host-redshell-session={}", h.setup().await);
+    let origin = format!("http://localhost:{}", h.server.addr.port()).parse().unwrap();
+    let mut browser =
+        Browser { h: &h, cookie: session, key: webauthn_authenticator_rs::softpasskey::SoftPasskey::new(true), origin };
+    let (credential_id, handle) = browser.register("Test key").await;
+    let list: Value = h
+        .http
+        .get(h.url("/api/account/passkeys"))
+        .header("cookie", &browser.cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!((list[0]["name"].as_str(), list[0]["last_used_at"].is_null()), (Some("Test key"), true));
+
+    // Usernameless sign-in, for a desktop.
+    let begin: Value = h.post("/api/auth/passkey/begin", json!({})).send().await.unwrap().json().await.unwrap();
+    let answer = browser.sign_in_answer(&begin, &credential_id, &handle);
+    let finish = json!({"ceremony": begin["ceremony"], "credential": answer, "device_name": "Desk"});
+    let signed: Value = h.post("/api/auth/passkey/finish", finish.clone()).send().await.unwrap().json().await.unwrap();
+    assert_eq!(signed["user"]["username"], "me");
+    let token = signed["device_token"].as_str().unwrap();
+    let account: Value =
+        h.http.get(h.url("/api/account")).bearer_auth(token).send().await.unwrap().json().await.unwrap();
+    assert_eq!((account["passkeys"].as_u64(), account["passkey_only"].as_bool()), (Some(1), Some(false)));
+    let replay = h.post("/api/auth/passkey/finish", finish).send().await.unwrap();
+    assert_eq!(replay.status(), StatusCode::UNAUTHORIZED, "a ceremony is used once");
+
+    // A browser gets a cookie.
+    let begin: Value = h.post("/api/auth/passkey/begin", json!({})).send().await.unwrap().json().await.unwrap();
+    let answer = browser.sign_in_answer(&begin, &credential_id, &handle);
+    let res = h
+        .post("/api/auth/passkey/finish", json!({"ceremony": begin["ceremony"], "credential": answer}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(cookie(res.headers()).is_some());
+    let list: Value =
+        h.http.get(h.url("/api/account/passkeys")).bearer_auth(token).send().await.unwrap().json().await.unwrap();
+    assert!(list[0]["last_used_at"].is_i64());
+    let id = list[0]["id"].as_i64().unwrap();
+
+    // Passkey-only: the right password is refused with a reason, the last passkey stays.
+    let only = |enabled: bool| {
+        h.http.put(h.url("/api/account/passkey-only")).bearer_auth(token).json(&json!({"enabled": enabled})).send()
+    };
+    let account: Value = only(true).await.unwrap().json().await.unwrap();
+    assert_eq!(account["passkey_only"], true);
+    let password = h.post("/api/auth/sign-in", json!({"username": "me", "password": PASSWORD})).send().await.unwrap();
+    assert_eq!(password.status(), StatusCode::FORBIDDEN);
+    assert_eq!(password.json::<Value>().await.unwrap()["code"], "passkey_required");
+    let wrong =
+        h.post("/api/auth/sign-in", json!({"username": "me", "password": "not the password"})).send().await.unwrap();
+    assert_eq!(wrong.json::<Value>().await.unwrap()["code"], "invalid_credentials", "strangers learn nothing");
+    let revoke = || h.http.delete(h.url(&format!("/api/account/passkeys/{id}"))).bearer_auth(token).send();
+    assert_eq!(revoke().await.unwrap().status(), StatusCode::CONFLICT);
+    let renamed = h
+        .http
+        .patch(h.url(&format!("/api/account/passkeys/{id}")))
+        .bearer_auth(token)
+        .json(&json!({"name": "Phone"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(renamed.json::<Value>().await.unwrap()["name"], "Phone");
+
+    // The CLI gives a user who lost their passkeys their password back.
+    let status = std::process::Command::new(env!("CARGO_BIN_EXE_redshell-server"))
+        .args(["--config", h.dir.path().to_str().unwrap(), "user", "reset-passkeys", "me"])
+        .output()
+        .unwrap();
+    assert!(status.status.success(), "{status:?}");
+    let password = h.post("/api/auth/sign-in", json!({"username": "me", "password": PASSWORD})).send().await.unwrap();
+    assert_eq!(password.status(), StatusCode::OK);
+    assert_eq!(revoke().await.unwrap().status(), StatusCode::NOT_FOUND, "already gone");
+    assert_eq!(only(true).await.unwrap().status(), StatusCode::CONFLICT, "needs a passkey");
+}
+
+#[tokio::test]
+async fn passkeys_need_a_secure_public_url() {
+    let h = Harness::start("").await;
+    let info: Value = h.http.get(h.url("/api/auth/info")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(info["passkeys"], false);
+    let res = h.post("/api/auth/passkey/begin", json!({})).send().await.unwrap();
+    assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let body: Value = res.json().await.unwrap();
+    assert_eq!(body["code"], "unavailable");
+    assert!(body["message"].as_str().unwrap().contains("public_url"));
 }
 
 #[tokio::test]

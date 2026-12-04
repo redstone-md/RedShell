@@ -20,4 +20,8 @@ setup_required: boolean,
 /**
  * Shortest password accepted (the only rule).
  */
-min_password_length: number, };
+min_password_length: number, 
+/**
+ * Passkey sign-in is offered (the server has an https `public_url`).
+ */
+passkeys: boolean, };

@@ -26,6 +26,10 @@ pub enum AuditEvent {
     PairingApproved,
     PairingRejected,
     Paired,
+    PasskeyAdded,
+    PasskeyRemoved,
+    PasskeyOnly,
+    PasskeysReset,
 }
 
 impl AuditEvent {
@@ -47,6 +51,10 @@ impl AuditEvent {
             Self::PairingApproved => "pairing_approved",
             Self::PairingRejected => "pairing_rejected",
             Self::Paired => "paired",
+            Self::PasskeyAdded => "passkey_added",
+            Self::PasskeyRemoved => "passkey_removed",
+            Self::PasskeyOnly => "passkey_only",
+            Self::PasskeysReset => "passkeys_reset",
         }
     }
 }

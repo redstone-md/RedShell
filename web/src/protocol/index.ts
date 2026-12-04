@@ -2,6 +2,7 @@
 
 export const PROTOCOL_VERSION = 1;
 
+export type { Account } from "./Account";
 export type { AgentState } from "./AgentState";
 export type { ApiError } from "./ApiError";
 export type { Approval } from "./Approval";
@@ -27,7 +28,13 @@ export type { PairRequest } from "./PairRequest";
 export type { PairStarted } from "./PairStarted";
 export type { PairStatus } from "./PairStatus";
 export type { PairingInfo } from "./PairingInfo";
+export type { Passkey } from "./Passkey";
+export type { PasskeyChallenge } from "./PasskeyChallenge";
+export type { PasskeyOnlyRequest } from "./PasskeyOnlyRequest";
+export type { PasskeySignInRequest } from "./PasskeySignInRequest";
 export type { Profile } from "./Profile";
+export type { RegisterPasskeyRequest } from "./RegisterPasskeyRequest";
+export type { RenamePasskeyRequest } from "./RenamePasskeyRequest";
 export type { RenameSessionRequest } from "./RenameSessionRequest";
 export type { ServerInfo } from "./ServerInfo";
 export type { ServerMessage } from "./ServerMessage";

@@ -47,6 +47,9 @@ sha2 = "0.10"
 base64 = "0.22"
 clap = { version = "4", features = ["derive", "env"] }
 rpassword = "7"
+# Passkeys (WebAuthn) on RustCrypto: no OpenSSL.
+webauthn-rs = { version = "0.6", features = ["conditional-ui"] }
+webauthn-rs-proto = "0.6"
 
 [target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
 libc = "0.2"
@@ -55,3 +58,5 @@ libc = "0.2"
 tempfile.workspace = true
 reqwest = { version = "0.12", default-features = false, features = ["json"] }
 tokio-tungstenite = "0.29"
+# A software passkey for the WebAuthn tests (RustCrypto too).
+webauthn-authenticator-rs = { version = "0.6", features = ["softpasskey"] }

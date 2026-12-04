@@ -4,11 +4,11 @@
 //! Secrets are never stored: passwords as Argon2id hashes, browser sessions
 //! and device tokens as the SHA-256 of 256-bit random tokens. The schema is
 //! versioned with `PRAGMA user_version`; each entry of [`MIGRATIONS`] runs
-//! once, so passkeys, pairing requests and push subscriptions arrive later
-//! as new entries.
+//! once.
 
 mod audit;
 mod credentials;
+mod passkeys;
 mod sessions;
 mod users;
 
@@ -20,6 +20,7 @@ use rusqlite::Connection;
 
 pub use audit::AuditEvent;
 pub use credentials::Credential;
+pub use passkeys::Removal;
 pub use sessions::SessionRow;
 
 /// Schema changes, oldest first. `user_version` counts those applied.
@@ -74,6 +75,21 @@ const MIGRATIONS: &[&str] = &[
     );",
     // 2: a readable name for each browser session, from its User-Agent.
     "ALTER TABLE browser_sessions ADD COLUMN name TEXT NOT NULL DEFAULT 'Browser';",
+    // 3: passkeys, each user's WebAuthn id and passkey-only sign-in.
+    "ALTER TABLE users ADD COLUMN webauthn_id BLOB;
+    UPDATE users SET webauthn_id = randomblob(16);
+    CREATE UNIQUE INDEX users_webauthn_id ON users(webauthn_id);
+    ALTER TABLE users ADD COLUMN passkey_only INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE passkeys (
+        id            INTEGER PRIMARY KEY,
+        user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        credential_id BLOB NOT NULL UNIQUE,
+        name          TEXT NOT NULL,
+        credential    TEXT NOT NULL,
+        created_at    INTEGER NOT NULL,
+        last_used_at  INTEGER
+    );
+    CREATE INDEX passkeys_user ON passkeys(user_id);",
 ];
 
 /// Thread-safe handle to the database. Queries are short, so callers on

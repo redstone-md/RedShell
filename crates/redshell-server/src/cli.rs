@@ -77,6 +77,17 @@ pub fn remove_user(config_dir: &Path, username: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Removes every passkey of a user and turns passkey-only sign-in off, for
+/// someone who lost theirs: the password signs them in again.
+pub fn reset_passkeys(config_dir: &Path, username: &str) -> anyhow::Result<()> {
+    let store = open(config_dir)?;
+    let user = store.find_user(username)?.with_context(|| format!("no user {username}"))?.user;
+    let removed = store.reset_passkeys(user.id)?;
+    store.audit(AuditEvent::PasskeysReset, Some(user.id), Some(&user.username), None, "cli");
+    println!("removed {removed} passkey(s) of {}; password sign-in is on", user.username);
+    Ok(())
+}
+
 pub fn list_users(config_dir: &Path) -> anyhow::Result<()> {
     for user in open(config_dir)?.users()? {
         println!("{}", user.username);

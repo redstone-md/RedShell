@@ -15,6 +15,9 @@ pub struct ServerInfo {
     pub setup_required: bool,
     /// Shortest password accepted (the only rule).
     pub min_password_length: u32,
+    /// Passkey sign-in is offered (the server has an https `public_url`).
+    #[serde(default)]
+    pub passkeys: bool,
 }
 
 /// `POST /api/setup`: creates the first account with the one-time code
@@ -140,5 +143,10 @@ pub enum ErrorCode {
     Conflict,
     /// Too many failed sign-ins; see `retry_after_secs`.
     RateLimited,
+    /// The right password, but the account signs in with passkeys only.
+    PasskeyRequired,
+    /// This server is not set up for it (passkeys without an https
+    /// `public_url`).
+    Unavailable,
     Internal,
 }

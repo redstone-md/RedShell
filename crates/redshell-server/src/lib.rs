@@ -103,7 +103,7 @@ impl RunningServer {
         let listener =
             std::net::TcpListener::bind(config.listen).with_context(|| format!("listening on {}", config.listen))?;
         let addr = listener.local_addr()?;
-        let auth = Auth::new(store.clone(), bus.clone(), config.base_url(addr));
+        let auth = Auth::new(store.clone(), bus.clone(), config.base_url(addr), config.public_origin.as_deref());
         auth.announce_setup()?;
         let app = Arc::new(AppState { config: config.clone(), auth, sessions, store, bus });
         let make_service = web::router(app.clone()).into_make_service_with_connect_info::<SocketAddr>();

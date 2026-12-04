@@ -50,6 +50,8 @@ enum UserCommand {
     },
     /// Remove an account
     Remove { name: String },
+    /// Remove every passkey of an account and turn passkey-only sign-in off
+    ResetPasskeys { name: String },
     /// List accounts
     List,
 }
@@ -78,6 +80,7 @@ fn main() -> anyhow::Result<()> {
             cli::set_password(&dir, &name, source(password_stdin))
         }
         Command::User(UserCommand::Remove { name }) => cli::remove_user(&dir, &name),
+        Command::User(UserCommand::ResetPasskeys { name }) => cli::reset_passkeys(&dir, &name),
         Command::User(UserCommand::List) => cli::list_users(&dir),
         Command::Hook(HookCommand::Codex { payload }) => {
             let url = std::env::var(redshell_server::HOOK_URL_ENV).ok();

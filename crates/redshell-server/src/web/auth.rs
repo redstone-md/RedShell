@@ -19,6 +19,7 @@ pub async fn info(State(app): State<Shared>) -> ApiResult<ServerInfo> {
         protocol_version: PROTOCOL_VERSION,
         setup_required,
         min_password_length: password::MIN_LENGTH as u32,
+        passkeys: app.auth.passkeys_available(),
     }))
 }
 
@@ -40,7 +41,7 @@ pub async fn sign_in(
 
 /// The response for a new sign-in: a cookie for a browser, the token in
 /// the body for a device.
-fn signed_in(done: SignedIn) -> Response {
+pub fn signed_in(done: SignedIn) -> Response {
     match done.issued {
         Issued::Cookie(token) => {
             ([(header::SET_COOKIE, set_cookie(&token))], Json(SignInResponse { user: done.user, device_token: None }))
