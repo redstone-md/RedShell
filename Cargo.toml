@@ -10,6 +10,7 @@ members = [
     "crates/redshell-plugin",
     "crates/redshell-ui",
     "crates/redshell-app",
+    "crates/redshell-protocol",
 ]
 default-members = ["crates/redshell-app"]
 
@@ -29,6 +30,7 @@ redshell-remote = { path = "crates/redshell-remote" }
 redshell-agents = { path = "crates/redshell-agents" }
 redshell-plugin = { path = "crates/redshell-plugin" }
 redshell-ui = { path = "crates/redshell-ui" }
+redshell-protocol = { path = "crates/redshell-protocol" }
 
 gpui = "0.2.2"
 alacritty_terminal = "0.26.0"

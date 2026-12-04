@@ -1,0 +1,16 @@
+[package]
+name = "redshell-protocol"
+description = "Wire types shared by redshell-server, the desktop client and (as TypeScript) the PWA."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+# Test builds derive `TS` and write the TypeScript definitions into web/src/protocol.
+ts-rs = { version = "12", features = ["serde-json-impl", "no-serde-warnings"] }
