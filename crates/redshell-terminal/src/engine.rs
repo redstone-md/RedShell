@@ -275,7 +275,9 @@ impl Default for TerminalOptions {
 }
 
 struct PtyHandle {
-    master: Box<dyn MasterPty + Send>,
+    /// Locked so a [`Terminal`] can be shared between threads (a server
+    /// writes input on one and resizes or kills from others).
+    master: Mutex<Box<dyn MasterPty + Send>>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
     pid: Option<u32>,
     /// The shell is a WSL launcher `bash.exe`, whose programs run in the WSL
@@ -442,7 +444,7 @@ impl Terminal {
             shared,
             events,
             pty: Some(PtyHandle {
-                master: pair.master,
+                master: Mutex::new(pair.master),
                 killer: Mutex::new(killer),
                 pid,
                 #[cfg(windows)]
@@ -533,7 +535,7 @@ impl Terminal {
         *self.shared.size.write() = size;
         resize_keeping_top(&mut self.term.lock(), size);
         if let Some(pty) = &self.pty {
-            let _ = pty.master.resize(size.pty());
+            let _ = pty.master.lock().resize(size.pty());
         }
         if let Some(io) = &self.external {
             io.resize(size);
@@ -796,7 +798,7 @@ impl Terminal {
         #[cfg(unix)]
         {
             if let Some(pty) = &self.pty
-                && let (Some(leader), Some(pid)) = (pty.master.process_group_leader(), pty.pid)
+                && let (Some(leader), Some(pid)) = (pty.master.lock().process_group_leader(), pty.pid)
             {
                 return leader as u32 != pid;
             }
@@ -842,7 +844,7 @@ impl Terminal {
     pub fn kill(&self) {
         if let Some(pty) = self.pty.as_ref() {
             #[cfg(unix)]
-            disable_eof(pty.master.as_ref());
+            disable_eof(pty.master.lock().as_ref());
             let _ = pty.killer.lock().kill();
         }
         if let Some(io) = self.external.as_ref() {
@@ -1013,6 +1015,12 @@ mod tests {
         t.feed(b"\x1b[?2004h");
         assert!(t.input_modes().bracketed_paste);
         assert_eq!(encode_paste("a\nb\x1b[201~", t.input_modes()), b"\x1b[200~a\rb\x1b[201~");
+    }
+
+    #[test]
+    fn terminals_can_be_shared_between_threads() {
+        fn shareable<T: Send + Sync>() {}
+        shareable::<Terminal>();
     }
 
     #[test]
