@@ -99,6 +99,23 @@ trusted_proxies = ["127.0.0.1", "::1"]
 Without `trusted_proxies` every client looks like `127.0.0.1`, so a failing client slows down
 sign-ins for everyone instead of only for itself.
 
+That address is all passkeys and push notifications need: `public_url` is `https`, and its
+host (`box.tailnet.ts.net`) becomes the passkeys' relying party. A complete setup:
+
+1. `tailscale serve --bg 4747` on the server, and the `[server]` section above.
+2. Start the server and open the setup link from its log on your phone, over the tailnet.
+   Choose a name and a password.
+3. Under the account, add a passkey: the phone offers Face ID or its screen lock. Add one from
+   your computer too, or a security key, so losing the phone does not lock you out.
+4. Turn on passkey-only sign-in if you like; the password then stops working until you turn it
+   off or run `redshell-server user reset-passkeys <name>` on the server.
+5. Add the PWA to the home screen (on iPhone push needs that) and allow notifications.
+6. On the desktop, add the server and choose to pair it: type the code it shows into the
+   browser where you are signed in.
+
+Keep `public_url` once passkeys exist: they belong to that host name, and a new one needs new
+passkeys.
+
 ### Cloudflare named tunnel
 
 A named tunnel publishes the server on a hostname of a domain you have on Cloudflare, with no

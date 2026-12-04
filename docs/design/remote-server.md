@@ -50,7 +50,7 @@ web/                       PWA: Vite + React + TypeScript, xterm.js, TanStack Qu
   - `tls_cert` / `tls_key` (optional built-in TLS);
   - `trusted_proxies`.
   SSH hosts, agent and terminal settings mean the same thing as on the desktop.
-- **Store.** SQLite (`rusqlite`, already used): users, password hashes, passkeys, browser sessions and device tokens (stored as SHA-256 of 256-bit random tokens), WebAuthn ceremonies in flight, push subscriptions, VAPID keys, audit log, sessions metadata.
+- **Store.** SQLite (`rusqlite`, already used): users, password hashes, passkeys, browser sessions and device tokens (stored as SHA-256 of 256-bit random tokens), push subscriptions, VAPID keys, audit log, sessions metadata. WebAuthn ceremonies and pairing requests in flight live only in memory: they last minutes.
 - **Sessions.** Each session is a `redshell-terminal` engine (alacritty VT + portable-pty) on the server.
   - A late client gets a snapshot and then the live stream. The snapshot is the screen and recent scrollback serialized as ANSI, plus the terminal modes a client needs to send the right input and draw the right screen: alt screen, application cursor and keypad, bracketed paste, mouse reporting and its encoding, focus reporting, cursor visibility and shape, and the title.
   - Size follows the client that last typed (like tmux `window-size latest`).

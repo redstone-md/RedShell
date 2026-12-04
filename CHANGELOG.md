@@ -47,6 +47,27 @@ All notable changes to this project are documented here. The format follows
   of sessions that need you, full terminals with a composer and a key bar, approval sheets with
   diffs, new sessions in any folder, and a two-column layout on wide screens.
 - A `[server]` section in `config.toml`, read only by the server.
+- The server signs in with passkeys (Face ID, Touch ID, Windows Hello, security keys) without
+  typing a name. Passkeys are named, listed with when they were last used, renamed and revoked
+  under the account, and an account can turn password sign-in off while it has one;
+  `redshell-server user reset-passkeys` gives the password back to someone who lost theirs.
+- A desktop can be paired from a signed-in browser by typing the short code it shows, so it
+  never sees the password.
+- Web Push notifications from the server when an agent asks for approval, waits for input or
+  finishes, when a program fails or raises a notification, chosen per browser and held back
+  while you are typing into that session.
+- The server's SSH hosts can be listed, added, edited and removed through its API, which
+  writes `config.toml` in place and keeps its comments.
+- Browser sessions are named after the browser and system they signed in from ("Safari on
+  iPhone"), which also says who answered an approval.
+
+### Fixed
+- A client that joined a server session while a full-screen program was up gets the screen back
+  when the program exits, instead of a blank one.
+- An approval answered in Claude Code's own dialog is settled by that very call finishing, so a
+  second request Claude asks for in parallel stays open.
+- A Codex `notify` program set in `~/.codex/config.toml` still runs for server sessions.
+- A device or browser that only keeps a WebSocket open shows as recently seen.
 
 ## [0.0.2] - 2026-12-01
 
