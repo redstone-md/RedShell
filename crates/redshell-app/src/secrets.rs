@@ -175,21 +175,22 @@ impl Secrets {
         self.store.persistent()
     }
 
-    /// The stored secret of `account`, unless the host refused it.
+    /// The stored secret of `account`, unless the host refused it. The
+    /// keychain is read without holding a lock, so a slow read (an unlock
+    /// prompt) holds up only its caller.
     pub fn usable(&self, account: &str) -> Option<Zeroizing<String>> {
         if self.stale.lock().contains(account) {
             return None;
         }
-        let mut cache = self.cache.lock();
-        cache
-            .entry(account.to_owned())
-            .or_insert_with(|| {
-                self.store.get(account).unwrap_or_else(|err| {
-                    log::warn!("couldn't read {account} from the keychain: {err:#}");
-                    None
-                })
-            })
-            .clone()
+        if let Some(cached) = self.cache.lock().get(account) {
+            return cached.clone();
+        }
+        let read = self.store.get(account).unwrap_or_else(|err| {
+            log::warn!("couldn't read {account} from the keychain: {err:#}");
+            None
+        });
+        self.cache.lock().insert(account.to_owned(), read.clone());
+        read
     }
 
     /// Stores `secret` for `account` (the user chose to remember it).

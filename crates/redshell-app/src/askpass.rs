@@ -110,20 +110,27 @@ impl Policy {
         self.grants.insert(token, grant);
     }
 
-    pub fn decide(&mut self, request: &HelperRequest, secrets: &Secrets, now: Instant) -> Decision {
+    /// The account whose stored secret may answer `request`. Look it up
+    /// outside any lock (keychain reads can block) and pass the result to
+    /// [`Self::decide`].
+    pub fn account(&self, request: &HelperRequest) -> Option<String> {
+        let grant = self.grants.get(&request.token)?;
+        account_for(&grant.target, &Prompt::classify(&request.prompt, request.hint.as_deref()))
+    }
+
+    /// Decides `request`; `stored` is the secret of [`Self::account`], if any.
+    pub fn decide(
+        &mut self,
+        request: &HelperRequest,
+        stored: Option<Zeroizing<String>>,
+        secrets: &Secrets,
+        now: Instant,
+    ) -> Decision {
         let Some(grant) = self.grants.get_mut(&request.token).filter(|g| g.expires > now) else {
             return Decision::Refuse;
         };
         let prompt = Prompt::classify(&request.prompt, request.hint.as_deref());
-        let account = match &prompt {
-            Prompt::Password { user, host } if grant.target.is(user, host) => {
-                Some(password_account(&grant.target.host))
-            }
-            Prompt::Passphrase { key } => {
-                key_path(key.as_deref(), grant.target.identity.as_deref()).map(|key| passphrase_account(&key))
-            }
-            _ => None,
-        };
+        let account = account_for(&grant.target, &prompt);
         let subject =
             Subject { what: account.clone().unwrap_or_else(|| request.prompt.clone()), process: request.ppid };
         if grant.cancelled.contains(&subject) {
@@ -134,7 +141,7 @@ impl Policy {
             secrets.mark_stale(account);
         }
         if previous.is_none()
-            && let Some(secret) = account.as_deref().and_then(|a| secrets.usable(a))
+            && let Some(secret) = stored.filter(|_| account.is_some())
         {
             grant.answered.insert(subject, AnsweredBy::Store);
             return Decision::Answer(secret);
@@ -176,6 +183,18 @@ impl Policy {
                 secrets.mark_stale(&subject.what);
             }
         }
+    }
+}
+
+/// The account of the secret that answers `prompt` for `target`: its
+/// password only when the prompt names the target's user and host.
+fn account_for(target: &AskpassTarget, prompt: &Prompt) -> Option<String> {
+    match prompt {
+        Prompt::Password { user, host } if target.is(user, host) => Some(password_account(&target.host)),
+        Prompt::Passphrase { key } => {
+            key_path(key.as_deref(), target.identity.as_deref()).map(|key| passphrase_account(&key))
+        }
+        _ => None,
     }
 }
 
@@ -405,7 +424,10 @@ impl Shared {
         BufReader::new(stream.take(MAX_REQUEST)).read_line(&mut line)?;
         let request: HelperRequest = serde_json::from_str(&line)?;
         stream.set_read_timeout(None)?;
-        let decision = self.policy.lock().decide(&request, &self.secrets, Instant::now());
+        // Two steps, so the keychain is never read under the policy lock.
+        let account = self.policy.lock().account(&request);
+        let stored = account.and_then(|a| self.secrets.usable(&a));
+        let decision = self.policy.lock().decide(&request, stored, &self.secrets, Instant::now());
         let answer = match decision {
             Decision::Answer(secret) => Some(secret),
             Decision::Refuse => None,
@@ -485,7 +507,12 @@ mod tests {
 
     fn ask(policy: &mut Policy, secrets: &Secrets, prompt: &str, ppid: u32) -> Decision {
         let request = HelperRequest { token: "t".into(), prompt: prompt.into(), hint: None, ppid: Some(ppid) };
-        policy.decide(&request, secrets, Instant::now())
+        decide(policy, secrets, &request, Instant::now())
+    }
+
+    fn decide(policy: &mut Policy, secrets: &Secrets, request: &HelperRequest, now: Instant) -> Decision {
+        let stored = policy.account(request).and_then(|a| secrets.usable(&a));
+        policy.decide(request, stored, secrets, now)
     }
 
     fn answer(decision: Decision) -> String {
@@ -513,10 +540,10 @@ mod tests {
     fn an_unknown_or_expired_token_is_refused() {
         let (secrets, mut policy) = (secrets(), issued(AskpassMode::Background));
         let request = HelperRequest { token: "nope".into(), prompt: PASSWORD.into(), hint: None, ppid: None };
-        assert!(matches!(policy.decide(&request, &secrets, Instant::now()), Decision::Refuse));
+        assert!(matches!(decide(&mut policy, &secrets, &request, Instant::now()), Decision::Refuse));
         let later = Instant::now() + TOKEN_LIFETIME + Duration::from_secs(1);
         let request = HelperRequest { token: "t".into(), ..request };
-        assert!(matches!(policy.decide(&request, &secrets, later), Decision::Refuse));
+        assert!(matches!(decide(&mut policy, &secrets, &request, later), Decision::Refuse));
     }
 
     #[test]
