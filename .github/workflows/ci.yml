@@ -63,9 +63,13 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          cargo test --release --locked -p redshell-app --test askpass -- --nocapture 2>&1 | tee askpass.log
-          # The test skips itself without a usable ssh-keygen; here that must not pass silently.
-          if grep -q "skipped:" askpass.log; then echo "::error::the askpass test was skipped"; exit 1; fi
+          # Once with the ssh-keygen on PATH (Git for Windows' MSYS build) and once with Windows'
+          # own OpenSSH, which starts askpass differently (posix_spawnp) and is what most users run.
+          for keygen in "" 'C:\Windows\System32\OpenSSH\ssh-keygen.exe'; do
+            REDSHELL_TEST_SSH_KEYGEN="$keygen" cargo test --release --locked -p redshell-app --test askpass -- --nocapture 2>&1 | tee askpass.log
+            # The test skips itself without a usable ssh-keygen; here that must not pass silently.
+            if grep -q "skipped:" askpass.log; then echo "::error::the askpass test was skipped"; exit 1; fi
+          done
 
   server-arm64:
     # The server's crates on the architecture of a Raspberry Pi.

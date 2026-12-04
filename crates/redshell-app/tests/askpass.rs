@@ -12,10 +12,14 @@ use redshell_app::secrets::{MemoryStore, Secrets, passphrase_account};
 use redshell_remote::askpass::OpenSshVersion;
 use redshell_remote::{AskpassMode, AskpassTarget};
 
-/// `ssh-keygen`, when the `ssh` beside it is 8.4 or later (older clients
-/// ignore `SSH_ASKPASS_REQUIRE` and would prompt on the console).
+/// `ssh-keygen` (from `PATH`, or `REDSHELL_TEST_SSH_KEYGEN` to pick one
+/// such as Windows' own OpenSSH), when the `ssh` beside it is 8.4 or later
+/// (older clients ignore `SSH_ASKPASS_REQUIRE` and would prompt on the console).
 fn modern_ssh_keygen() -> Result<PathBuf, String> {
-    let keygen = which::which("ssh-keygen").map_err(|_| "ssh-keygen is not installed".to_owned())?;
+    let keygen = match std::env::var_os("REDSHELL_TEST_SSH_KEYGEN").filter(|p| !p.is_empty()) {
+        Some(path) => PathBuf::from(path),
+        None => which::which("ssh-keygen").map_err(|_| "ssh-keygen is not installed".to_owned())?,
+    };
     let ssh = keygen.with_file_name(if cfg!(windows) { "ssh.exe" } else { "ssh" });
     let version = OpenSshVersion::detect(&ssh.display().to_string())
         .ok_or_else(|| format!("no OpenSSH ssh beside {}", keygen.display()))?;
