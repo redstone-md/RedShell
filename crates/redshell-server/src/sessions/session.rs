@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
@@ -33,6 +33,8 @@ const ACTIVITY_DEBOUNCE: Duration = Duration::from_secs(1);
 const BELL_QUIET: Duration = Duration::from_secs(2);
 /// Input chunks waiting for a program that does not read.
 const INPUT_QUEUE: usize = 1024;
+/// Input bytes waiting for a program that does not read; more is refused.
+const MAX_QUEUED_INPUT: usize = 4 << 20;
 /// Longest session name.
 const MAX_NAME: usize = 100;
 
@@ -94,6 +96,8 @@ pub struct Session {
     hub: Arc<OutputHub>,
     activity: Arc<Activity>,
     input: Sender<Vec<u8>>,
+    /// Bytes in `input`, bounded by [`MAX_QUEUED_INPUT`].
+    queued_input: AtomicUsize,
     state: Mutex<State>,
     /// When each user last typed here, so they are not pushed about it.
     typists: Mutex<HashMap<i64, Instant>>,
@@ -102,7 +106,8 @@ pub struct Session {
 }
 
 impl Session {
-    /// Starts `launch` in a PTY of `cols` × `rows`.
+    /// Starts `launch` in a PTY of `cols` × `rows`, kept within what
+    /// [`clamp_size`] allows.
     pub fn spawn(
         id: String,
         launch: Launch,
@@ -125,7 +130,7 @@ impl Session {
         let terminal = Terminal::spawn(
             &launch.spec,
             TerminalOptions {
-                size: grid(cols, rows),
+                size: grid(clamp_size(cols, rows)),
                 scrollback: terminal_settings.scrollback_lines,
                 term_env: terminal_settings.term,
                 observer: Some(Box::new(tap)),
@@ -148,6 +153,7 @@ impl Session {
             hub,
             activity,
             input,
+            queued_input: AtomicUsize::new(0),
             state: Mutex::new(State { agent_state, ..Default::default() }),
             typists: Mutex::new(HashMap::new()),
             hook,
@@ -228,7 +234,8 @@ impl Session {
     }
 
     /// Input from a client of `user`, which takes over the size (tmux's
-    /// `window-size latest`). `false` when the program is not keeping up.
+    /// `window-size latest`). `false` when the program is not keeping up:
+    /// the input is dropped once [`MAX_QUEUED_INPUT`] bytes wait.
     pub fn input(&self, client: u64, user: i64, (cols, rows): (u16, u16), bytes: Vec<u8>) -> bool {
         self.typists.lock().insert(user, Instant::now());
         let submits = bytes.contains(&b'\r');
@@ -249,20 +256,27 @@ impl Session {
                     .then_some((AgentState::Working, None))
             });
         }
+        let len = bytes.len();
+        if self.queued_input.fetch_add(len, Ordering::AcqRel) + len > MAX_QUEUED_INPUT {
+            self.queued_input.fetch_sub(len, Ordering::AcqRel);
+            return false;
+        }
         match self.input.try_send(bytes) {
             Ok(()) => true,
-            Err(TrySendError::Full(_)) => false,
-            Err(TrySendError::Disconnected(_)) => true,
+            Err(err) => {
+                self.queued_input.fetch_sub(len, Ordering::AcqRel);
+                matches!(err, TrySendError::Disconnected(_))
+            }
         }
     }
 
     fn resize(&self, cols: u16, rows: u16) {
-        let (cols, rows) = (cols.clamp(2, 1000), rows.clamp(1, 500));
+        let (cols, rows) = clamp_size(cols, rows);
         let size = self.terminal.size();
         if (size.cols, size.rows) == (cols, rows) {
             return;
         }
-        self.terminal.resize(grid(cols, rows));
+        self.terminal.resize(grid((cols, rows)));
         self.hub.publish(Feed::Resized { cols, rows });
         self.changed();
     }
@@ -367,7 +381,14 @@ impl Drop for Session {
     }
 }
 
-fn grid(cols: u16, rows: u16) -> GridSize {
+/// A client's size as a session takes it: 2 to 1000 columns, 1 to 500
+/// rows. A terminal of 0 × 0 cannot exist, and a huge one would take
+/// gigabytes.
+fn clamp_size(cols: u16, rows: u16) -> (u16, u16) {
+    (cols.clamp(2, 1000), rows.clamp(1, 500))
+}
+
+fn grid((cols, rows): (u16, u16)) -> GridSize {
     GridSize { cols, rows, ..GridSize::default() }
 }
 
@@ -382,6 +403,7 @@ fn pump(session: Weak<Session>, events: Receiver<TerminalEvent>, input: Receiver
             recv(input) -> bytes => {
                 let (Ok(bytes), Some(session)) = (bytes, session.upgrade()) else { break };
                 session.terminal.write(&bytes);
+                session.queued_input.fetch_sub(bytes.len(), Ordering::AcqRel);
             }
         }
     }

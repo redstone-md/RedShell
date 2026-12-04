@@ -102,7 +102,8 @@ impl Sessions {
         if let Err(err) = self.ctx.store.record_session(&row) {
             log::error!("recording session {id}: {err:#}");
         }
-        log::info!("{} started session {id}: {command}", user.username);
+        // The command line stays in the session record: arguments can carry secrets.
+        log::info!("{} started {kind} session {id}", user.username);
         let info = session.info();
         self.map.write().insert(id.clone(), session);
         self.ctx.bus.send(BusEvent::SessionChanged(id));

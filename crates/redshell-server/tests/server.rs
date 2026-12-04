@@ -1029,6 +1029,41 @@ async fn a_slow_client_blocks_nobody_and_resyncs() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn sizes_are_clamped_and_unread_input_is_bounded() {
+    let h = Harness::start("").await;
+    h.setup().await;
+    let token = h.device_token().await;
+    let tiny = h.create(&token, json!({"command": ["sleep", "30"], "cols": 0, "rows": 0})).await;
+    assert_eq!((tiny.cols, tiny.rows), (2, 1));
+    let huge = h.create(&token, json!({"command": ["sleep", "30"], "cols": 65535, "rows": 65535})).await;
+    assert_eq!((huge.cols, huge.rows), (1000, 500));
+
+    // `sleep` reads nothing: once 4 MiB wait, more input is refused with an error.
+    let mut ws = h.ws(&token).await;
+    send(&mut ws, ClientMessage::Attach { session: tiny.id.clone(), cols: 80, rows: 24 }).await;
+    let mut out = Vec::new();
+    let channel = until(&mut ws, &mut out, |e, _| match e {
+        Event::Json(ServerMessage::Attached { channel, .. }) => Some(*channel),
+        _ => None,
+    })
+    .await;
+    let chunk = vec![b'x'; 1000 << 10];
+    for _ in 0..6 {
+        ws.send(Message::binary(frame(channel, &chunk))).await.unwrap();
+    }
+    let refused = until(&mut ws, &mut out, |e, _| match e {
+        Event::Json(ServerMessage::Error { code, message }) => Some((*code, message.clone())),
+        _ => None,
+    })
+    .await;
+    assert_eq!(refused.0, redshell_protocol::ErrorCode::Conflict, "{}", refused.1);
+    for session in [&tiny, &huge] {
+        h.http.delete(h.url(&format!("/api/sessions/{}", session.id))).bearer_auth(&token).send().await.unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn sessions_outlive_clients_and_report_exit() {
     let h = Harness::start("").await;
     h.setup().await;
