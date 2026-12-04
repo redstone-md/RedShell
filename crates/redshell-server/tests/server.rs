@@ -266,6 +266,25 @@ async fn static_pages_carry_security_headers() {
     assert_eq!(api.json::<Value>().await.unwrap()["code"], "not_found");
 }
 
+#[tokio::test]
+async fn folders_list_subfolders_only() {
+    let h = Harness::start("").await;
+    h.setup().await;
+    let token = h.device_token().await;
+    let root = tempfile::tempdir().unwrap();
+    for folder in ["b", "A"] {
+        std::fs::create_dir(root.path().join(folder)).unwrap();
+    }
+    std::fs::write(root.path().join("file.txt"), "x").unwrap();
+    let list = |path: String| h.http.get(h.url("/api/fs/folders")).query(&[("path", path)]).bearer_auth(&token).send();
+    let listing: Value = list(root.path().display().to_string()).await.unwrap().json().await.unwrap();
+    assert_eq!(listing["folders"], json!(["A", "b"]));
+    assert_eq!(listing["truncated"], false);
+    assert_eq!(list("relative".into()).await.unwrap().status(), StatusCode::BAD_REQUEST);
+    let missing = root.path().join("missing").display().to_string();
+    assert_eq!(list(missing).await.unwrap().status(), StatusCode::BAD_REQUEST);
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn sessions_stream_to_late_joiners_and_follow_the_typist() {
@@ -544,7 +563,18 @@ async fn codex_turns_finish_through_notify() {
     assert!(url.starts_with(&format!("http://{}/codex/{}/", h.server.hook_addr, session.id)));
 
     let payload = json!({"type": "agent-turn-complete", "last-assistant-message": "Patched it.", "thread-id": "t"});
-    redshell_server::post_notify(url, payload.to_string()).await.unwrap();
+    // As Codex runs it: the notify program with the payload appended.
+    let (url, payload) = (url.to_owned(), payload.to_string());
+    let status = tokio::task::spawn_blocking(move || {
+        std::process::Command::new(env!("CARGO_BIN_EXE_redshell-server"))
+            .args(["hook", "codex", &payload])
+            .env(redshell_server::HOOK_URL_ENV, url)
+            .status()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    assert!(status.success());
     let list: Vec<SessionInfo> =
         h.http.get(h.url("/api/sessions")).bearer_auth(&token).send().await.unwrap().json().await.unwrap();
     assert_eq!(list[0].agent_state, Some(redshell_protocol::AgentState::Finished));
