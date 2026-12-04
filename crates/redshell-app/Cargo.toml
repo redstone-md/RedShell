@@ -41,6 +41,10 @@ shlex = "1.3"
 # enables, so the update check compiles nothing new. Keep the version in step with gpui's.
 reqwest = { package = "zed-reqwest", version = "0.12.15-zed", default-features = false, features = ["rustls-tls-native-roots"] }
 tokio = { version = "1", default-features = false, features = ["rt"] }
+# The OS keychain that keeps SSH passwords and passphrases (src/secrets.rs), with one
+# store per platform below.
+keyring-core = "1"
+zeroize = "1"
 
 [target.'cfg(windows)'.dependencies]
 # gpui's copy, with features gpui already enables (nothing is rebuilt): reads
@@ -51,6 +55,14 @@ windows = { version = "0.61", features = [
     "Win32_System_Memory",
     "Win32_System_Ole",
 ] }
+windows-native-keyring-store = "1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+apple-native-keyring-store = { version = "1", features = ["keychain"] }
+
+[target.'cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))'.dependencies]
+# zbus (already built for gpui) rather than libdbus, so no extra system library is needed.
+zbus-secret-service-keyring-store = { version = "1", features = ["rt-async-io-crypto-rust"] }
 
 [build-dependencies]
 embed-resource = "3"
