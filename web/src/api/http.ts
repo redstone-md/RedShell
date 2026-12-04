@@ -1,3 +1,4 @@
+import { CHANGE_HEADER, CHANGE_HEADER_VALUE } from "../protocol/index.ts";
 import type { ApiError, ErrorCode } from "./types";
 
 /** The server answered with an error body (`ApiError`). */
@@ -35,6 +36,7 @@ function codeForStatus(status: number): ErrorCode {
   if (status === 409) return "conflict";
   if (status === 429) return "rate_limited";
   if (status < 500) return "bad_request";
+  if (status === 503) return "unavailable";
   return "internal";
 }
 
@@ -42,10 +44,19 @@ function isApiError(value: unknown): value is ApiError {
   return typeof value === "object" && value !== null && "code" in value && "message" in value;
 }
 
+/** The headers of a request: JSON when it has a body, and the change header on all but GET. */
+function headersFor(method: Method, body: unknown): Record<string, string> {
+  const headers: Record<string, string> = {};
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  if (method !== "GET") headers[CHANGE_HEADER] = CHANGE_HEADER_VALUE;
+  return headers;
+}
+
 /**
  * JSON over fetch with the session cookie. Every state-changing request carries the page's
- * Origin (the browser adds it), which the server checks. Returns the parsed body; responses
- * are trusted to match the server's types, as they are generated from the same source.
+ * Origin (the browser adds it) and `X-RedShell: 1`, which the server checks: a page of another
+ * site can't add that header without a CORS preflight. Returns the parsed body; responses are
+ * trusted to match the server's types, as they are generated from the same source.
  */
 export function createHttp(fetchFn: FetchFn, onUnauthorized: () => void) {
   async function request<T>(method: Method, path: string, body?: unknown): Promise<T> {
@@ -54,7 +65,7 @@ export function createHttp(fetchFn: FetchFn, onUnauthorized: () => void) {
       response = await fetchFn(path, {
         method,
         credentials: "same-origin",
-        headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+        headers: headersFor(method, body),
         body: body === undefined ? undefined : JSON.stringify(body),
       });
     } catch (cause) {
