@@ -30,7 +30,7 @@ use redshell_remote::{AskpassBroker, AskpassGrant, AskpassMode, AskpassTarget, P
 use std::sync::mpsc::{SyncSender, sync_channel};
 use zeroize::Zeroizing;
 
-use crate::secrets::{Secrets, passphrase_account, password_account};
+use crate::secrets::{Secrets, normalize_key_path, passphrase_account, password_account};
 
 /// How long a token is honoured after its ssh process started: long enough
 /// for every prompt of a login (servers give up after two minutes).
@@ -202,7 +202,8 @@ fn account_for(target: &AskpassTarget, prompt: &Prompt) -> Option<String> {
 /// at 100 characters, so a cut-off prefix of `identity` means `identity`),
 /// or `identity` when it names none.
 fn key_path(named: Option<&str>, identity: Option<&str>) -> Option<String> {
-    match (named, identity) {
+    let (named, identity) = (named.map(normalize_key_path), identity.map(normalize_key_path));
+    match (named.as_deref(), identity.as_deref()) {
         (Some(named), Some(identity)) if named.chars().count() == 100 && identity.starts_with(named) => {
             Some(identity.to_owned())
         }

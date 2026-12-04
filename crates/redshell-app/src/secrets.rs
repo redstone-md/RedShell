@@ -28,7 +28,13 @@ pub fn password_account(host: &str) -> String {
 
 /// The account of a key's passphrase (`key` is its absolute path).
 pub fn passphrase_account(key: &str) -> String {
-    format!("ssh-passphrase:{key}")
+    format!("ssh-passphrase:{}", normalize_key_path(key))
+}
+
+/// `key` with the platform's separators: Windows accepts and prints both
+/// `/` and `\\`, and one key must have one account.
+pub fn normalize_key_path(key: &str) -> String {
+    if cfg!(windows) { key.replace('/', "\\") } else { key.to_owned() }
 }
 
 /// Somewhere secrets are kept, by account.

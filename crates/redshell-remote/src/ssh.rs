@@ -145,9 +145,11 @@ impl SshProfile {
             (_, Some(configured)) if !configured.contains('%') => configured.clone(),
             _ => h.name.clone(),
         };
-        let identity = h.identity_file.as_ref().map(|path| match path.strip_prefix("~") {
-            Ok(rest) => dirs::home_dir().map(|home| home.join(rest)).unwrap_or_else(|| path.clone()),
-            Err(_) => path.clone(),
+        // Joined component by component, so the separators are the platform's
+        // whichever ones the setting used.
+        let identity = h.identity_file.as_ref().map(|path| match (path.strip_prefix("~"), dirs::home_dir()) {
+            (Ok(rest), Some(home)) => rest.components().fold(home, |dir, part| dir.join(part)),
+            _ => path.clone(),
         });
         AskpassTarget {
             host: h.name.clone(),
