@@ -24,6 +24,8 @@ pub enum PickerKind {
     NativeMux,
     /// Installed font families (owned by the settings panel).
     Fonts,
+    /// SSH hosts to connect to; each can be edited.
+    SshHosts,
     /// SSH hosts to edit.
     EditHost,
 }
@@ -123,6 +125,11 @@ pub enum PickerEvent {
         id: String,
         action: ItemAction,
     },
+    /// Edit an item (only with [`Picker::with_edit`]).
+    Edit {
+        kind: PickerKind,
+        id: String,
+    },
 }
 
 pub struct Picker {
@@ -138,6 +145,7 @@ pub struct Picker {
     hints: Vec<(&'static str, &'static str)>,
     scroll: ScrollHandle,
     item_actions: bool,
+    edit: bool,
     _sub: Subscription,
 }
 
@@ -174,6 +182,7 @@ impl Picker {
             hints: vec![("up down", "navigate"), ("enter", "select"), ("escape", "close")],
             scroll: ScrollHandle::new(),
             item_actions: false,
+            edit: false,
             _sub: sub,
         }
     }
@@ -191,14 +200,32 @@ impl Picker {
         self
     }
 
+    /// Offers editing the selected item: a button on its row and
+    /// [`Self::EDIT_KEY`].
+    pub fn with_edit(mut self, confirm_label: &'static str) -> Self {
+        self.edit = true;
+        self.hints =
+            vec![("up down", "navigate"), ("enter", confirm_label), (Self::EDIT_KEY, "edit"), ("escape", "close")];
+        self
+    }
+
+    /// Keystroke (in gpui notation) that edits the selected item.
+    const EDIT_KEY: &str = "alt-e";
+
     fn on_capture_key(&mut self, ev: &gpui::KeyDownEvent, _w: &mut Window, cx: &mut Context<Self>) {
-        if !self.item_actions {
+        let Some(item) = self.current() else { return };
+        let k = &ev.keystroke;
+        let event = if self.item_actions
+            && let Some(action) = ItemAction::from_keystroke(k)
+        {
+            PickerEvent::Action { kind: self.kind, id: item.id.clone(), action }
+        } else if self.edit && k.key == "e" && k.modifiers.alt && !k.modifiers.control && !k.modifiers.platform {
+            PickerEvent::Edit { kind: self.kind, id: item.id.clone() }
+        } else {
             return;
-        }
-        if let (Some(action), Some(item)) = (ItemAction::from_keystroke(&ev.keystroke), self.current()) {
-            cx.emit(PickerEvent::Action { kind: self.kind, id: item.id.clone(), action });
-            cx.stop_propagation();
-        }
+        };
+        cx.emit(event);
+        cx.stop_propagation();
     }
 
     /// Starts with `id` highlighted (e.g. the current theme).
@@ -285,6 +312,7 @@ impl Render for Picker {
         let ui = *t.ui();
         let kind = self.kind;
         let actions = self.item_actions;
+        let edit = self.edit;
         let this = cx.entity().downgrade();
         let rows = self.filtered.iter().enumerate().map(|(pos, &i)| {
             let item = &self.items[i];
@@ -310,10 +338,25 @@ impl Render for Picker {
                 row = row.end(Badge::new(label.clone()).variant(*variant));
             }
             if actions && pos == self.selected {
+                let this = this.clone();
+                let id = action_id.clone();
                 row = row.end(ItemAction::row_buttons("pick-act", item.pinned, move |action, _, cx| {
-                    let id = action_id.clone();
+                    let id = id.clone();
                     this.update(cx, |_, cx| cx.emit(PickerEvent::Action { kind, id, action })).ok();
                 }));
+            }
+            if edit && pos == self.selected {
+                row = row.end(
+                    Button::new("pick-edit")
+                        .icon(IconName::Pencil)
+                        .size(ButtonSize::Xs)
+                        .variant(ButtonVariant::Ghost)
+                        .tooltip(format!("Edit ({})", redshell_ui::pretty_keys(Self::EDIT_KEY)))
+                        .on_click(move |_, _, cx| {
+                            let id = action_id.clone();
+                            this.update(cx, |_, cx| cx.emit(PickerEvent::Edit { kind, id })).ok();
+                        }),
+                );
             }
             row
         });

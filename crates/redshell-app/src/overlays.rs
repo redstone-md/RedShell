@@ -27,7 +27,7 @@ impl Workspace {
             Some(kind) => state.profiles_of(kind).cloned().collect(),
             None => state.all_profiles().to_vec(),
         };
-        let items = Self::profile_items(profiles);
+        let items = Self::profile_items(profiles, cx);
         self.open_picker(PickerKind::Launch, title, placeholder, items, None, window, cx);
     }
 
@@ -35,7 +35,7 @@ impl Workspace {
     /// (`PickerKind::EditHost`).
     pub(super) fn open_host_picker(&mut self, kind: PickerKind, window: &mut Window, cx: &mut Context<Self>) {
         let hosts = cx.global::<AppState>().profiles_of(LaunchKind::Ssh).cloned().collect();
-        let items = Self::profile_items(hosts);
+        let items = Self::profile_items(hosts, cx);
         let (title, placeholder) = if kind == PickerKind::EditHost {
             ("Edit SSH host", "Host to edit…")
         } else {

@@ -1148,8 +1148,10 @@ impl Workspace {
         let title = title.to_owned();
         let picker = cx.new(|cx| {
             let mut p = Picker::new(kind, title, placeholder, items, window, cx);
-            if kind == PickerKind::History {
-                p = p.with_item_actions();
+            match kind {
+                PickerKind::History => p = p.with_item_actions(),
+                PickerKind::SshHosts => p = p.with_edit("connect"),
+                _ => {}
             }
             if let Some(id) = &select {
                 p.select_id(id);
@@ -1179,6 +1181,10 @@ impl Workspace {
                 }
             }
             PickerEvent::Action { .. } => {}
+            PickerEvent::Edit { id, .. } => {
+                let name = cx.global::<AppState>().find_profile(&id).map(|p| p.name);
+                self.open_host_editor(name.as_deref(), window, cx);
+            }
             // Closing puts back the theme from before any preview; a picked
             // theme then applies through the settings (it may be the one
             // already set, or not the one shown while following the system).
@@ -1186,7 +1192,7 @@ impl Workspace {
                 self.close_overlay(window, cx);
                 match kind {
                     PickerKind::Commands => self.run_command(&id, window, cx),
-                    PickerKind::Launch => {
+                    PickerKind::Launch | PickerKind::SshHosts => {
                         if let Some(p) = cx.global::<AppState>().find_profile(&id) {
                             self.open_profile(p, window, cx);
                         }
@@ -1250,21 +1256,27 @@ impl Workspace {
         items
     }
 
-    fn profile_items(profiles: Vec<LaunchProfile>) -> Vec<PickerItem> {
+    /// Picker rows of `profiles`; an SSH host's subtitle names its group.
+    fn profile_items(profiles: Vec<LaunchProfile>, cx: &App) -> Vec<PickerItem> {
+        let ssh = &cx.global::<AppState>().ssh;
         profiles
             .into_iter()
-            .map(|p| PickerItem {
-                icon: Some(p.kind.into()),
-                title: p.name.clone(),
-                subtitle: format!(
-                    "{} · {}",
-                    p.kind.label(),
-                    if p.description.is_empty() { p.command.display() } else { p.description.clone() }
-                ),
-                dimmed: !p.available,
-                keywords: p.command.display(),
-                id: p.id,
-                ..Default::default()
+            .map(|p| {
+                let detail = if p.description.is_empty() { p.command.display() } else { p.description.clone() };
+                let group = ssh.find(&p.name).filter(|_| p.kind == LaunchKind::Ssh).and_then(|h| h.host.group.as_ref());
+                let subtitle = match group {
+                    Some(group) => format!("{} · {group} · {detail}", p.kind.label()),
+                    None => format!("{} · {detail}", p.kind.label()),
+                };
+                PickerItem {
+                    icon: Some(p.kind.into()),
+                    title: p.name.clone(),
+                    subtitle,
+                    dimmed: !p.available,
+                    keywords: p.command.display(),
+                    id: p.id,
+                    ..Default::default()
+                }
             })
             .collect()
     }
@@ -1739,7 +1751,7 @@ impl CommandTarget for Workspace {
                 window,
                 cx,
             ),
-            "ssh.connect" => self.open_profile_picker(Some(LaunchKind::Ssh), "SSH hosts", "Connect to…", window, cx),
+            "ssh.connect" => self.open_host_picker(PickerKind::SshHosts, window, cx),
             "ssh.add_host" => self.open_host_editor(None, window, cx),
             "ssh.edit_host" => self.open_host_picker(PickerKind::EditHost, window, cx),
             "theme.select" => self.open_theme_picker(window, cx),
