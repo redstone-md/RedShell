@@ -4,9 +4,11 @@ import { Link } from "react-router";
 import { useApi, useHosts } from "../../api/queries";
 import type { SshHost } from "../../api/types";
 import { Button } from "../../components/Button";
+import { EmptyState } from "../../components/EmptyState";
 import { buttonClass, inputClass } from "../../components/styles";
 import { Footnote, Group, LinkRow, SectionHeader } from "../../components/List";
 import { Screen } from "../../components/Screen";
+import { AgentTile } from "../../components/StateBadge";
 import { useNav } from "../../lib/nav";
 import { address } from "../../lib/hosts";
 import { cx, shortHost } from "../../lib/platform";
@@ -48,13 +50,16 @@ export function Hosts() {
   if (hosts.isSuccess && hosts.data.length === 0) {
     return (
       <Screen title="SSH hosts" back="/settings" actions={add}>
-        <div className="flex flex-col items-center px-8 pt-[18vh] text-center">
-          <h2 className="text-heading">No SSH hosts yet</h2>
-          <p className="mt-1 text-body text-muted-foreground">Add one here, or add Host entries to ~/.ssh/config on {pi}.</p>
-          <Button variant="primary" className="mt-4" onClick={() => nav.forward("/hosts/new")}>
+        <EmptyState
+          icon={<Server />}
+          title="No SSH hosts yet"
+          body={`Add one here, or add Host entries to ~/.ssh/config on ${pi}.`}
+          className="pt-[18vh]"
+        >
+          <Button variant="primary" onClick={() => nav.forward("/hosts/new")}>
             Add host
           </Button>
-        </div>
+        </EmptyState>
       </Screen>
     );
   }
@@ -69,12 +74,12 @@ export function Hosts() {
       {groups.map(([group, list]) => (
         <section key={group} className="mt-6">
           <SectionHeader>{group}</SectionHeader>
-          <Group className="[--row-inset:3rem]">
+          <Group className="[--row-inset:3.75rem]">
             {list.map((host) => (
               <LinkRow
                 key={host.name}
                 to={`/hosts/${encodeURIComponent(host.name)}`}
-                icon={<Server size={20} />}
+                tile={<AgentTile kind="ssh" agent={null} />}
                 label={host.name}
                 subtitle={address(host)}
                 monoSubtitle

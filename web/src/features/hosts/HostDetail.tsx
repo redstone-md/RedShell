@@ -1,20 +1,21 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Plus } from "lucide-react";
-import { type SubmitEvent, useState } from "react";
+import { Plus, Server } from "lucide-react";
+import { type SubmitEvent, useId, useState } from "react";
 import { useParams } from "react-router";
 import { ApiRequestError } from "../../api/http";
 import { keys, useApi, useHosts } from "../../api/queries";
 import type { PortForward, SshHost } from "../../api/types";
 import { Button } from "../../components/Button";
 import { Confirm } from "../../components/Dialog";
-import { Field } from "../../components/Field";
-import { ButtonRow, Group, Row, Section } from "../../components/List";
+import { EmptyState } from "../../components/EmptyState";
+import { InlineError } from "../../components/InlineError";
+import { ButtonRow, FieldRow, Footnote, Group, Row, Section } from "../../components/List";
 import { Screen } from "../../components/Screen";
 import { Switch } from "../../components/Switch";
 import { describeForward, optionalText, parsePort } from "../../lib/hosts";
 import { useNav } from "../../lib/nav";
 import { toast } from "../../state/ui";
-import { ForwardDialog } from "./ForwardDialog";
+import { ForwardSheet } from "./ForwardSheet";
 
 type TextKey = "name" | "host" | "user" | "port" | "identity_file" | "jump_host" | "group" | "startup_command";
 
@@ -23,17 +24,29 @@ interface Draft extends Record<TextKey, string> {
   forwards: PortForward[];
 }
 
-const FIELDS: { key: TextKey; label: string; mono?: boolean; inputMode?: "numeric" }[] = [
-  { key: "name", label: "Name" },
-  { key: "host", label: "Host", mono: true },
-  { key: "user", label: "User", mono: true },
-  { key: "port", label: "Port", mono: true, inputMode: "numeric" },
-  { key: "identity_file", label: "Identity file", mono: true },
-  { key: "jump_host", label: "Jump host", mono: true },
-  { key: "group", label: "Group" },
+interface FieldSpec {
+  key: TextKey;
+  label: string;
+  placeholder: string;
+  mono?: boolean;
+  inputMode?: "numeric";
+}
+
+/** The fields, in the groups the form shows them in: who it is, how to reach it, and on connect. */
+const IDENTITY: FieldSpec[] = [
+  { key: "name", label: "Name", placeholder: "prod-api" },
+  { key: "host", label: "Host", placeholder: "10.0.4.12", mono: true },
 ];
 
-const STARTUP: (typeof FIELDS)[number] = { key: "startup_command", label: "Startup command", mono: true };
+const CONNECTION: FieldSpec[] = [
+  { key: "user", label: "User", placeholder: "deploy", mono: true },
+  { key: "port", label: "Port", placeholder: "22", mono: true, inputMode: "numeric" },
+  { key: "identity_file", label: "Identity file", placeholder: "~/.ssh/id_ed25519", mono: true },
+  { key: "jump_host", label: "Jump host", placeholder: "bastion", mono: true },
+  { key: "group", label: "Group", placeholder: "Production" },
+];
+
+const STARTUP: FieldSpec = { key: "startup_command", label: "Startup command", placeholder: "tmux attach", mono: true };
 
 const toDraft = (host: SshHost | undefined): Draft => ({
   name: host?.name ?? "",
@@ -67,7 +80,7 @@ const fromDraft = (draft: Draft, saved: SshHost | undefined): SshHost => ({
   origin: undefined,
 });
 
-/** Which forward the dialog edits: an index into the draft's, or a new one. */
+/** Which forward the sheet edits: an index into the draft's, or a new one. */
 type Editing = { index: number } | "new" | null;
 
 /** Port forwards: kept by the server, run as tunnels by RedShell on the computer that connects. */
@@ -82,7 +95,7 @@ function Forwards({ forwards, onChange }: { forwards: PortForward[]; onChange: (
       <Group>
         {forwards.map((forward, index) => (
           <ButtonRow
-            // Forwards have no id; their place in the list is what the dialog edits.
+            // Forwards have no id; their place in the list is what the sheet edits.
             key={index}
             label={forward.label ?? describeForward(forward)}
             subtitle={forward.label ? describeForward(forward) : forward.auto_start ? "Starts on connect" : undefined}
@@ -94,20 +107,11 @@ function Forwards({ forwards, onChange }: { forwards: PortForward[]; onChange: (
         <ButtonRow icon={<Plus size={20} />} label="Add port forward" onClick={() => setEditing("new")} />
       </Group>
       {editing !== null && (
-        <ForwardDialog
+        <ForwardSheet
           forward={current ?? null}
-          onSave={(forward) => {
-            onChange(current ? forwards.map((f) => (f === current ? forward : f)) : [...forwards, forward]);
-            setEditing(null);
-          }}
-          onRemove={
-            current &&
-            (() => {
-              onChange(forwards.filter((f) => f !== current));
-              setEditing(null);
-            })
-          }
-          onClose={() => setEditing(null)}
+          onSave={(forward) => onChange(current ? forwards.map((f) => (f === current ? forward : f)) : [...forwards, forward])}
+          onRemove={current && (() => onChange(forwards.filter((f) => f !== current)))}
+          onClosed={() => setEditing(null)}
         />
       )}
     </Section>
@@ -118,6 +122,8 @@ function HostForm({ host }: { host?: SshHost }) {
   const api = useApi();
   const client = useQueryClient();
   const nav = useNav();
+  const hostNote = useId();
+  const portError = useId();
   const [draft, setDraft] = useState(() => toDraft(host));
   const [removing, setRemoving] = useState(false);
   const portValid = draft.port.trim() === "" || parsePort(draft.port) !== null;
@@ -146,18 +152,18 @@ function HostForm({ host }: { host?: SshHost }) {
     if (ready) save.mutate();
   };
 
-  const field = ({ key, label, mono, inputMode }: (typeof FIELDS)[number]) => (
-    <Field
+  const field = ({ key, label, placeholder, mono, inputMode }: FieldSpec) => (
+    <FieldRow
       key={key}
       label={label}
+      placeholder={placeholder}
       mono={mono}
       inputMode={inputMode}
-      autoCapitalize="none"
-      autoCorrect="off"
-      spellCheck={false}
+      form="host-form"
       value={draft[key]}
       onChange={(event) => setDraft({ ...draft, [key]: event.target.value })}
-      error={key === "port" && !portValid ? "Use a port from 1 to 65535." : undefined}
+      aria-invalid={key === "port" && !portValid ? true : undefined}
+      aria-describedby={key === "host" ? hostNote : key === "port" && !portValid ? portError : undefined}
       required={key === "name"}
     />
   );
@@ -173,8 +179,19 @@ function HostForm({ host }: { host?: SshHost }) {
       }
     >
       {host && <Connect host={host} />}
-      <form id="host-form" className="flex flex-col gap-3 px-4 pt-2" onSubmit={onSubmit}>
-        {FIELDS.map(field)}
+      <form id="host-form" onSubmit={onSubmit} className={host ? undefined : "pt-2"}>
+        <section>
+          <Group>{IDENTITY.map(field)}</Group>
+          <Footnote id={hostNote}>Leave Host empty to use the name as a ~/.ssh/config alias.</Footnote>
+        </section>
+        <section className="mt-6">
+          <Group>{CONNECTION.map(field)}</Group>
+          {!portValid && (
+            <InlineError id={portError} className="mt-2 px-5">
+              Use a port from 1 to 65535.
+            </InlineError>
+          )}
+        </section>
       </form>
       <Section className="mt-6" title="On connect">
         <Group>
@@ -183,14 +200,14 @@ function HostForm({ host }: { host?: SshHost }) {
             label="Forward SSH agent"
             trailing={<Switch checked={draft.forward_agent} onCheckedChange={(on) => setDraft({ ...draft, forward_agent: on })} />}
           />
+          {field(STARTUP)}
         </Group>
-        <div className="mt-3 px-4">{field(STARTUP)}</div>
       </Section>
       <Forwards forwards={draft.forwards} onChange={(forwards) => setDraft({ ...draft, forwards })} />
       {save.isError && (
-        <p role="alert" className="mt-4 px-5 text-footnote text-destructive">
+        <InlineError alert className="mt-4 px-5">
           {save.error instanceof ApiRequestError ? save.error.message : "Couldn't save the host. Try again."}
-        </p>
+        </InlineError>
       )}
       {host && (
         <Section className="mt-8">
@@ -223,7 +240,7 @@ function Connect({ host }: { host: SshHost }) {
     onError: () => toast(`Couldn't connect to ${host.name}.`, "error"),
   });
   return (
-    <div className="px-4 pt-2 pb-4">
+    <div className="px-4 pt-2 pb-6">
       <Button variant="primary" size="large" className="w-full" pending={connect.isPending} onClick={() => connect.mutate()}>
         Connect
       </Button>
@@ -231,7 +248,7 @@ function Connect({ host }: { host: SshHost }) {
   );
 }
 
-/** A host from ~/.ssh/config: read-only values, no remove. */
+/** A host from ~/.ssh/config: the same rows, read-only, and no remove. */
 function ImportedHost({ host }: { host: SshHost }) {
   const values = toDraft(host);
   return (
@@ -239,8 +256,8 @@ function ImportedHost({ host }: { host: SshHost }) {
       <Connect host={host} />
       <Section footnote="This host comes from ~/.ssh/config on the server.">
         <Group>
-          {[...FIELDS, STARTUP].map(({ key, label, mono }) =>
-            values[key] ? <Row key={key} label={label} value={mono ? <span className="font-mono text-mono-body">{values[key]}</span> : values[key]} /> : null,
+          {[...IDENTITY, ...CONNECTION, STARTUP].map(({ key, label, mono }) =>
+            values[key] ? <Row key={key} label={label} value={mono ? <span className="font-mono">{values[key]}</span> : values[key]} /> : null,
           )}
           {values.forward_agent && <Row label="Forward SSH agent" value="On" />}
         </Group>
@@ -258,7 +275,7 @@ export function HostDetail() {
   if (!host) {
     return (
       <Screen title="SSH host" back="/hosts">
-        <p className="px-5 pt-4 text-body text-muted-foreground">This host no longer exists.</p>
+        <EmptyState icon={<Server />} title="This host no longer exists" body="It was removed from the server's config." className="pt-[18vh]" />
       </Screen>
     );
   }

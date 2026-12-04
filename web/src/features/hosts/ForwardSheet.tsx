@@ -1,9 +1,9 @@
-import { type SubmitEvent, useState } from "react";
+import { type SubmitEvent, useId, useState } from "react";
 import type { ForwardKind, PortForward } from "../../api/types";
 import { Button } from "../../components/Button";
-import { Dialog } from "../../components/Dialog";
-import { Field } from "../../components/Field";
+import { ButtonRow, FieldRow, Footnote, Group, Row } from "../../components/List";
 import { Segmented } from "../../components/Segmented";
+import { Sheet, SheetHeader } from "../../components/Sheet";
 import { Switch } from "../../components/Switch";
 import { FORWARD_KINDS, optionalText, parsePort } from "../../lib/hosts";
 
@@ -59,70 +59,92 @@ const KINDS: Record<ForwardKind, { bind: string; target: boolean; note: string }
   dynamic: { bind: "Local port", target: false, note: "A SOCKS proxy on your computer that connects through the host." },
 };
 
-interface ForwardDialogProps {
+interface ForwardSheetProps {
   /** The forward being edited, or `null` for a new one. */
   forward: PortForward | null;
   onSave: (forward: PortForward) => void;
   onRemove?: () => void;
-  onClose: () => void;
+  /** The sheet finished closing, whatever closed it. */
+  onClosed: () => void;
 }
 
-/** Adds or edits one port forward of a host: kind, ports, target, label and auto-start. */
-export function ForwardDialog({ forward, onSave, onRemove, onClose }: ForwardDialogProps) {
+/**
+ * Adds or edits one port forward of a host, in a page sheet like New session: Cancel, the title
+ * and Done above the kind, the ports and the target, then the label and auto-start.
+ */
+export function ForwardSheet({ forward, onSave, onRemove, onClosed }: ForwardSheetProps) {
+  const [open, setOpen] = useState(true);
   const [draft, setDraft] = useState(() => toDraft(forward));
+  const titleId = useId();
+  const formId = useId();
   const set = <K extends keyof Draft>(key: K, value: Draft[K]) => setDraft({ ...draft, [key]: value });
   const result = fromDraft(draft);
   const kind = KINDS[draft.kind];
+  const close = () => setOpen(false);
 
   const onSubmit = (event: SubmitEvent) => {
     event.preventDefault();
-    if (result) onSave(result);
+    if (!result) return;
+    onSave(result);
+    close();
   };
 
-  const text = (key: "label" | "bindAddress" | "bindPort" | "targetHost" | "targetPort", label: string, placeholder?: string) => (
-    <Field
+  const row = (key: "label" | "bindAddress" | "bindPort" | "targetHost" | "targetPort", label: string, placeholder: string) => (
+    <FieldRow
       label={label}
       mono={key !== "label"}
       inputMode={key === "bindPort" || key === "targetPort" ? "numeric" : undefined}
       placeholder={placeholder}
-      autoCapitalize="none"
-      autoCorrect="off"
-      spellCheck={false}
+      form={formId}
       value={draft[key]}
       onChange={(event) => set(key, event.target.value)}
     />
   );
 
   return (
-    <Dialog title={forward ? "Port forward" : "New port forward"} onClose={onClose}>
-      <form className="flex flex-col gap-3" onSubmit={onSubmit}>
-        <Segmented label="Kind" options={FORWARD_KINDS} value={draft.kind} onChange={(kind) => set("kind", kind)} />
-        {text("bindPort", kind.bind)}
-        {kind.target && (
-          <div className="grid grid-cols-[1fr_7rem] gap-2">
-            {text("targetHost", "Destination", "localhost")}
-            {text("targetPort", "Port")}
-          </div>
-        )}
-        <p className="text-footnote text-muted-foreground">{kind.note}</p>
-        {text("bindAddress", "Bind address", "localhost")}
-        {text("label", "Label")}
-        <label className="flex min-h-12 items-center justify-between gap-3 text-body">
-          Start on connect
-          <Switch checked={draft.autoStart} onCheckedChange={(on) => set("autoStart", on)} />
-        </label>
-        <div className="grid grid-cols-2 gap-2">
-          <Button onClick={onClose}>Cancel</Button>
-          <Button type="submit" variant="primary" disabled={!result}>
+    <Sheet open={open} onDismiss={close} onClosed={onClosed} labelledBy={titleId} size="page" wideWidth={520}>
+      <SheetHeader
+        id={titleId}
+        title={forward ? "Port forward" : "New port forward"}
+        onCancel={close}
+        action={
+          <Button variant="ghost" type="submit" form={formId} disabled={!result}>
             Done
           </Button>
-        </div>
+        }
+      />
+      <form id={formId} onSubmit={onSubmit} className="min-h-0 flex-1 overflow-y-auto overscroll-contain pt-1 pb-[calc(var(--safe-bottom)+1.5rem)]">
+        <Segmented label="Kind" className="mx-4" options={FORWARD_KINDS} value={draft.kind} onChange={(next) => set("kind", next)} />
+        <section className="mt-6">
+          <Group>
+            {row("bindPort", kind.bind, "5432")}
+            {kind.target && row("targetHost", "Destination", "localhost")}
+            {kind.target && row("targetPort", "Port", "5432")}
+          </Group>
+          <Footnote>{kind.note}</Footnote>
+        </section>
+        <section className="mt-6">
+          <Group>
+            {row("bindAddress", "Bind address", "localhost")}
+            {row("label", "Label", "Postgres")}
+            <Row as="label" label="Start on connect" trailing={<Switch checked={draft.autoStart} onCheckedChange={(on) => set("autoStart", on)} />} />
+          </Group>
+        </section>
         {onRemove && (
-          <Button variant="destructive" onClick={onRemove}>
-            Remove forward
-          </Button>
+          <section className="mt-6">
+            <Group>
+              <ButtonRow
+                label="Remove forward"
+                tone="destructive"
+                onClick={() => {
+                  onRemove();
+                  close();
+                }}
+              />
+            </Group>
+          </section>
         )}
       </form>
-    </Dialog>
+    </Sheet>
   );
 }
