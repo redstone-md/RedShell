@@ -199,6 +199,12 @@ async fn attaches_types_and_follows_the_session_list() {
     })
     .await;
     assert_eq!(renamed, "build");
+
+    // A session started while connected is attached once it is listed.
+    let fresh = h.shell(&token).await;
+    let probe = Probe::default();
+    client.attach(&fresh, None, Box::new(probe.clone()));
+    probe.until("the new session's snapshot", |p| p.snapshots() == 1).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -231,10 +237,11 @@ async fn attachments_of_sessions_that_are_gone_end() {
     let token = h.sign_in().await;
     let session = h.shell(&token).await;
     let (client, mut events) = ServerClient::start(h.url());
-    client.set_token(Some(token.clone()));
 
-    // Never there: ends once the server listed its sessions.
+    // A restored tab of a session that is gone: it ends once the server
+    // listed its sessions.
     let missing = client.attach("no-such-session", None, Box::new(Probe::default()));
+    client.set_token(Some(token.clone()));
     let ended = next(&mut events, "the end of the missing one", |e| match e {
         Event::Ended { attachment, session } => Some((attachment, session)),
         _ => None,

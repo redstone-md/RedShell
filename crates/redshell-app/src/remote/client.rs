@@ -7,7 +7,9 @@
 //! connection up: a dropped connection is retried with exponential backoff
 //! and jitter ([`backoff`]). After every (re)connect the server lists its
 //! sessions; then every attachment is attached again and starts over from
-//! a fresh snapshot, and those whose session is no longer listed end.
+//! a fresh snapshot, and those whose session is no longer listed end. An
+//! attachment made while connected waits for its session to be listed (a
+//! session just started may not be yet).
 //! The server closing the socket with 4001, or refusing the upgrade with
 //! 401, means the token was revoked: the client stops until it gets a new
 //! one.
@@ -350,7 +352,7 @@ impl Connection {
                         return (Ending::Stopped, greeted);
                     };
                     match self.command(command, &mut out) {
-                        Next::Continue if greeted => self.attach_listed(&mut out),
+                        Next::Continue if greeted => self.attach_listed(&mut out, false),
                         Next::Continue => {}
                         Next::Reconnect => {
                             let _ = write.send(Message::Close(None)).await;
@@ -414,13 +416,15 @@ impl Connection {
             }
             ServerMessage::Sessions { sessions } => {
                 self.listed = Some(sessions.iter().map(|s| (s.id.clone(), (s.cols, s.rows))).collect());
-                self.attach_listed(out);
+                self.attach_listed(out, true);
                 self.emit(Event::Message(Box::new(ServerMessage::Sessions { sessions })));
             }
             ServerMessage::SessionUpdated { session } => {
                 if let Some(listed) = &mut self.listed {
                     listed.insert(session.id.clone(), (session.cols, session.rows));
                 }
+                // A session started a moment ago may be attached before it is listed.
+                self.attach_listed(out, false);
                 self.emit(Event::Message(Box::new(ServerMessage::SessionUpdated { session })));
             }
             ServerMessage::SessionRemoved { id } => {
@@ -476,8 +480,10 @@ impl Connection {
     }
 
     /// Sends `attach` for every attachment not attached on this connection
-    /// whose session the server listed; those it did not list end.
-    fn attach_listed(&mut self, out: &mut Vec<Message>) {
+    /// whose session the server listed. With `end_unlisted` (the server just
+    /// listed all its sessions) the others end; otherwise they wait for
+    /// their session to be listed.
+    fn attach_listed(&mut self, out: &mut Vec<Message>, end_unlisted: bool) {
         let Some(listed) = &self.listed else { return };
         let mut gone = Vec::new();
         for (id, attachment) in self.attachments.iter_mut().filter(|(_, a)| !a.requested && a.channel.is_none()) {
@@ -487,7 +493,8 @@ impl Connection {
                     let (cols, rows) = attachment.size.unwrap_or(own);
                     out.push(json(&ClientMessage::Attach { session: attachment.session.clone(), cols, rows }));
                 }
-                None => gone.push(*id),
+                None if end_unlisted => gone.push(*id),
+                None => {}
             }
         }
         for id in gone {
