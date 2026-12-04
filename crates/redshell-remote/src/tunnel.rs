@@ -340,23 +340,30 @@ mod tests {
         use super::*;
 
         /// A host whose "ssh" runs `script` (from `dir`) with sh. The one
-        /// fake ssh, shared by every test, runs the script its destination
-        /// names: an executable written while another test forks can't be
-        /// run until that child has exec'd ("Text file busy").
+        /// fake ssh, shared by every test and every run, runs the script its
+        /// destination names: an executable written while another test forks
+        /// can't be run until that child has exec'd ("Text file busy"). It
+        /// lives at a fixed path in the temp folder, so runs leave no new
+        /// folders behind, and is replaced by a rename, never rewritten.
         pub fn ssh(dir: &Path, script: &str) -> SshProfile {
-            static PROGRAM: std::sync::OnceLock<(tempfile::TempDir, String)> = std::sync::OnceLock::new();
-            let (_, program) = PROGRAM.get_or_init(|| {
-                let dir = tempfile::tempdir().unwrap();
-                let path = dir.path().join("ssh");
-                let dispatch = "#!/bin/sh\n[ \"$1\" = -V ] && exit 0\nfor last; do :; done\nexec sh \"$last\"\n";
-                std::fs::write(&path, dispatch).unwrap();
-                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            static PROGRAM: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+            let program = PROGRAM.get_or_init(|| {
+                const DISPATCH: &str =
+                    "#!/bin/sh\n[ \"$1\" = -V ] && exit 0\nfor last; do :; done\nexec sh \"$last\"\n";
+                let folder = std::env::temp_dir().join("redshell-test-fake-ssh");
+                std::fs::create_dir_all(&folder).unwrap();
+                let path = folder.join("ssh");
+                if std::fs::read_to_string(&path).ok().as_deref() != Some(DISPATCH) {
+                    let staged = folder.join(format!("ssh.{}", std::process::id()));
+                    std::fs::write(&staged, DISPATCH).unwrap();
+                    std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755)).unwrap();
+                    std::fs::rename(&staged, &path).unwrap();
+                }
                 let runnable = || std::process::Command::new(&path).arg("-V").status().is_ok();
                 while !runnable() {
                     std::thread::sleep(Duration::from_millis(10));
                 }
-                let program = path.display().to_string();
-                (dir, program)
+                path.display().to_string()
             });
             let path = dir.join("script.sh");
             std::fs::write(&path, script).unwrap();
