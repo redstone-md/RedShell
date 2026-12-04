@@ -21,7 +21,7 @@ use redshell_core::CommandSpec;
 use redshell_core::settings::{ForwardKind, PortForward};
 
 use crate::askpass::CHANNEL_ENV;
-use crate::process::{batch_command, failure_reason, login_denied};
+use crate::process::{batch_command, failure_reason, login_denied, spawn_tied};
 use crate::ssh::SshProfile;
 
 /// What a tunnel is doing.
@@ -133,7 +133,8 @@ struct Watch {
 
 impl Watch {
     fn run(self, ssh: &SshProfile, spec: &CommandSpec) {
-        let spawned = batch_command(spec).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn();
+        // Tied to this thread, which lives as long as the process does.
+        let spawned = spawn_tied(batch_command(spec).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()));
         let mut child = match spawned {
             Ok(child) => child,
             Err(err) => return self.set(TunnelState::Failed(format!("couldn't start `{}`: {err}", spec.program))),

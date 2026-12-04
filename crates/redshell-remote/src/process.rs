@@ -22,6 +22,91 @@ pub(crate) fn batch_command(spec: &CommandSpec) -> Command {
     cmd
 }
 
+/// Starts `cmd` so that its process ends with RedShell's even when RedShell
+/// is killed or crashes and never gets to stop it (long-lived helpers such
+/// as tunnels):
+///
+/// * Linux: the kernel sends it SIGTERM when the thread that started it
+///   ends (`PR_SET_PDEATHSIG`), so start it from a thread that outlives it.
+/// * Windows: it joins a job object that kills its processes once RedShell's
+///   handle to it closes, which happens when RedShell exits however it does.
+/// * macOS has no such mechanism: the process outlives a killed RedShell.
+pub(crate) fn spawn_tied(cmd: &mut Command) -> std::io::Result<Child> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt as _;
+        let parent = std::process::id() as libc::pid_t;
+        // SAFETY: the closure only makes async-signal-safe calls (prctl,
+        // getppid) and builds errors that don't allocate.
+        unsafe {
+            cmd.pre_exec(move || {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                // RedShell may have died before the setting took effect.
+                if libc::getppid() != parent {
+                    return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
+                }
+                Ok(())
+            });
+        }
+    }
+    let child = cmd.spawn()?;
+    #[cfg(windows)]
+    windows_job::adopt(&child);
+    Ok(child)
+}
+
+#[cfg(windows)]
+mod windows_job {
+    use std::os::windows::io::AsRawHandle as _;
+    use std::process::Child;
+    use std::sync::OnceLock;
+
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject,
+    };
+
+    /// RedShell's job: its handle is never closed, so the system closes it
+    /// when RedShell exits and ends every process in it. `None` when it
+    /// could not be made.
+    fn job() -> Option<usize> {
+        static JOB: OnceLock<Option<usize>> = OnceLock::new();
+        *JOB.get_or_init(|| {
+            // SAFETY: the handle is checked; the limit information is a plain
+            // struct passed with its own size.
+            unsafe {
+                let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+                if job.is_null() {
+                    log::warn!("tunnels may outlive RedShell: {}", std::io::Error::last_os_error());
+                    return None;
+                }
+                let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+                limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                let size = size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32;
+                if SetInformationJobObject(job, JobObjectExtendedLimitInformation, (&raw const limits).cast(), size)
+                    == 0
+                {
+                    log::warn!("tunnels may outlive RedShell: {}", std::io::Error::last_os_error());
+                    return None;
+                }
+                Some(job as usize)
+            }
+        })
+    }
+
+    /// Puts `child` in RedShell's job.
+    pub(super) fn adopt(child: &Child) {
+        let Some(job) = job() else { return };
+        // SAFETY: both handles are open: the job's forever, the child's while `child` lives.
+        let assigned = unsafe { AssignProcessToJobObject(job as _, child.as_raw_handle()) };
+        if assigned == 0 {
+            log::warn!("a tunnel may outlive RedShell: {}", std::io::Error::last_os_error());
+        }
+    }
+}
+
 /// Waits for `child` to exit, killing it at `deadline`.
 pub(crate) fn wait_until(child: &mut Child, deadline: Instant) -> anyhow::Result<ExitStatus> {
     loop {
@@ -79,6 +164,16 @@ mod tests {
         assert!(wait_until(&mut child, started + Duration::from_millis(100)).is_err());
         assert!(started.elapsed() < Duration::from_secs(5));
         assert!(child.try_wait().unwrap().is_some(), "the process is gone");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_tied_process_ends_with_the_thread_that_started_it() {
+        use std::os::unix::process::ExitStatusExt as _;
+        let starter = std::thread::spawn(|| spawn_tied(Command::new("sleep").arg("30")).unwrap());
+        let mut child = starter.join().unwrap();
+        let status = wait_until(&mut child, Instant::now() + Duration::from_secs(5)).expect("it ended");
+        assert_eq!(status.signal(), Some(libc::SIGTERM));
     }
 
     #[test]

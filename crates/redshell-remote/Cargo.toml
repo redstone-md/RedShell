@@ -21,9 +21,20 @@ serde.workspace = true
 serde_json.workspace = true
 zeroize = { version = "1", features = ["serde"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Ends tunnels with RedShell (PR_SET_PDEATHSIG).
+libc = "0.2"
+
 [target.'cfg(windows)'.dependencies]
-# Finds the askpass helper's parent process (ssh, or a ProxyJump child of it).
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Diagnostics_ToolHelp"] }
+# Finds the askpass helper's parent process (ssh, or a ProxyJump child of it),
+# and ends tunnels with RedShell (a job object).
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }
 
 [dev-dependencies]
 tempfile.workspace = true
