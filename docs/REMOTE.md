@@ -28,8 +28,9 @@ No account exists yet. Create the first one within 30 minutes at:
     https://box.tailnet.ts.net/setup?code=…
 ```
 
-Open it, choose a name and a password, and that browser is signed in. Restart the server for a
-new link, or create the account from a shell instead with `redshell-server user add <name>`.
+Open it, choose a name and a password, and that browser is signed in. Once a link has expired,
+the server logs a new one the next time the app asks whether setup is needed. You can also
+create the account from a shell with `redshell-server user add <name>`.
 
 Everything the server keeps lives in its config directory (`--config <dir>`, or
 `REDSHELL_SERVER_CONFIG`, default `~/.config/redshell-server`), which it makes private (0700):
@@ -201,7 +202,8 @@ question prompts), `finished` (with the last message).
 - Browsers get a `__Host-redshell-session` cookie (HttpOnly, Secure, SameSite=Strict) that
   lasts 30 days from its last use. Other clients get a named bearer device token. Both are
   listed under the account and can be revoked; revoking one, signing out and changing the
-  password (which signs out everything else) close its open WebSockets.
+  password (which signs out everything else) close its open WebSockets at once. Changes made
+  with the `user` command, and a cookie that expires, close them within 30 seconds.
 - A state-changing request and the WebSocket upgrade are refused when they carry an `Origin`
   other than `public_url` or the host they were sent to (`https`, or `http` when the server has
   no TLS of its own), and when a cookie comes without any `Origin`. Clients that are not

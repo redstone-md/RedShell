@@ -20,7 +20,8 @@ redshell-server ──► axum, tokio, rustls (ring), rusqlite, argon2
 ```
 
 `redshell-server` and `redshell-protocol` do not depend on GPUI either; the server is a separate
-binary that builds for a Raspberry Pi with no C toolchain beyond SQLite's.
+binary with no OpenSSL, which cross-builds for a Raspberry Pi with the C compiler SQLite and ring
+need.
 
 ## Key abstractions
 
