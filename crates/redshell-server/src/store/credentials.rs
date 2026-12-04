@@ -39,6 +39,9 @@ pub struct TokenOwner {
     pub expires_at: Option<i64>,
     /// The device's name, or the browser's (`Safari on iPhone`).
     pub name: String,
+    /// When it last proved who it is: signed in with a password or passkey,
+    /// or re-authenticated. `None` for a paired device until it does.
+    pub reauth_at: Option<i64>,
 }
 
 impl Store {
@@ -78,7 +81,7 @@ impl Store {
         let (table, expires, live) =
             if device { ("devices", "NULL", "1") } else { ("browser_sessions", "t.expires_at", "t.expires_at > ?2") };
         let sql = format!(
-            "SELECT t.id, t.last_seen_at, u.id, u.username, u.created_at, t.name, {expires} FROM {table} t
+            "SELECT t.id, t.last_seen_at, u.id, u.username, u.created_at, t.name, {expires}, t.reauth_at FROM {table} t
              JOIN users u ON u.id = t.user_id WHERE t.token_hash = ?1 AND {live}"
         );
         self.with(|c| {
@@ -92,6 +95,7 @@ impl Store {
                     user: User { id: r.get(2)?, username: r.get(3)?, created_at: r.get(4)? },
                     name: r.get(5)?,
                     expires_at: r.get(6)?,
+                    reauth_at: r.get(7)?,
                 })
             })
             .optional()
@@ -112,6 +116,12 @@ impl Store {
             }
             .map(drop)
         })
+    }
+
+    /// Records that `credential` just proved who it is.
+    pub fn stamp_reauth(&self, credential: Credential, at: i64) -> anyhow::Result<()> {
+        let sql = format!("UPDATE {} SET reauth_at = ?2 WHERE id = ?1", credential.table());
+        self.with(|c| c.execute(&sql, params![credential.id(), at]).map(drop))
     }
 
     pub fn browser_sessions(&self, user_id: i64) -> anyhow::Result<Vec<BrowserSession>> {

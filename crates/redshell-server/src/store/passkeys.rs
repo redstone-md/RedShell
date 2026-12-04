@@ -39,6 +39,15 @@ impl Store {
         self.with(|c| c.query_row("SELECT webauthn_id FROM users WHERE id = ?1", [user_id], |r| r.get(0)))
     }
 
+    /// The user's passkeys as `webauthn-rs` stored them (JSON).
+    pub fn passkey_credentials(&self, user_id: i64) -> anyhow::Result<Vec<String>> {
+        self.with(|c| {
+            c.prepare("SELECT credential FROM passkeys WHERE user_id = ?1")?
+                .query_map([user_id], |r| r.get(0))?
+                .collect()
+        })
+    }
+
     /// Credential ids of the user's passkeys.
     pub fn passkey_credential_ids(&self, user_id: i64) -> anyhow::Result<Vec<Vec<u8>>> {
         self.with(|c| {

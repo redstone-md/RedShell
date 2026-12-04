@@ -88,4 +88,9 @@ pub struct Account {
     pub passkeys: u32,
     /// Whether this server offers passkeys (it needs an https `public_url`).
     pub passkeys_available: bool,
+    /// Until when this sign-in's last re-authentication holds; absent when
+    /// a change that needs one would answer `reauth_required`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub reauth_expires_at: Option<i64>,
 }

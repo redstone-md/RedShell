@@ -176,6 +176,11 @@ impl Pairings {
         Ok(request.info())
     }
 
+    /// Drops the requests `user_id` approved that wait for their device.
+    pub(super) fn forget_approved_by(&self, user_id: i64) {
+        self.requests.lock().retain(|_, r| !matches!(&r.stage, Stage::Approved(a) if a.user.id == user_id));
+    }
+
     /// Where request `id` is, for the holder of `poll_secret`; `None` for
     /// an unknown or expired request and a wrong secret alike. An answered
     /// request is handed out once and then forgotten, with the device's
@@ -235,7 +240,7 @@ impl Auth {
                     self.store.audit(AuditEvent::PairingRejected, Some(user.id), Some(&user.username), ip, &detail);
                     return Ok(PairStatus::Rejected);
                 }
-                let signed_in = self.issue(user, Some(device.clone()), client)?;
+                let signed_in = self.issue(user, Some(device.clone()), client, false)?;
                 let Issued::DeviceToken(device_token) = signed_in.issued else {
                     return Err(anyhow::anyhow!("pairing issued a cookie").into());
                 };
@@ -260,6 +265,9 @@ impl Auth {
         let user = &principal.user;
         let key = format!("pair-code:{}", user.id);
         self.user_limiter.check(&key, Instant::now()).map_err(AuthError::RateLimited)?;
+        if answer == Some(true) {
+            self.require_reauth(principal)?;
+        }
         let decision = answer.map(|approve| approve.then(|| Approver::from(principal)));
         // Wrong codes slow the user down; a right one does not undo that, or one
         // known code would let them guess on.

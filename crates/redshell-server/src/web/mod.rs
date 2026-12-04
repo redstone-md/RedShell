@@ -64,6 +64,8 @@ pub fn router(app: Shared) -> Router {
     let signed_in = Router::new()
         .route("/auth/sign-out", post(auth::sign_out))
         .route("/auth/me", get(auth::me))
+        .route("/auth/reauth", post(auth::reauth))
+        .route("/auth/reauth/passkey/begin", post(auth::reauth_options))
         .route("/account", get(passkeys::account))
         .route("/account/password", post(account::change_password))
         .route("/account/passkeys", get(passkeys::list))

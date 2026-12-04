@@ -70,6 +70,8 @@ mod typescript {
             SignInRequest,
             SignInResponse,
             ChangePasswordRequest,
+            ReauthRequest,
+            ReauthResponse,
             Device,
             FolderListing,
             BrowserSession,

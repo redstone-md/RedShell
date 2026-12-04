@@ -41,7 +41,7 @@ impl Failure {
         match code {
             ErrorCode::BadRequest => StatusCode::BAD_REQUEST,
             ErrorCode::InvalidCredentials | ErrorCode::Unauthorized => StatusCode::UNAUTHORIZED,
-            ErrorCode::Forbidden | ErrorCode::PasskeyRequired => StatusCode::FORBIDDEN,
+            ErrorCode::Forbidden | ErrorCode::PasskeyRequired | ErrorCode::ReauthRequired => StatusCode::FORBIDDEN,
             ErrorCode::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
             ErrorCode::NotFound => StatusCode::NOT_FOUND,
             ErrorCode::Conflict => StatusCode::CONFLICT,
@@ -84,6 +84,7 @@ impl From<AuthError> for Failure {
             AuthError::Conflict(_) => Self::new(ErrorCode::Conflict, message),
             AuthError::NotFound(_) => Self::new(ErrorCode::NotFound, message),
             AuthError::PasskeyRequired => Self::new(ErrorCode::PasskeyRequired, message),
+            AuthError::ReauthRequired => Self::new(ErrorCode::ReauthRequired, message),
             AuthError::PasskeyRejected(_) => Self::new(ErrorCode::InvalidCredentials, message),
             AuthError::Unavailable(_) => Self::new(ErrorCode::Unavailable, message),
             AuthError::Internal(err) => err.into(),

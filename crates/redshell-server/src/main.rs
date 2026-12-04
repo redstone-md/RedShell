@@ -47,6 +47,9 @@ enum UserCommand {
         name: String,
         #[arg(long)]
         password_stdin: bool,
+        /// Remove the account's passkeys too (and turn passkey-only sign-in off)
+        #[arg(long)]
+        revoke_passkeys: bool,
     },
     /// Remove an account
     Remove { name: String },
@@ -76,8 +79,8 @@ fn main() -> anyhow::Result<()> {
     match args.command.unwrap_or(Command::Serve) {
         Command::Serve => serve(dir),
         Command::User(UserCommand::Add { name, password_stdin }) => cli::add_user(&dir, &name, source(password_stdin)),
-        Command::User(UserCommand::Passwd { name, password_stdin }) => {
-            cli::set_password(&dir, &name, source(password_stdin))
+        Command::User(UserCommand::Passwd { name, password_stdin, revoke_passkeys }) => {
+            cli::set_password(&dir, &name, source(password_stdin), revoke_passkeys)
         }
         Command::User(UserCommand::Remove { name }) => cli::remove_user(&dir, &name),
         Command::User(UserCommand::ResetPasskeys { name }) => cli::reset_passkeys(&dir, &name),

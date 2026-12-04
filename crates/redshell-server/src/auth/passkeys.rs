@@ -31,8 +31,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::Sha256;
 use webauthn_rs::prelude::{
-    CredentialID, DiscoverableAuthentication, Passkey, PasskeyRegistration, PublicKeyCredential,
-    RegisterPublicKeyCredential, Url, Uuid, Webauthn, WebauthnBuilder,
+    AuthenticationResult, CredentialID, DiscoverableAuthentication, Passkey, PasskeyAuthentication,
+    PasskeyRegistration, PublicKeyCredential, RegisterPublicKeyCredential, Url, Uuid, Webauthn, WebauthnBuilder,
 };
 use webauthn_rs_proto::ResidentKeyRequirement;
 
@@ -180,6 +180,8 @@ pub struct Challenge {
 pub struct Passkeys {
     webauthn: Webauthn,
     registrations: Ceremonies<Box<PasskeyRegistration>>,
+    /// Re-authentications, bound like registrations to who started them.
+    reauths: Ceremonies<Box<PasskeyAuthentication>>,
     sign_ins: SignIns,
 }
 
@@ -198,7 +200,12 @@ impl Passkeys {
         let webauthn = WebauthnBuilder::new(&host, &origin)
             .and_then(|b| b.rp_name("RedShell").timeout(CEREMONY_TTL).build())
             .map_err(|err| format!("passkeys: {err}"))?;
-        Ok(Self { webauthn, registrations: Ceremonies::new(4, 256), sign_ins: SignIns::new() })
+        Ok(Self {
+            webauthn,
+            registrations: Ceremonies::new(4, 256),
+            reauths: Ceremonies::new(4, 256),
+            sign_ins: SignIns::new(),
+        })
     }
 
     /// Starts registering a passkey for the user with WebAuthn id `user`,
@@ -232,6 +239,32 @@ impl Passkeys {
             serde_json::from_value(answer).map_err(|_| CeremonyError::Malformed)?;
         self.webauthn.finish_passkey_registration(&answer, &state).map_err(|err| {
             log::info!("passkey registration refused: {err}");
+            CeremonyError::Rejected
+        })
+    }
+
+    /// Starts a re-authentication of `by` with one of `passkeys`, the
+    /// user's own.
+    pub fn start_reauth(&self, by: Credential, passkeys: &[Passkey]) -> anyhow::Result<Challenge> {
+        let (options, state) = self.webauthn.start_passkey_authentication(passkeys)?;
+        let id = self.reauths.insert(starter(by), Box::new(state));
+        Ok(Challenge { ceremony: id, options: serde_json::to_value(options)? })
+    }
+
+    /// Checks the answer to a re-authentication `by` started.
+    pub fn finish_reauth(
+        &self,
+        ceremony: &str,
+        by: Credential,
+        answer: Value,
+    ) -> Result<AuthenticationResult, CeremonyError> {
+        let state = match self.reauths.take(ceremony) {
+            Some((state, started_by)) if started_by == starter(by) => state,
+            _ => return Err(CeremonyError::Unknown),
+        };
+        let answer: PublicKeyCredential = serde_json::from_value(answer).map_err(|_| CeremonyError::Malformed)?;
+        self.webauthn.finish_passkey_authentication(&answer, &state).map_err(|err| {
+            log::info!("passkey re-authentication refused: {err}");
             CeremonyError::Rejected
         })
     }
@@ -282,7 +315,7 @@ fn starter(credential: Credential) -> String {
 
 impl Auth {
     /// The relying party, or why passkeys are off on this server.
-    fn relying_party(&self) -> Result<&Passkeys, AuthError> {
+    pub(super) fn relying_party(&self) -> Result<&Passkeys, AuthError> {
         self.passkeys.as_ref().map_err(|why| AuthError::Unavailable(why.clone()))
     }
 
@@ -317,7 +350,7 @@ impl Auth {
         let detail =
             device.as_deref().map_or_else(|| "passkey, browser".to_owned(), |d| format!("passkey, device {d}"));
         self.store.audit(AuditEvent::SignIn, Some(user.id), Some(&user.username), Some(&client.ip), &detail);
-        self.issue(user, device, client)
+        self.issue(user, device, client, true)
     }
 
     /// The user whose stored passkey made the sign-in answer.
@@ -334,9 +367,11 @@ impl Auth {
         Ok(stored.user)
     }
 
-    /// Starts registering a passkey for the signed-in user.
+    /// Starts registering a passkey for the signed-in user, who
+    /// re-authenticated recently.
     pub fn start_passkey_registration(&self, principal: &Principal) -> Result<PasskeyChallenge, AuthError> {
         let passkeys = self.relying_party()?;
+        self.require_reauth(principal)?;
         let user = &principal.user;
         let handle = Uuid::from_slice(&self.store.webauthn_id(user.id)?).map_err(anyhow::Error::from)?;
         let existing = self.store.passkey_credential_ids(user.id)?;
@@ -383,6 +418,7 @@ impl Auth {
     /// Revokes a passkey. The last one of a passkey-only user is refused:
     /// they would be locked out (turn passkey-only off first).
     pub fn revoke_passkey(&self, principal: &Principal, id: i64, client: &Client) -> Result<(), AuthError> {
+        self.require_reauth(principal)?;
         let user = &principal.user;
         match self.store.remove_passkey(user.id, id)? {
             Removal::Done => {
@@ -405,6 +441,7 @@ impl Auth {
 
     /// Turns passkey-only sign-in on (needs a passkey) or off.
     pub fn set_passkey_only(&self, principal: &Principal, on: bool, client: &Client) -> Result<(), AuthError> {
+        self.require_reauth(principal)?;
         let user = &principal.user;
         if !self.store.set_passkey_only(user.id, on)? {
             return Err(AuthError::Conflict("add a passkey before turning password sign-in off".into()));

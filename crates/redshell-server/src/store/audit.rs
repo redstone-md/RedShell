@@ -35,6 +35,8 @@ pub enum AuditEvent {
     PasskeyRemoved,
     PasskeyOnly,
     PasskeysReset,
+    Reauthenticated,
+    ReauthFailed,
 }
 
 impl AuditEvent {
@@ -60,6 +62,8 @@ impl AuditEvent {
             Self::PasskeyRemoved => "passkey_removed",
             Self::PasskeyOnly => "passkey_only",
             Self::PasskeysReset => "passkeys_reset",
+            Self::Reauthenticated => "reauthenticated",
+            Self::ReauthFailed => "reauth_failed",
         }
     }
 }

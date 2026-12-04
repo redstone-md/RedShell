@@ -15,4 +15,9 @@ passkeys: number,
 /**
  * Whether this server offers passkeys (it needs an https `public_url`).
  */
-passkeys_available: boolean, };
+passkeys_available: boolean, 
+/**
+ * Until when this sign-in's last re-authentication holds; absent when
+ * a change that needs one would answer `reauth_required`.
+ */
+reauth_expires_at?: number, };

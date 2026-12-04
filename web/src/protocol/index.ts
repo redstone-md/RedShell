@@ -43,6 +43,8 @@ export type { PushPayload } from "./PushPayload";
 export type { PushSubscribeRequest } from "./PushSubscribeRequest";
 export type { PushSubscriptionInfo } from "./PushSubscriptionInfo";
 export type { PushSubscriptionKeys } from "./PushSubscriptionKeys";
+export type { ReauthRequest } from "./ReauthRequest";
+export type { ReauthResponse } from "./ReauthResponse";
 export type { RegisterPasskeyRequest } from "./RegisterPasskeyRequest";
 export type { RenamePasskeyRequest } from "./RenamePasskeyRequest";
 export type { RenameSessionRequest } from "./RenameSessionRequest";

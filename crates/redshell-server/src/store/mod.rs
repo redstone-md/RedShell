@@ -155,6 +155,9 @@ const MIGRATIONS: &[&str] = &[
         SELECT id, user_id, name, token_hash, created_at, last_seen_at, last_ip FROM devices;
     DROP TABLE devices;
     ALTER TABLE devices_new RENAME TO devices;",
+    // 6: when each sign-in last proved who it is (signing in, re-authenticating).
+    "ALTER TABLE browser_sessions ADD COLUMN reauth_at INTEGER;
+    ALTER TABLE devices ADD COLUMN reauth_at INTEGER;",
 ];
 
 /// Thread-safe handle to the database. Queries are short, so callers on

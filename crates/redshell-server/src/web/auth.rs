@@ -5,7 +5,10 @@ use axum::extract::State;
 use axum::http::header;
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
-use redshell_protocol::{PROTOCOL_VERSION, ServerInfo, SetupRequest, SignInRequest, SignInResponse, User};
+use redshell_protocol::{
+    PROTOCOL_VERSION, PasskeyChallenge, ReauthRequest, ReauthResponse, ServerInfo, SetupRequest, SignInRequest,
+    SignInResponse, User,
+};
 
 use super::Shared;
 use super::error::{ApiResult, Failure};
@@ -60,6 +63,26 @@ pub async fn sign_out(
 ) -> Result<Response, Failure> {
     app.auth.sign_out(&principal, &client)?;
     Ok(([(header::SET_COOKIE, clear_cookie())], Json(serde_json::json!({}))).into_response())
+}
+
+/// `POST /api/auth/reauth`: the password or a passkey again, for changes
+/// that need a recent re-authentication.
+pub async fn reauth(
+    State(app): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    client: Client,
+    Json(req): Json<ReauthRequest>,
+) -> ApiResult<ReauthResponse> {
+    Ok(Json(app.auth.reauth(&principal, req, &client).await?))
+}
+
+/// `POST /api/auth/reauth/passkey/begin`: a challenge for one of the
+/// user's passkeys.
+pub async fn reauth_options(
+    State(app): State<Shared>,
+    Extension(principal): Extension<Principal>,
+) -> ApiResult<PasskeyChallenge> {
+    Ok(Json(app.auth.start_passkey_reauth(&principal)?))
 }
 
 pub async fn me(Extension(principal): Extension<Principal>) -> Json<User> {

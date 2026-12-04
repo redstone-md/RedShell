@@ -61,6 +61,34 @@ pub struct User {
     pub created_at: i64,
 }
 
+/// `POST /api/auth/reauth`: proves again who is signed in, before a change
+/// that needs it (adding or removing a passkey, passkey-only sign-in on or
+/// off, approving a pairing, signing out another browser or device, and a
+/// password change of a passkey-only account). It holds for five minutes.
+/// The password works unless the account signs in with passkeys only; a
+/// passkey answers the challenge of `POST /api/auth/reauth/passkey/begin`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(tag = "method", rename_all = "snake_case")]
+pub enum ReauthRequest {
+    Password {
+        password: String,
+    },
+    Passkey {
+        ceremony: String,
+        /// The browser's answer, in its JSON form (`toJSON()`).
+        credential: serde_json::Value,
+    },
+}
+
+/// The answer to [`ReauthRequest`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ReauthResponse {
+    /// Until when changes that need a re-authentication go through.
+    pub reauth_expires_at: i64,
+}
+
 /// `POST /api/account/password`. Signs out every other browser and device.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -145,6 +173,9 @@ pub enum ErrorCode {
     RateLimited,
     /// The right password, but the account signs in with passkeys only.
     PasskeyRequired,
+    /// The change needs a recent re-authentication: `POST /api/auth/reauth`
+    /// with the password or a passkey, then the same request again.
+    ReauthRequired,
     /// This server is not set up for it (passkeys without an https
     /// `public_url`).
     Unavailable,

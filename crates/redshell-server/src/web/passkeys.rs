@@ -79,14 +79,15 @@ pub async fn passkey_only(
 
 /// `GET /api/account`: the user and how they sign in.
 pub async fn account(State(app): State<Shared>, Extension(principal): Extension<Principal>) -> ApiResult<Account> {
-    let user = principal.user;
+    let user = &principal.user;
     let record = app.store.user_by_id(user.id)?.ok_or_else(Failure::unauthorized)?;
     Ok(Json(Account {
         id: user.id,
-        username: user.username,
+        username: user.username.clone(),
         created_at: user.created_at,
         passkey_only: record.passkey_only,
         passkeys: app.store.passkeys(user.id)?.len() as u32,
         passkeys_available: app.auth.passkeys_available(),
+        reauth_expires_at: principal.reauth_expires_at(),
     }))
 }

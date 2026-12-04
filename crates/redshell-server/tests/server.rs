@@ -598,6 +598,110 @@ async fn passkeys_register_sign_in_and_can_replace_the_password() {
     assert_eq!(only(true).await.unwrap().status(), StatusCode::CONFLICT, "needs a passkey");
 }
 
+/// Makes every sign-in's last re-authentication too old to count.
+fn expire_reauth(h: &Harness) {
+    let db = rusqlite::Connection::open(h.dir.path().join("server.sqlite3")).unwrap();
+    db.execute_batch("UPDATE browser_sessions SET reauth_at = 0; UPDATE devices SET reauth_at = 0;").unwrap();
+}
+
+#[tokio::test]
+async fn account_takeover_steps_need_a_recent_reauthentication() {
+    let h = Harness::on_localhost().await;
+    let session = format!("__Host-redshell-session={}", h.setup().await);
+    let origin = format!("http://localhost:{}", h.server.addr.port()).parse().unwrap();
+    let mut browser =
+        Browser { h: &h, cookie: session, key: webauthn_authenticator_rs::softpasskey::SoftPasskey::new(true), origin };
+    browser.register("Test key").await;
+    let call = |method: reqwest::Method, path: &str, body: Value| {
+        h.http
+            .request(method, h.url(path))
+            .header("cookie", &browser.cookie)
+            .header("origin", h.origin())
+            .json(&body)
+            .send()
+    };
+    let account = || async {
+        let res = call(reqwest::Method::GET, "/api/account", json!(null)).await.unwrap();
+        res.json::<Value>().await.unwrap()
+    };
+    let refused = |res: reqwest::Response| async move {
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+        assert_eq!(res.json::<Value>().await.unwrap()["code"], "reauth_required");
+    };
+    assert!(account().await["reauth_expires_at"].is_i64(), "signing in counts");
+
+    expire_reauth(&h);
+    assert!(account().await.get("reauth_expires_at").is_none());
+    let device = h.device_token().await;
+    let devices: Value =
+        h.http.get(h.url("/api/account/devices")).bearer_auth(&device).send().await.unwrap().json().await.unwrap();
+    let device_id = devices[0]["id"].as_i64().unwrap();
+    let passkeys: Value =
+        call(reqwest::Method::GET, "/api/account/passkeys", json!(null)).await.unwrap().json().await.unwrap();
+    let passkey_id = passkeys[0]["id"].as_i64().unwrap();
+    let started: Value =
+        h.post("/api/pair", json!({"device_name": "Desk"})).send().await.unwrap().json().await.unwrap();
+    let code = started["code"].as_str().unwrap();
+
+    refused(call(reqwest::Method::POST, "/api/account/passkeys/begin", json!({})).await.unwrap()).await;
+    refused(call(reqwest::Method::PUT, "/api/account/passkey-only", json!({"enabled": true})).await.unwrap()).await;
+    refused(call(reqwest::Method::DELETE, &format!("/api/account/passkeys/{passkey_id}"), json!(null)).await.unwrap())
+        .await;
+    refused(call(reqwest::Method::DELETE, &format!("/api/account/devices/{device_id}"), json!(null)).await.unwrap())
+        .await;
+    refused(call(reqwest::Method::POST, &format!("/api/pair/{code}/approve"), json!({})).await.unwrap()).await;
+    let shown = call(reqwest::Method::GET, &format!("/api/pair/{code}"), json!(null)).await.unwrap();
+    assert_eq!(shown.status(), StatusCode::OK, "looking needs nothing more");
+
+    // The password again.
+    let wrong = call(reqwest::Method::POST, "/api/auth/reauth", json!({"method": "password", "password": "nope"}));
+    assert_eq!(wrong.await.unwrap().json::<Value>().await.unwrap()["code"], "invalid_credentials");
+    let right = call(reqwest::Method::POST, "/api/auth/reauth", json!({"method": "password", "password": PASSWORD}));
+    let right: Value = right.await.unwrap().json().await.unwrap();
+    assert!(right["reauth_expires_at"].as_i64().unwrap() > 0);
+    let revoked = call(reqwest::Method::DELETE, &format!("/api/account/devices/{device_id}"), json!(null));
+    assert_eq!(revoked.await.unwrap().status(), StatusCode::OK);
+
+    // Or a passkey.
+    expire_reauth(&h);
+    let begin: Value =
+        call(reqwest::Method::POST, "/api/auth/reauth/passkey/begin", json!({})).await.unwrap().json().await.unwrap();
+    let answer = {
+        use webauthn_authenticator_rs::WebauthnAuthenticator as _;
+        let options = serde_json::from_value(begin["options"].clone()).unwrap();
+        serde_json::to_value(browser.key.do_authentication(browser.origin.clone(), options).unwrap()).unwrap()
+    };
+    let reauth = json!({"method": "passkey", "ceremony": begin["ceremony"], "credential": answer});
+    let res = call(reqwest::Method::POST, "/api/auth/reauth", reauth.clone()).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK, "{}", res.text().await.unwrap());
+    let replay = call(reqwest::Method::POST, "/api/auth/reauth", reauth).await.unwrap();
+    assert_eq!(replay.status(), StatusCode::UNAUTHORIZED, "a ceremony is used once");
+    let approved = call(reqwest::Method::POST, &format!("/api/pair/{code}/approve"), json!({})).await.unwrap();
+    assert_eq!(approved.status(), StatusCode::OK);
+
+    // A paired device has proved nothing itself.
+    let url = h.url(&format!("/api/pair/{}", started["id"].as_str().unwrap()));
+    let collected: Value = h
+        .http
+        .get(url)
+        .bearer_auth(started["poll_secret"].as_str().unwrap())
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let paired = collected["device_token"].as_str().unwrap();
+    let res = h.http.post(h.url("/api/account/passkeys/begin")).bearer_auth(paired).json(&json!({})).send().await;
+    refused(res.unwrap()).await;
+
+    // Passkey-only: the password no longer re-authenticates.
+    let only = call(reqwest::Method::PUT, "/api/account/passkey-only", json!({"enabled": true})).await.unwrap();
+    assert_eq!(only.status(), StatusCode::OK);
+    let password = call(reqwest::Method::POST, "/api/auth/reauth", json!({"method": "password", "password": PASSWORD}));
+    assert_eq!(password.await.unwrap().json::<Value>().await.unwrap()["code"], "passkey_required");
+}
+
 #[tokio::test]
 async fn passkeys_need_a_secure_public_url() {
     let h = Harness::start("").await;

@@ -56,8 +56,15 @@ pub fn add_user(config_dir: &Path, username: &str, source: PasswordSource) -> an
     Ok(())
 }
 
-/// Sets a new password and signs the user out everywhere.
-pub fn set_password(config_dir: &Path, username: &str, source: PasswordSource) -> anyhow::Result<()> {
+/// Sets a new password and signs the user out everywhere. Their passkeys
+/// stay unless `revoke_passkeys`: a password reset after a lost device or a
+/// takeover may need them gone too, so they are listed.
+pub fn set_password(
+    config_dir: &Path,
+    username: &str,
+    source: PasswordSource,
+    revoke_passkeys: bool,
+) -> anyhow::Result<()> {
     let store = open(config_dir)?;
     let user = store.find_user(username)?.with_context(|| format!("no user {username}"))?.user;
     let hash = password::hash_blocking(&read_password(source)?)?;
@@ -65,6 +72,18 @@ pub fn set_password(config_dir: &Path, username: &str, source: PasswordSource) -
     store.revoke_all_except(user.id, None)?;
     store.audit(AuditEvent::PasswordChanged, Some(user.id), Some(&user.username), None, "cli");
     println!("changed the password of {}; every browser and device of theirs is signed out", user.username);
+    let passkeys = store.passkeys(user.id)?;
+    if revoke_passkeys {
+        let removed = store.reset_passkeys(user.id)?;
+        store.audit(AuditEvent::PasskeysReset, Some(user.id), Some(&user.username), None, "cli");
+        println!("removed {removed} passkey(s); password sign-in is on");
+    } else if !passkeys.is_empty() {
+        println!("{} keeps {} passkey(s), which still sign in:", user.username, passkeys.len());
+        for passkey in &passkeys {
+            println!("    {}", passkey.name);
+        }
+        println!("run it again with --revoke-passkeys to remove them");
+    }
     Ok(())
 }
 

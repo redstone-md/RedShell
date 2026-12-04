@@ -6,6 +6,7 @@ mod pairing;
 mod passkeys;
 pub mod password;
 mod queue;
+mod reauth;
 pub mod secret;
 mod user_agent;
 
@@ -64,6 +65,8 @@ pub struct Principal {
     /// SHA-256 of the token: what tells this credential from a later one
     /// with the same id.
     pub token_hash: [u8; 32],
+    /// When it last proved who it is (see `reauth`).
+    pub reauth_at: Option<i64>,
 }
 
 impl Principal {
@@ -110,6 +113,8 @@ pub enum AuthError {
     NotFound(String),
     #[error("this account signs in with a passkey only")]
     PasskeyRequired,
+    #[error("confirm it's you first, with your password or a passkey")]
+    ReauthRequired,
     #[error("{0}")]
     PasskeyRejected(String),
     /// A feature this server's configuration does not offer.
@@ -241,7 +246,7 @@ impl Auth {
         *self.setup.lock() = None;
         self.store.audit(AuditEvent::Setup, Some(user.id), Some(&user.username), Some(&client.ip), "");
         log::info!("created the first account, {}", user.username);
-        self.issue(user, None, client)
+        self.issue(user, None, client, true)
     }
 
     /// Password sign-in. Unknown users and wrong passwords fail alike, in
@@ -252,8 +257,7 @@ impl Auth {
         }
         let _turn = self.open_checks.enter().await?;
         let now = Instant::now();
-        let keys =
-            [(&self.limiter, ip_key(client)), (&self.user_limiter, format!("user:{}", req.username.to_lowercase()))];
+        let keys = [(&self.limiter, ip_key(client)), (&self.user_limiter, user_key(&req.username))];
         for (limiter, key) in &keys {
             if let Err(wait) = limiter.check(key, now) {
                 // Logged (sparingly), not audited: throttled attempts are free to make.
@@ -284,25 +288,36 @@ impl Auth {
         let user = record.user;
         let detail = device.as_deref().map_or_else(|| "browser".to_owned(), |d| format!("device {d}"));
         self.store.audit(AuditEvent::SignIn, Some(user.id), Some(&user.username), Some(&client.ip), &detail);
-        self.issue(user, device, client)
+        self.issue(user, device, client, true)
     }
 
-    fn issue(&self, user: User, device: Option<String>, client: &Client) -> Result<SignedIn, AuthError> {
+    /// Makes a browser session, or a device token for `device`. A sign-in
+    /// that `authenticated` itself (with a password or passkey, not a
+    /// pairing) counts as a fresh re-authentication.
+    fn issue(
+        &self,
+        user: User,
+        device: Option<String>,
+        client: &Client,
+        authenticated: bool,
+    ) -> Result<SignedIn, AuthError> {
         let token = secret::new_token();
         let hash = secret::token_hash(&token);
-        let issued = match device {
-            Some(name) => {
-                self.store.create_device(user.id, &name, &hash, &client.ip)?;
-                Issued::DeviceToken(token)
-            }
+        let (credential, issued) = match device {
+            Some(name) => (self.store.create_device(user.id, &name, &hash, &client.ip)?, Issued::DeviceToken(token)),
             None => {
                 let expires = now_ms() + SESSION_TTL.as_millis() as i64;
                 let ua = client.user_agent.as_deref();
                 let name = user_agent::describe(ua);
-                self.store.create_browser_session(user.id, &hash, expires, &client.ip, ua, &name)?;
-                Issued::Cookie(token)
+                (
+                    self.store.create_browser_session(user.id, &hash, expires, &client.ip, ua, &name)?,
+                    Issued::Cookie(token),
+                )
             }
         };
+        if authenticated {
+            self.store.stamp_reauth(credential, now_ms())?;
+        }
         Ok(SignedIn { user, issued })
     }
 
@@ -342,6 +357,7 @@ impl Auth {
             renewed: extend.is_some(),
             seen_at,
             token_hash,
+            reauth_at: owner.reauth_at,
         })
     }
 
@@ -359,13 +375,16 @@ impl Auth {
         }
     }
 
-    pub fn sign_out(&self, principal: &Principal, client: &Client) -> anyhow::Result<()> {
+    pub fn sign_out(&self, principal: &Principal, client: &Client) -> Result<(), AuthError> {
         self.revoke(principal, principal.credential, client).map(drop)
     }
 
     /// Revokes one of the principal's own credentials; `false` when it has
-    /// no such credential.
-    pub fn revoke(&self, principal: &Principal, credential: Credential, client: &Client) -> anyhow::Result<bool> {
+    /// no such credential. Another than its own needs a re-authentication.
+    pub fn revoke(&self, principal: &Principal, credential: Credential, client: &Client) -> Result<bool, AuthError> {
+        if credential != principal.credential {
+            self.require_reauth(principal)?;
+        }
         let user = &principal.user;
         if !self.store.revoke(user.id, credential)? {
             return Ok(false);
@@ -379,8 +398,10 @@ impl Auth {
         Ok(true)
     }
 
-    /// Changes the password after checking the current one, and signs out
-    /// every other browser and device.
+    /// Changes the password after checking the current one (and, for a
+    /// passkey-only account, a recent re-authentication), signs out every
+    /// other browser and device, and drops pairings this user approved that
+    /// wait for their device.
     pub async fn change_password(
         &self,
         principal: &Principal,
@@ -389,11 +410,14 @@ impl Auth {
     ) -> Result<(), AuthError> {
         let _turn = self.account_checks.enter().await?;
         let user = &principal.user;
-        let key = format!("user:{}", user.username.to_lowercase());
+        let key = user_key(&user.username);
         self.user_limiter.check(&key, Instant::now()).map_err(AuthError::RateLimited)?;
         password::check_new(&req.new_password).map_err(AuthError::BadRequest)?;
-        let current = self.store.user_by_id(user.id)?.map(|r| r.password_hash);
-        if !password::verify(req.current_password, current).await {
+        let record = self.store.user_by_id(user.id)?.ok_or(AuthError::InvalidCredentials)?;
+        if record.passkey_only {
+            self.require_reauth(principal)?;
+        }
+        if !password::verify(req.current_password, Some(record.password_hash)).await {
             self.user_limiter.failure(&key, Instant::now());
             self.store.audit(
                 AuditEvent::PasswordChangeFailed,
@@ -407,6 +431,7 @@ impl Auth {
         let hash = password::hash(req.new_password).await?;
         self.store.set_password(user.id, &hash)?;
         self.store.revoke_all_except(user.id, Some(principal.credential))?;
+        self.pairings.forget_approved_by(user.id);
         self.store.audit(AuditEvent::PasswordChanged, Some(user.id), Some(&user.username), Some(&client.ip), "");
         self.bus.send(BusEvent::RevokedAllBut { user_id: user.id, keep: principal.credential });
         Ok(())
@@ -416,6 +441,11 @@ impl Auth {
     pub fn setup_code(&self) -> Option<String> {
         self.setup.lock().as_ref().map(|s| s.code.clone())
     }
+}
+
+/// The throttling key of a user name.
+fn user_key(username: &str) -> String {
+    format!("user:{}", username.to_lowercase())
 }
 
 /// The throttling key of a client address, shared by every way of signing in.
@@ -642,8 +672,12 @@ mod tests {
             auth.change_password(&principal, change("wrong"), &client()).await,
             Err(AuthError::InvalidCredentials)
         ));
+        let pairing = auth.start_pairing("desk", None, &client()).unwrap();
+        auth.pairing_by_code(&principal, &pairing.code, Some(true), &client()).unwrap();
         auth.change_password(&principal, change("long password"), &client()).await.unwrap();
         assert!(auth.authenticate(Some(&a), None, &client()).is_some());
         assert!(auth.authenticate(None, Some(&b), &client()).is_none());
+        let poll = auth.poll_pairing(&pairing.id, &pairing.poll_secret, &client());
+        assert!(matches!(poll, Err(AuthError::NotFound(_))), "the approved pairing went with the old password");
     }
 }
