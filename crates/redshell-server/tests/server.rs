@@ -1262,6 +1262,10 @@ async fn claude_permission_requests_wait_for_a_client() {
     // A wrong token, and the public port, know nothing of hooks.
     let wrong = hook_url.rsplit_once('/').unwrap().0.to_owned() + "/wrong-token";
     assert_eq!(h.http.post(&wrong).json(&stop).send().await.unwrap().status(), StatusCode::NOT_FOUND);
+    let unread = h.http.post(&wrong).header("content-type", "application/json").body("not json").send().await;
+    assert_eq!(unread.unwrap().status(), StatusCode::NOT_FOUND, "the token is checked before the body is read");
+    let huge = json!({"hook_event_name": "Notification", "message": "x".repeat(1 << 20)});
+    assert_eq!(h.http.post(&hook_url).json(&huge).send().await.unwrap().status(), StatusCode::PAYLOAD_TOO_LARGE);
     let path = hook_url.split_once(&h.server.hook_addr.to_string()).unwrap().1;
     let public = h.http.post(h.url(path)).json(&request).send().await.unwrap();
     assert_eq!(public.status(), StatusCode::METHOD_NOT_ALLOWED);

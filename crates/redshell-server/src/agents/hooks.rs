@@ -1,15 +1,16 @@
 //! The loopback listener agent hooks post to.
 //!
 //! Routes: `POST /claude/{session}/{token}` and `POST /codex/{session}/{token}`.
-//! An unknown session and a wrong token get the same 404.
+//! An unknown session and a wrong token get the same 404, before the body
+//! is read; a body is at most [`MAX_BODY`].
 
 use std::sync::Arc;
 
 use axum::Json;
 use axum::Router;
-use axum::extract::DefaultBodyLimit;
-use axum::extract::{Path, State};
+use axum::extract::{DefaultBodyLimit, FromRequestParts, Path, State};
 use axum::http::StatusCode;
+use axum::http::request::Parts;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use redshell_protocol::{AgentState, ApprovalOutcome, EventKind};
@@ -21,26 +22,40 @@ use crate::sessions::{Ctx, Session, Sessions};
 
 /// Who settles an approval the agent moved on from.
 const IN_TERMINAL: &str = "terminal";
+/// Largest hook body. PostToolUse carries the tool's whole response; a
+/// bigger one is refused, and the approval it would settle is settled by
+/// the agent's next prompt or stop instead.
+const MAX_BODY: usize = 1 << 20;
 
 pub fn router(sessions: Arc<Sessions>) -> Router {
     Router::new()
         .route("/claude/{session}/{token}", post(claude_hook))
         .route("/codex/{session}/{token}", post(codex_hook))
-        // PostToolUse carries the tool's whole response.
-        .layer(DefaultBodyLimit::max(32 << 20))
+        .layer(DefaultBodyLimit::max(MAX_BODY))
         .with_state(sessions)
 }
 
-fn session(sessions: &Sessions, id: &str, token: &str) -> Option<Arc<Session>> {
-    sessions.get(id).filter(|s| s.hook_token_matches(token))
+/// The session a hook URL names, with its token checked. Extracted from the
+/// path alone, ahead of the body, so a wrong token never gets its body read.
+struct HookSession(Arc<Session>);
+
+impl FromRequestParts<Arc<Sessions>> for HookSession {
+    type Rejection = StatusCode;
+
+    async fn from_request_parts(parts: &mut Parts, sessions: &Arc<Sessions>) -> Result<Self, Self::Rejection> {
+        let Path((id, token)) =
+            Path::<(String, String)>::from_request_parts(parts, sessions).await.map_err(|_| StatusCode::NOT_FOUND)?;
+        let session = sessions.get(&id).filter(|s| s.hook_token_matches(&token)).ok_or(StatusCode::NOT_FOUND)?;
+        Ok(Self(session))
+    }
 }
 
 async fn claude_hook(
     State(sessions): State<Arc<Sessions>>,
-    Path((id, token)): Path<(String, String)>,
+    HookSession(session): HookSession,
     Json(input): Json<HookInput>,
 ) -> Response {
-    let Some(session) = session(&sessions, &id, &token) else { return StatusCode::NOT_FOUND.into_response() };
+    let id = session.id.clone();
     let ctx = sessions.ctx().clone();
     // Requests answered in Claude's own dialog stay open on our side: the agent moving on settles them.
     match input.effect() {
@@ -120,10 +135,9 @@ fn finished(ctx: &Ctx, session: &Session, message: Option<String>) {
 
 async fn codex_hook(
     State(sessions): State<Arc<Sessions>>,
-    Path((id, token)): Path<(String, String)>,
+    HookSession(session): HookSession,
     Json(notify): Json<Notify>,
 ) -> StatusCode {
-    let Some(session) = session(&sessions, &id, &token) else { return StatusCode::NOT_FOUND };
     if notify.turn_complete() {
         finished(sessions.ctx(), &session, notify.last_assistant_message);
     }
