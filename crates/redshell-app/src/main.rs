@@ -14,6 +14,7 @@ mod mux_view;
 mod panes;
 mod picker;
 mod plugins_view;
+mod prompt_dialog;
 mod restore;
 mod search;
 mod settings_view;
@@ -24,9 +25,7 @@ mod update;
 mod window_state;
 mod workspace;
 
-use futures::StreamExt as _;
 use gpui::{App, AppContext as _, Application, Window, WindowOptions};
-use redshell_app::askpass::AskpassEvent;
 use redshell_core::AppEvent;
 use redshell_ui::TitleBar;
 
@@ -56,21 +55,6 @@ pub fn open_window(beside: Option<&Window>, cx: &mut App) {
     }
 }
 
-/// Questions ssh asks through RedShell (passwords, passphrases, host keys).
-/// Until the dialogs exist each one is cancelled, which ssh takes as an
-/// unanswered prompt.
-fn answer_askpass_requests(cx: &mut App) {
-    let Some(mut events) = cx.global::<AppState>().askpass.as_ref().and_then(|b| b.take_events()) else { return };
-    cx.spawn(async move |_| {
-        while let Some(event) = events.next().await {
-            if let AskpassEvent::Request(request) = event {
-                request.cancel();
-            }
-        }
-    })
-    .detach();
-}
-
 fn main() {
     // Started by ssh as its askpass helper: answer the prompt and exit
     // before the logger or GPUI start.
@@ -83,7 +67,7 @@ fn main() {
         let mut state = AppState::load();
         state.start_askpass();
         cx.set_global(state);
-        answer_askpass_requests(cx);
+        Workspace::answer_askpass_requests(cx);
         after_settings_change(cx);
         cx.global_mut::<AppState>().emit(AppEvent::Started { version: env!("CARGO_PKG_VERSION").into() });
 

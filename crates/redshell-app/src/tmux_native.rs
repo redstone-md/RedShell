@@ -452,7 +452,7 @@ impl Workspace {
         let root = self.native_tree(&factory, &layout, &old, &closed, &mut panes, window, cx);
         for (p, v) in &old {
             if !panes.contains_key(p) {
-                self.finish_view(v, cx);
+                self.finish_view(v, window, cx);
             }
         }
 

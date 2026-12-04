@@ -9,6 +9,8 @@ use gpui::{
     AnyElement, App, Context, DismissEvent, Entity, EntityId, FocusHandle, Focusable, MouseButton, ObjectFit,
     SharedString, Subscription, Task, Window, WindowAppearance, div, img, px,
 };
+use redshell_app::askpass::{AskpassRequest, RequestId};
+use redshell_app::prompt_queue::PromptQueue;
 use redshell_core::display_path::PathDisplay;
 use redshell_core::settings::{AppearanceSettings, ConfirmPolicy, SidebarSection, TabBarPosition, WindowsMuxBackend};
 use redshell_core::{AppEvent, CommandSpec, LaunchKind, LaunchProfile, SessionId};
@@ -29,6 +31,7 @@ use crate::mux_view::{MuxEvent, MuxManager};
 use crate::panes::{Axis, PaneNode, divider_positions};
 use crate::picker::{ItemAction, Picker, PickerEvent, PickerItem, PickerKind};
 use crate::plugins_view::PluginList;
+use crate::prompt_dialog::PromptDialog;
 use crate::restore::{self, PaneStep, RestoreStep, TabLayout};
 use crate::search::{SearchEvent, SessionSearch, human_bytes};
 use crate::settings_view::{SettingsEvent, SettingsView};
@@ -42,6 +45,8 @@ use crate::window_state;
 mod overlays;
 #[path = "sidebar.rs"]
 mod sidebar;
+#[path = "ssh_prompts.rs"]
+mod ssh_prompts;
 #[path = "status_bar.rs"]
 mod status_bar;
 #[path = "tab_bar.rs"]
@@ -122,6 +127,12 @@ pub struct Workspace {
     next_tab_id: usize,
     overlay: Option<Overlay>,
     overlay_sub: Option<Subscription>,
+    /// ssh's questions for this window (see `ssh_prompts`), and the dialog
+    /// of the one shown, drawn above any overlay.
+    prompts: PromptQueue<AskpassRequest>,
+    prompt: Option<(Entity<PromptDialog>, Subscription)>,
+    /// The sticky toast of each notice ssh shows.
+    notice_toasts: HashMap<RequestId, u64>,
     /// The open context menu (one at a time) and its dismiss subscription.
     menu: Option<(Entity<Menu>, Subscription)>,
     preview_theme: Option<String>,
@@ -175,6 +186,9 @@ impl Workspace {
             next_tab_id: 1,
             overlay: None,
             overlay_sub: None,
+            prompts: PromptQueue::default(),
+            prompt: None,
+            notice_toasts: HashMap::new(),
             menu: None,
             preview_theme: None,
             toasts: Toasts::default(),
@@ -326,7 +340,7 @@ impl Workspace {
                 });
             }
         }
-        if self.overlay.is_none() {
+        if !self.modal_open() {
             let view = self.tabs[self.active].active.clone();
             view.update(cx, |v, cx| {
                 v.focus(window);
@@ -345,8 +359,17 @@ impl Workspace {
         }
     }
 
-    /// Focuses the open overlay, or else the active pane.
+    /// Whether a dialog (an overlay or one of ssh's questions) has the
+    /// keyboard instead of the panes.
+    fn modal_open(&self) -> bool {
+        self.overlay.is_some() || self.prompt.is_some()
+    }
+
+    /// Focuses ssh's question, else the open overlay, else the active pane.
     fn restore_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((dialog, _)) = &self.prompt {
+            return window.focus(&dialog.focus_handle(cx));
+        }
         let handle = match &self.overlay {
             Some(Overlay::Picker(p)) => p.focus_handle(cx),
             Some(Overlay::Search(s)) => s.focus_handle(cx),
@@ -497,7 +520,7 @@ impl Workspace {
             return;
         }
         let Some(view) = views.into_iter().find(|v| v.entity_id() == view_id) else { return };
-        self.finish_view(&view, cx);
+        self.finish_view(&view, window, cx);
         let tab = &mut self.tabs[tab_index];
         tab.root.remove(&view);
         if tab.active.entity_id() == view_id {
@@ -507,10 +530,14 @@ impl Workspace {
         self.persist(window, cx);
     }
 
-    fn finish_view(&mut self, view: &Entity<TerminalView>, cx: &mut Context<Self>) {
+    /// Ends a pane that is closing: its process, and the questions its ssh
+    /// is still asking.
+    fn finish_view(&mut self, view: &Entity<TerminalView>, window: &mut Window, cx: &mut Context<Self>) {
         view.read(cx).kill();
         self.view_subs.remove(&view.entity_id());
         self.born.remove(&view.entity_id());
+        let session = view.read(cx).session;
+        self.forget_prompts_of(session, window, cx);
     }
 
     fn remove_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -519,7 +546,7 @@ impl Workspace {
         }
         let tab = self.tabs.remove(index);
         for v in tab.views() {
-            self.finish_view(&v, cx);
+            self.finish_view(&v, window, cx);
         }
         self.refresh_sidebar_data(cx);
         if self.tabs.is_empty() {
@@ -1917,7 +1944,7 @@ impl Render for Workspace {
             .id("workspace")
             // `Overlay` switches the app's key bindings off while a modal or
             // a menu is open, wherever focus is (see `commands::binding_context`).
-            .key_context(if self.overlay.is_some() || self.menu.is_some() { "Workspace Overlay" } else { "Workspace" })
+            .key_context(if self.modal_open() || self.menu.is_some() { "Workspace Overlay" } else { "Workspace" })
             .track_focus(&self.focus)
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_root_mouse_up))
             .on_mouse_up(MouseButton::Middle, cx.listener(Self::on_root_mouse_up))
@@ -1952,6 +1979,7 @@ impl Render for Workspace {
                     )
                     .when(a.show_status_bar, |d| d.child(self.render_status_bar(window, cx)))
                     .children(overlay)
+                    .children(self.prompt.as_ref().map(|(dialog, _)| dialog.clone()))
                     .when(!self.toasts.is_empty(), |d| d.child(self.toasts.render(cx))),
             )
             .children(self.menu.as_ref().map(|(menu, _)| menu.clone()));

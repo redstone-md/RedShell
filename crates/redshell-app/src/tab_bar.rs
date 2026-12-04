@@ -99,7 +99,7 @@ impl Workspace {
     /// bar stays clickable): closing, renaming or opening something would
     /// replace the overlay and lose what was typed into it.
     fn strip_switches_only(&self) -> bool {
-        self.overlay.is_some()
+        self.modal_open()
     }
 
     /// Scrolling tabs followed by the new-tab buttons, which stay in view
