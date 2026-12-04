@@ -101,21 +101,49 @@ type SharedWriter = Arc<Mutex<Option<Box<dyn Write + Send>>>>;
 pub trait ExternalIo: Send + Sync + 'static {
     /// Input for the program (keys, pastes, mouse reports).
     fn write(&self, bytes: &[u8]);
-    /// The view changed the grid size.
+    /// The view changed the grid size; when [`Self::sizes_grid`], the size
+    /// the view would like.
     fn resize(&self, _size: GridSize) {}
     /// The terminal was killed or dropped; stop feeding it.
     fn close(&self) {}
+    /// Whether the far end decides the grid's size (a session shared with
+    /// other clients), through [`ExternalFeed::resize`] and
+    /// [`ExternalFeed::reset`]. The view's size then only reaches
+    /// [`Self::resize`] as a wish, and the grid keeps the far end's size.
+    fn sizes_grid(&self) -> bool {
+        false
+    }
+}
+
+/// What goes into an external terminal, in order.
+enum Feed {
+    Output(Vec<u8>),
+    Resize(u16, u16),
+    Reset(u16, u16),
 }
 
 /// Delivers program output to an external terminal. The terminal exits
 /// once every clone has been dropped.
 #[derive(Clone)]
-pub struct ExternalFeed(Sender<Vec<u8>>);
+pub struct ExternalFeed(Sender<Feed>);
 
 impl ExternalFeed {
     /// Returns `false` once the terminal is gone.
     pub fn feed(&self, bytes: &[u8]) -> bool {
-        bytes.is_empty() || self.0.send(bytes.to_vec()).is_ok()
+        bytes.is_empty() || self.0.send(Feed::Output(bytes.to_vec())).is_ok()
+    }
+
+    /// The far end took `cols` × `rows`: the grid follows, after the output
+    /// fed so far.
+    pub fn resize(&self, cols: u16, rows: u16) -> bool {
+        self.0.send(Feed::Resize(cols, rows)).is_ok()
+    }
+
+    /// Starts over after the output fed so far: a reset terminal of `cols`
+    /// × `rows` with no scrollback, ready for a redraw of the far end's
+    /// screen (fed next).
+    pub fn reset(&self, cols: u16, rows: u16) -> bool {
+        self.0.send(Feed::Reset(cols, rows)).is_ok()
     }
 }
 
@@ -129,32 +157,6 @@ impl Write for ExternalWriter {
     }
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
-    }
-}
-
-/// A blocking reader over the chunks sent through an [`ExternalFeed`], so
-/// external terminals share the PTY I/O loop.
-struct ChannelReader {
-    rx: Receiver<Vec<u8>>,
-    chunk: Vec<u8>,
-    pos: usize,
-}
-
-impl Read for ChannelReader {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        if self.pos >= self.chunk.len() {
-            match self.rx.recv() {
-                Ok(chunk) => {
-                    self.chunk = chunk;
-                    self.pos = 0;
-                }
-                Err(_) => return Ok(0),
-            }
-        }
-        let n = buf.len().min(self.chunk.len() - self.pos);
-        buf[..n].copy_from_slice(&self.chunk[self.pos..self.pos + n]);
-        self.pos += n;
-        Ok(n)
     }
 }
 
@@ -293,6 +295,8 @@ pub struct Terminal {
     events: Receiver<TerminalEvent>,
     pty: Option<PtyHandle>,
     external: Option<Arc<dyn ExternalIo>>,
+    /// The size the view last asked for, when the far end sizes the grid.
+    wanted: Mutex<Option<GridSize>>,
     exited: Arc<AtomicBool>,
     /// Parser for [`Self::feed`] (kept so sequences may span calls).
     feed_parser: Mutex<OutputParser>,
@@ -336,6 +340,7 @@ impl Terminal {
             events,
             pty: None,
             external: None,
+            wanted: Mutex::new(None),
             exited: Arc::new(AtomicBool::new(true)),
             feed_parser: Mutex::new(OutputParser::default()),
             search: Mutex::new(None),
@@ -360,14 +365,13 @@ impl Terminal {
         *shared.writer.lock() = Some(Box::new(ExternalWriter(io.clone())));
 
         let (tx, rx) = unbounded();
-        let reader = Box::new(ChannelReader { rx, chunk: Vec::new(), pos: 0 });
         let exited = Arc::new(AtomicBool::new(false));
         {
             let term = term.clone();
             let shared = shared.clone();
             let exited = exited.clone();
             std::thread::Builder::new().name("redshell-external".into()).spawn(move || {
-                io_loop(reader, &term, &shared);
+                external_loop(&rx, &term, &shared);
                 exited.store(true, Ordering::Release);
                 shared.observe(|o| o.on_exit(None));
                 let _ = shared.events.send(TerminalEvent::Exited(None));
@@ -379,6 +383,7 @@ impl Terminal {
             events,
             pty: None,
             external: Some(io),
+            wanted: Mutex::new(None),
             exited,
             feed_parser: Mutex::new(OutputParser::default()),
             search: Mutex::new(None),
@@ -451,6 +456,7 @@ impl Terminal {
                 wsl_launcher: redshell_core::shell::is_wsl_launcher(&spec.program),
             }),
             external: None,
+            wanted: Mutex::new(None),
             exited,
             feed_parser: Mutex::new(OutputParser::default()),
             search: Mutex::new(None),
@@ -528,8 +534,21 @@ impl Terminal {
         *self.shared.size.read()
     }
 
+    /// Resizes the grid to the view's size; when the far end sizes it (see
+    /// [`ExternalIo::sizes_grid`]), only tells the far end the view's size.
     pub fn resize(&self, size: GridSize) {
-        if size.cols == 0 || size.rows == 0 || *self.shared.size.read() == size {
+        if size.cols == 0 || size.rows == 0 {
+            return;
+        }
+        if let Some(io) = self.external.as_ref().filter(|io| io.sizes_grid()) {
+            let mut wanted = self.wanted.lock();
+            if *wanted != Some(size) {
+                *wanted = Some(size);
+                io.resize(size);
+            }
+            return;
+        }
+        if *self.shared.size.read() == size {
             return;
         }
         *self.shared.size.write() = size;
@@ -893,31 +912,71 @@ fn io_loop(mut reader: Box<dyn Read + Send>, term: &FairMutex<Term<Listener>>, s
             Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(_) => break,
         };
-        let chunk = &buf[..n];
-        let mut grid = term.lock();
-        let alt_before = grid.mode().contains(TermMode::ALT_SCREEN);
-        parser.advance(&mut grid, chunk, |event| match event {
-            Parsed::Cwd(cwd) => {
-                shared.observe(|o| o.on_cwd(&cwd));
-                let _ = shared.events.send(TerminalEvent::Cwd(cwd));
-            }
-            Parsed::PromptStart => shared.integrated.store(true, Ordering::Release),
-            Parsed::Command(text) => shared.observe(|o| o.on_command(&text)),
-            Parsed::CommandFinished(code) => {
-                let _ = shared.events.send(TerminalEvent::CommandFinished(code));
-            }
-            Parsed::Notify { title, body } => shared.observe(|o| o.on_notification(title.as_deref(), &body)),
-        });
-        // Counted under the lock, so a replay's offset matches its grid.
-        shared.bytes_out.fetch_add(n as u64, Ordering::Release);
-        let alt_after = grid.mode().contains(TermMode::ALT_SCREEN);
-        drop(grid);
-        shared.observe(|o| o.on_output(chunk));
-        if alt_after != alt_before {
-            shared.observe(|o| o.on_alt_screen(alt_after));
-        }
-        shared.wake();
+        ingest(&mut parser, &buf[..n], term, shared);
     }
+}
+
+/// Applies what is fed to an external terminal until every feed is gone.
+fn external_loop(feed: &Receiver<Feed>, term: &FairMutex<Term<Listener>>, shared: &Shared) {
+    let mut parser = OutputParser::default();
+    for item in feed.iter() {
+        match item {
+            Feed::Output(bytes) => ingest(&mut parser, &bytes, term, shared),
+            Feed::Resize(cols, rows) => resize_to(cols, rows, &mut term.lock(), shared),
+            Feed::Reset(cols, rows) => {
+                parser = OutputParser::default();
+                let mut grid = term.lock();
+                resize_to(cols, rows, &mut grid, shared);
+                // RIS: a fresh screen and modes, and no scrollback.
+                parser.advance(&mut grid, b"\x1bc", |_| {});
+                drop(grid);
+                shared.wake();
+            }
+        }
+    }
+}
+
+/// Gives an external grid the far end's size, keeping the cell metrics.
+fn resize_to(cols: u16, rows: u16, term: &mut Term<Listener>, shared: &Shared) {
+    if cols == 0 || rows == 0 {
+        return;
+    }
+    let size = {
+        let mut current = shared.size.write();
+        *current = GridSize { cols, rows, ..*current };
+        *current
+    };
+    resize_keeping_top(term, size);
+    shared.observe(|o| o.on_resize(cols, rows));
+    shared.wake();
+}
+
+/// Parses one chunk of program output into the grid, reporting what the
+/// observer and the view need.
+fn ingest(parser: &mut OutputParser, chunk: &[u8], term: &FairMutex<Term<Listener>>, shared: &Shared) {
+    let mut grid = term.lock();
+    let alt_before = grid.mode().contains(TermMode::ALT_SCREEN);
+    parser.advance(&mut grid, chunk, |event| match event {
+        Parsed::Cwd(cwd) => {
+            shared.observe(|o| o.on_cwd(&cwd));
+            let _ = shared.events.send(TerminalEvent::Cwd(cwd));
+        }
+        Parsed::PromptStart => shared.integrated.store(true, Ordering::Release),
+        Parsed::Command(text) => shared.observe(|o| o.on_command(&text)),
+        Parsed::CommandFinished(code) => {
+            let _ = shared.events.send(TerminalEvent::CommandFinished(code));
+        }
+        Parsed::Notify { title, body } => shared.observe(|o| o.on_notification(title.as_deref(), &body)),
+    });
+    // Counted under the lock, so a replay's offset matches its grid.
+    shared.bytes_out.fetch_add(chunk.len() as u64, Ordering::Release);
+    let alt_after = grid.mode().contains(TermMode::ALT_SCREEN);
+    drop(grid);
+    shared.observe(|o| o.on_output(chunk));
+    if alt_after != alt_before {
+        shared.observe(|o| o.on_alt_screen(alt_after));
+    }
+    shared.wake();
 }
 
 fn trim_line_ends(text: &str) -> String {
@@ -1107,6 +1166,51 @@ mod tests {
         drop(feed);
         wait_for(&t, |ev| matches!(ev, TerminalEvent::Exited(None)));
         assert!(t.is_exited());
+    }
+
+    /// A far end that sizes the grid, like a server session other clients share.
+    #[derive(Default)]
+    struct ServerIo(Recorder);
+
+    impl ExternalIo for ServerIo {
+        fn write(&self, bytes: &[u8]) {
+            self.0.write(bytes);
+        }
+        fn resize(&self, size: GridSize) {
+            self.0.resize(size);
+        }
+        fn sizes_grid(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn a_far_end_that_sizes_the_grid_resets_and_resizes_it_in_order() {
+        let io = Arc::new(ServerIo::default());
+        let (t, feed) = Terminal::external(opts(), io.clone()).unwrap();
+        let size = |t: &Terminal| (t.size().cols, t.size().rows);
+
+        // The view's size is only a wish, said once.
+        let view = GridSize { cols: 120, rows: 40, cell_width: 8, cell_height: 16 };
+        t.resize(view);
+        t.resize(view);
+        assert_eq!(io.0.sizes.lock().as_slice(), [(120, 40)]);
+
+        // A redraw starts from a reset grid of the far end's size.
+        feed.feed(b"before the snapshot\r\n");
+        feed.reset(40, 10);
+        feed.feed(b"snapshot");
+        feed.resize(60, 12);
+        feed.feed(b" live");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !t.plain_text().contains("live") {
+            assert!(std::time::Instant::now() < deadline, "{}", t.plain_text());
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(size(&t), (60, 12));
+        assert!(!t.plain_text().contains("before"), "{}", t.plain_text());
+        assert!(t.plain_text().starts_with("snapshot live"));
+        assert_eq!(io.0.sizes.lock().len(), 1, "the far end's sizes are not echoed back");
     }
 
     #[test]

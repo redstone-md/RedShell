@@ -1317,7 +1317,7 @@ impl Render for TerminalView {
                     let inner_h = (bounds.size.height - style.padding * 2.).max(line_height);
                     let cols = ((inner_w / cell_width).floor() as usize).clamp(2, 1000);
                     let rows = ((inner_h / line_height).floor() as usize).clamp(1, 500);
-                    let layout = Layout {
+                    let mut layout = Layout {
                         origin: point(bounds.origin.x + style.padding, bounds.origin.y + style.padding),
                         cell_width,
                         line_height,
@@ -1332,6 +1332,11 @@ impl Render for TerminalView {
                             cell_width: f32::from(cell_width) as u16,
                             cell_height: f32::from(line_height) as u16,
                         });
+                        // A grid sized by the far end (a shared server session)
+                        // can be smaller than the pane.
+                        let grid = t.size();
+                        layout.cols = layout.cols.min(usize::from(grid.cols));
+                        layout.rows = layout.rows.min(usize::from(grid.rows));
                         t.snapshot(style.snapshot)
                     });
                     (layout, snapshot)
