@@ -89,7 +89,7 @@ web/                       PWA: Vite + React + TypeScript, xterm.js, TanStack Qu
 
 ### PWA
 
-The visual direction is set with references (Muse) and checked by a design review on real mobile screenshots before release.
+The visual contract is [remote-pwa-visual.md](remote-pwa-visual.md). A design review checks it on real mobile screenshots before release.
 
 **Screens:**
 - sign-in (passkey first, password second), plus first-run setup;
