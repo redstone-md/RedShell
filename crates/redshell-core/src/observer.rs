@@ -20,6 +20,10 @@ pub trait SessionObserver: Send {
     fn on_command(&mut self, _command: &str) {}
     /// Child exited.
     fn on_exit(&mut self, _code: Option<i32>) {}
+    /// The program rang the bell (BEL).
+    fn on_bell(&mut self) {}
+    /// The program asked for a desktop notification (OSC 9 / OSC 777).
+    fn on_notification(&mut self, _title: Option<&str>, _body: &str) {}
 }
 
 /// Fans one stream out to several observers.
@@ -58,4 +62,6 @@ fan_out! {
     on_cwd(cwd: &str),
     on_command(command: &str),
     on_exit(code: Option<i32>),
+    on_bell(),
+    on_notification(title: Option<&str>, body: &str),
 }

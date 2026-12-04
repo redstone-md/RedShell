@@ -31,6 +31,11 @@ pub(crate) enum Parsed {
     /// The text of a submitted command (between OSC 133;B and ;C).
     Command(String),
     CommandFinished(Option<i32>),
+    /// A desktop notification (OSC 9 / OSC 777).
+    Notify {
+        title: Option<String>,
+        body: String,
+    },
 }
 
 #[derive(Default)]
@@ -77,6 +82,7 @@ impl OutputParser {
                     self.stop_marking(term);
                     emit(Parsed::CommandFinished(code));
                 }
+                OscEvent::Notify { title, body } => emit(Parsed::Notify { title, body }),
             }
         }
         self.osc = events;

@@ -217,6 +217,7 @@ impl EventListener for Listener {
                 let _ = shared.events.send(TerminalEvent::ResetTitle);
             }
             VtEvent::Bell => {
+                shared.observe(|o| o.on_bell());
                 let _ = shared.events.send(TerminalEvent::Bell);
             }
             VtEvent::ClipboardStore(_, text) => {
@@ -868,6 +869,7 @@ fn io_loop(mut reader: Box<dyn Read + Send>, term: &FairMutex<Term<Listener>>, s
             Parsed::CommandFinished(code) => {
                 let _ = shared.events.send(TerminalEvent::CommandFinished(code));
             }
+            Parsed::Notify { title, body } => shared.observe(|o| o.on_notification(title.as_deref(), &body)),
         });
         shared.observe(|o| o.on_output(chunk));
         shared.wake();
@@ -1164,6 +1166,29 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "child did not exit");
         }
         assert!(t.plain_text().contains("hi-from-pty"));
+    }
+
+    #[derive(Clone, Default)]
+    struct Alerts(Arc<Mutex<Vec<String>>>);
+
+    impl SessionObserver for Alerts {
+        fn on_output(&mut self, _bytes: &[u8]) {}
+        fn on_bell(&mut self) {
+            self.0.lock().push("bell".into());
+        }
+        fn on_notification(&mut self, title: Option<&str>, body: &str) {
+            self.0.lock().push(format!("{title:?}: {body}"));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bell_and_notifications_reach_the_observer() {
+        let alerts = Alerts::default();
+        let spec = CommandSpec::new("/bin/sh").arg("-c").arg(r"printf '\033]777;notify;Agent;Done\007\a'");
+        let t = Terminal::spawn(&spec, TerminalOptions { observer: Some(Box::new(alerts.clone())), ..opts() }).unwrap();
+        wait_for(&t, |ev| matches!(ev, TerminalEvent::Exited(_)));
+        assert_eq!(*alerts.0.lock(), ["Some(\"Agent\"): Done", "bell"]);
     }
 
     #[cfg(unix)]

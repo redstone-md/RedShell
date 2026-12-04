@@ -1,7 +1,8 @@
 //! Streaming scanner for the OSC sequences RedShell cares about but the VT
-//! parser does not surface: OSC 7 and OSC 9;9 (working directory) and OSC 133
-//! (shell integration prompt/command marks). Sequences may be split across
-//! reads.
+//! parser does not surface: OSC 7 and OSC 9;9 (working directory), OSC 133
+//! (shell integration prompt/command marks) and the desktop notifications of
+//! OSC 9 (iTerm2) and OSC 777 (`notify`, urxvt). Sequences may be split
+//! across reads.
 //!
 //! Each event carries the offset just past its terminator within the fed
 //! chunk, so the caller can advance the VT parser exactly up to the mark and
@@ -21,6 +22,9 @@ pub enum OscEvent {
     OutputStart,
     /// OSC 133;D[;code]
     CommandFinished(Option<i32>),
+    /// OSC 9;`body` or OSC 777;notify;`title`;`body`: the program asks for
+    /// a desktop notification.
+    Notify { title: Option<String>, body: String },
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -91,6 +95,16 @@ impl OscScanner {
                 Some(path) => OscEvent::Cwd(path),
                 None => return,
             }
+        } else if let Some(rest) = text.strip_prefix("777;notify;") {
+            let (title, body) = rest.split_once(';').unwrap_or(("", rest));
+            OscEvent::Notify { title: (!title.is_empty()).then(|| title.to_owned()), body: body.to_owned() }
+        } else if let Some(body) = text.strip_prefix("9;") {
+            // ConEmu uses OSC 9;<number>;… for progress, cwd and more.
+            let code = body.split(';').next().unwrap_or_default();
+            if !code.is_empty() && code.bytes().all(|b| b.is_ascii_digit()) {
+                return;
+            }
+            OscEvent::Notify { title: None, body: body.to_owned() }
         } else if let Some(rest) = text.strip_prefix("133;") {
             let mut parts = rest.split(';');
             match parts.next() {
@@ -341,6 +355,22 @@ mod tests {
         assert_eq!(pc().conemu_path("Users"), None);
         assert_eq!(PathStyle::Unix.conemu_path("/home/u%20x").as_deref(), Some("/home/u%20x"));
         assert_eq!(PathStyle::Unix.conemu_path("relative"), None);
+    }
+
+    #[test]
+    fn notifications() {
+        let mut s = OscScanner::default();
+        let mut out = Vec::new();
+        s.feed(b"\x1b]9;Build done\x07\x1b]777;notify;Claude;Needs; input\x1b\\\x1b]777;notify;;x\x07", &mut out);
+        let events: Vec<_> = out.into_iter().map(|(_, e)| e).collect();
+        assert_eq!(
+            events,
+            vec![
+                OscEvent::Notify { title: None, body: "Build done".into() },
+                OscEvent::Notify { title: Some("Claude".into()), body: "Needs; input".into() },
+                OscEvent::Notify { title: None, body: "x".into() },
+            ]
+        );
     }
 
     #[test]

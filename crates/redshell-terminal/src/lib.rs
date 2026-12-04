@@ -13,6 +13,7 @@
 //! * [`mouse`] encodes mouse reports in the protocol a program enabled.
 //! * [`osc`] picks up shell integration marks (OSC 7 / OSC 9;9 / OSC 133);
 //!   prompt positions are kept in the grid for prompt-to-prompt navigation.
+//!   Notifications (OSC 9 / OSC 777) and the bell go to the observer.
 
 pub mod engine;
 mod exit_status;
