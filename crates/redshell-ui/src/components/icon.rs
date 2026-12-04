@@ -62,6 +62,7 @@ icons! {
     History => "history",
     Info => "info",
     Keyboard => "keyboard",
+    KeyRound => "key-round",
     LayoutGrid => "layout-grid",
     Minus => "minus",
     Monitor => "monitor",

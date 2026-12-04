@@ -353,6 +353,24 @@ pub fn delete(cx: &mut App, name: &str) {
     }
 }
 
+/// Gives host `name` the key file `key` unless it has one: a key was just
+/// installed on it. A host only in `~/.ssh/config` gets an entry of its own
+/// holding just the key file.
+pub fn set_key_file_if_empty(cx: &mut App, name: &str, key: PathBuf) {
+    match HostBook::load(cx).source(name) {
+        Some(Source::Saved(_)) => update_settings(cx, |s| {
+            if let Some(host) = s.ssh.hosts.iter_mut().find(|h| h.name == name && h.identity_file.is_none()) {
+                host.identity_file = Some(key);
+            }
+        }),
+        Some(Source::Imported(_)) => {
+            let entry = SshHost { name: name.to_owned(), identity_file: Some(key), ..Default::default() };
+            update_settings(cx, |s| s.ssh.hosts.push(entry));
+        }
+        Some(Source::New) | None => {}
+    }
+}
+
 /// Saves a copy of host `name` right after it and returns the copy's name.
 /// A copy of a host that ssh resolves by alias gets the alias as its address.
 /// Its saved password is not copied.

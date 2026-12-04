@@ -25,7 +25,7 @@ use crate::closing::{KILL_STOPS_PROGRAMS, Kept, Work};
 use crate::commands::{COMMANDS, CommandTarget, key_for, keymap, register_actions};
 use crate::confirm::{ConfirmAction, ConfirmDialog, ConfirmEvent, HistoryList};
 use crate::editor::{self, is_shell};
-use crate::host_editor::{HostEditor, HostEditorEvent};
+use crate::host_editor::{AfterSave, HostEditor, HostEditorEvent};
 use crate::mux_listings;
 use crate::mux_view::{MuxEvent, MuxManager};
 use crate::panes::{Axis, PaneNode, divider_positions};
@@ -41,6 +41,8 @@ use crate::terminal_view::{LaunchRequest, TerminalView, TerminalViewEvent};
 use crate::update::{self, Updater};
 use crate::window_state;
 
+#[path = "install_key.rs"]
+mod install_key;
 #[path = "overlays.rs"]
 mod overlays;
 #[path = "sidebar.rs"]
@@ -827,6 +829,7 @@ impl Workspace {
             }
             ConfirmAction::KillMux { target, session } => self.kill_mux_session(target, session, cx),
             ConfirmAction::DeleteHost { name, .. } => ssh_hosts::delete(cx, &name),
+            ConfirmAction::CreateKey { host } => self.install_key(&host, true, window, cx),
         }
     }
 

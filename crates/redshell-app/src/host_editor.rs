@@ -25,10 +25,10 @@ use crate::state::AppState;
 #[derive(Debug, Clone, PartialEq)]
 pub enum HostEditorEvent {
     Close,
-    /// The host was saved under `name`; `connect` asks to open it too.
+    /// The host was saved under `name`, and `then` is what to do with it.
     Saved {
         name: String,
-        connect: bool,
+        then: AfterSave,
     },
     /// Asks to delete the saved host `name`; `reset` when that hands it
     /// back to its `~/.ssh/config` entry.
@@ -38,16 +38,26 @@ pub enum HostEditorEvent {
     },
 }
 
+/// What the editor asks for once the host is saved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AfterSave {
+    Nothing,
+    Connect,
+    /// Install the user's public key on the host.
+    InstallKey,
+}
+
 /// One row of the form.
 enum Row {
     Section(&'static str),
     Input(Field),
     Password,
+    InstallKey,
     Multiplexer,
 }
 
 /// The form, top to bottom.
-const LAYOUT: [Row; 16] = [
+const LAYOUT: [Row; 17] = [
     Row::Section("Connection"),
     Row::Input(Field::Name),
     Row::Input(Field::Address),
@@ -57,6 +67,7 @@ const LAYOUT: [Row; 16] = [
     Row::Section("Authentication"),
     Row::Input(Field::KeyFile),
     Row::Password,
+    Row::InstallKey,
     Row::Section("Organize"),
     Row::Input(Field::Group),
     Row::Input(Field::Tags),
@@ -201,8 +212,8 @@ impl HostEditor {
 
     fn on_input(&mut self, input: &Entity<TextInput>, ev: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
         match ev {
-            InputEvent::Submit => self.save(false, window, cx),
-            InputEvent::SubmitStrong => self.save(true, window, cx),
+            InputEvent::Submit => self.save(AfterSave::Nothing, window, cx),
+            InputEvent::SubmitStrong => self.save(AfterSave::Connect, window, cx),
             InputEvent::Cancel => cx.emit(HostEditorEvent::Close),
             InputEvent::Tab | InputEvent::BackTab => {
                 let at = self.inputs.iter().position(|(_, i)| i == input).unwrap_or_default();
@@ -226,8 +237,8 @@ impl HostEditor {
         cx: &mut Context<Self>,
     ) {
         match ev {
-            InputEvent::Submit => self.save(false, window, cx),
-            InputEvent::SubmitStrong => self.save(true, window, cx),
+            InputEvent::Submit => self.save(AfterSave::Nothing, window, cx),
+            InputEvent::SubmitStrong => self.save(AfterSave::Connect, window, cx),
             InputEvent::Cancel => cx.emit(HostEditorEvent::Close),
             InputEvent::Tab => self.focus_field(Field::Group, window, cx),
             InputEvent::BackTab => self.focus_field(Field::KeyFile, window, cx),
@@ -259,17 +270,17 @@ impl HostEditor {
     fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         match ev.keystroke.key.as_str() {
             "escape" => cx.emit(HostEditorEvent::Close),
-            "enter" => self.save(false, window, cx),
+            "enter" => self.save(AfterSave::Nothing, window, cx),
             _ => return,
         }
         cx.stop_propagation();
     }
 
     /// Saves the host, or shows what is wrong and focuses the first such field.
-    fn save(&mut self, connect: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn save(&mut self, then: AfterSave, window: &mut Window, cx: &mut Context<Self>) {
         let (form, password) = (self.form(cx), self.password_change(cx));
         match ssh_hosts::save(cx, &self.book, &self.source, &form, password) {
-            Ok(name) => cx.emit(HostEditorEvent::Saved { name, connect }),
+            Ok(name) => cx.emit(HostEditorEvent::Saved { name, then }),
             Err(errors) => {
                 if let Some(first) = errors.first() {
                     self.focus_field(first.field(), window, cx);
@@ -329,6 +340,7 @@ impl HostEditor {
             Row::Section(label) => section_label(*label, cx).into_any_element(),
             Row::Input(field) => self.field_row(*field, cx),
             Row::Password => self.password_row(cx),
+            Row::InstallKey => self.install_key_row(cx),
             Row::Multiplexer => self.multiplexer_row(cx),
         }
     }
@@ -448,6 +460,18 @@ impl HostEditor {
         setting_row("Password", description, div().w(px(CONTROL_WIDTH)).child(control), cx)
     }
 
+    /// Saves the host, then installs the user's public key on it.
+    fn install_key_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let button = Button::new("host-install-key")
+            .label("Save & Install Key…")
+            .icon(IconName::KeyRound)
+            .variant(ButtonVariant::Outline)
+            .size(ButtonSize::Sm)
+            .on_click(cx.listener(|this, _, window, cx| this.save(AfterSave::InstallKey, window, cx)));
+        let description = Some("Adds your public key to its authorized_keys");
+        setting_row("Install key on server", description, button, cx)
+    }
+
     fn multiplexer_row(&self, cx: &mut Context<Self>) -> AnyElement {
         let options = vec![
             SelectOption::new("default", "Default"),
@@ -510,11 +534,11 @@ impl Render for HostEditor {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let title = if self.source == Source::New { "New SSH host" } else { "Edit SSH host" };
         let rows: Vec<_> = LAYOUT.iter().map(|row| self.render_row(row, cx)).collect();
-        let save = |id: &'static str, label: &'static str, variant, connect| {
+        let save = |id: &'static str, label: &'static str, variant, then| {
             Button::new(id)
                 .label(label)
                 .variant(variant)
-                .on_click(cx.listener(move |this, _, window, cx| this.save(connect, window, cx)))
+                .on_click(cx.listener(move |this, _, window, cx| this.save(then, window, cx)))
                 .into_any_element()
         };
         let buttons = vec![
@@ -523,8 +547,8 @@ impl Render for HostEditor {
                 .variant(ButtonVariant::Ghost)
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(HostEditorEvent::Close)))
                 .into_any_element(),
-            save("host-save-connect", "Save & Connect", ButtonVariant::Outline, true),
-            save("host-save", "Save", ButtonVariant::Primary, false),
+            save("host-save-connect", "Save & Connect", ButtonVariant::Outline, AfterSave::Connect),
+            save("host-save", "Save", ButtonVariant::Primary, AfterSave::Nothing),
         ];
         let hint = match self.remove_button(cx) {
             Some(button) => div().flex().child(button).into_any_element(),

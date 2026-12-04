@@ -53,8 +53,11 @@ impl Workspace {
             this.close_overlay(window, cx);
             match ev {
                 HostEditorEvent::Close => {}
-                HostEditorEvent::Saved { name, connect: true } => this.connect_host(name, window, cx),
-                HostEditorEvent::Saved { .. } => {}
+                HostEditorEvent::Saved { name, then: AfterSave::Connect } => this.connect_host(name, window, cx),
+                HostEditorEvent::Saved { name, then: AfterSave::InstallKey } => {
+                    this.install_key(name, false, window, cx)
+                }
+                HostEditorEvent::Saved { then: AfterSave::Nothing, .. } => {}
                 HostEditorEvent::Remove { name, reset } => {
                     this.confirm_remove_host(name.clone(), *reset, true, window, cx)
                 }

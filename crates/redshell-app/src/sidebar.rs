@@ -295,7 +295,7 @@ impl Workspace {
     }
 
     /// The right-click menu of SSH host `name`: connect, edit, duplicate,
-    /// and delete it (or reset it to its `~/.ssh/config` entry). A host only
+    /// install the user's key on it, and delete it (or reset it to its `~/.ssh/config` entry). A host only
     /// in `~/.ssh/config` can't be deleted.
     fn open_host_menu(&mut self, name: &str, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let book = HostBook::load(cx);
@@ -326,6 +326,13 @@ impl Workspace {
                 .entry(
                     MenuEntry::new("Duplicate", on(|_, name, _, cx| _ = ssh_hosts::duplicate(cx, name)))
                         .icon(IconName::Copy),
+                )
+                .entry(
+                    MenuEntry::new(
+                        "Install Key on Server…",
+                        on(|this, name, window, cx| this.install_key(name, false, window, cx)),
+                    )
+                    .icon(IconName::KeyRound),
                 );
             match remove {
                 Some(remove) => menu.separator().entry(remove),

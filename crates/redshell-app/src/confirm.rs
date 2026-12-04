@@ -39,6 +39,10 @@ pub enum ConfirmAction {
         name: String,
         from_editor: bool,
     },
+    /// Create a key pair (there is none yet) and install it on SSH host `host`.
+    CreateKey {
+        host: String,
+    },
     /// Delete a recorded session; `reopen` is the list to return to.
     DeleteSession {
         session: redshell_core::SessionId,
@@ -113,7 +117,10 @@ impl ConfirmDialog {
                 (None, None)
             }
         };
-        let destructive = !matches!(action, ConfirmAction::Paste { .. } | ConfirmAction::DetachNative(_));
+        let destructive = !matches!(
+            action,
+            ConfirmAction::Paste { .. } | ConfirmAction::DetachNative(_) | ConfirmAction::CreateKey { .. }
+        );
         Self {
             title: title.into(),
             body: body.into(),
