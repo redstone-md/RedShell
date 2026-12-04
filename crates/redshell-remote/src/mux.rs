@@ -13,7 +13,8 @@ use std::time::{Duration, Instant};
 use redshell_core::settings::{MultiplexerKind, MultiplexerSettings, WindowsMuxBackend};
 use redshell_core::{CommandSpec, LaunchKind, LaunchProfile};
 
-use crate::process::{batch_command, failure_reason, read_to_end, wait_until};
+use crate::askpass::AskpassMode;
+use crate::process::{batch_command, failure_reason, login_denied, read_to_end, wait_until};
 use crate::session_ref::MuxRef;
 use crate::ssh::{SshProfile, SshProvider};
 
@@ -384,9 +385,23 @@ impl MuxTarget {
 
     /// Spec for a one-shot command whose output we parse.
     pub fn batch(&self, argv: Vec<String>) -> CommandSpec {
+        self.piped(argv, AskpassMode::Background)
+    }
+
+    /// Spec for a command without a terminal; on an SSH host its prompts go
+    /// to RedShell in `mode` (see [`SshProfile::piped`]).
+    pub fn piped(&self, argv: Vec<String>, mode: AskpassMode) -> CommandSpec {
         match self {
-            Self::Remote(ssh) => ssh.batch(shell_join(&argv)),
+            Self::Remote(ssh) => ssh.piped(shell_join(&argv), mode),
             _ => self.interactive(argv),
+        }
+    }
+
+    /// Reports how a process built by [`Self::piped`] ended, so a stored
+    /// password the host refused is not sent again.
+    pub(crate) fn finished(&self, spec: &CommandSpec, stderr: &str) {
+        if let Self::Remote(ssh) = self {
+            ssh.finished(spec, login_denied(stderr));
         }
     }
 }
@@ -416,9 +431,16 @@ fn nothing_running(stderr: &str) -> bool {
     ["no server running", "no sockets found", "error connecting", "no sessions"].iter().any(|b| stderr.contains(b))
 }
 
+/// Runs `argv` on `target` as a batch command and returns stdout.
+fn run_on(target: &MuxTarget, argv: Vec<String>) -> anyhow::Result<String> {
+    let spec = target.batch(argv);
+    run(&spec, |stderr| target.finished(&spec, stderr))
+}
+
 /// Runs a batch command and returns stdout (non-zero exit is tolerated:
 /// `screen -ls` exits 1 when sessions exist, `tmux ls` exits 1 when none do).
-fn run(spec: &CommandSpec) -> anyhow::Result<String> {
+/// `ended` sees its stderr.
+fn run(spec: &CommandSpec, ended: impl FnOnce(&str)) -> anyhow::Result<String> {
     let mut child = batch_command(spec)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -428,8 +450,9 @@ fn run(spec: &CommandSpec) -> anyhow::Result<String> {
     let (stdout, stderr) = (read_to_end(child.stdout.take()), read_to_end(child.stderr.take()));
     let status = wait_until(&mut child, Instant::now() + BATCH_TIMEOUT)?;
     let stdout = String::from_utf8_lossy(&stdout.join().unwrap_or_default()).into_owned();
+    let stderr = String::from_utf8_lossy(&stderr.join().unwrap_or_default()).into_owned();
+    ended(&stderr);
     if !status.success() && stdout.trim().is_empty() {
-        let stderr = String::from_utf8_lossy(&stderr.join().unwrap_or_default()).into_owned();
         if nothing_running(&stderr) {
             return Ok(String::new());
         }
@@ -465,38 +488,38 @@ impl MuxClient {
 
     /// Blocking; call from a background thread.
     pub fn sessions(&self) -> anyhow::Result<Vec<MuxSession>> {
-        let out = run(&self.target.batch(self.mux.list_sessions()))?;
+        let out = run_on(&self.target, self.mux.list_sessions())?;
         Ok(self.mux.parse_sessions(&out))
     }
 
     /// Every session with its windows, in one invocation (one connection to
     /// an SSH host). Blocking; call from a background thread.
     pub fn snapshot(&self) -> anyhow::Result<Vec<MuxListing>> {
-        let out = run(&self.target.batch(self.mux.list_all()))?;
+        let out = run_on(&self.target, self.mux.list_all())?;
         Ok(self.mux.parse_all(&out))
     }
 
     pub fn create_detached(&self, session: &str) -> anyhow::Result<()> {
-        run(&self.target.batch(self.mux.create_detached(session))).map(drop)
+        run_on(&self.target, self.mux.create_detached(session)).map(drop)
     }
 
     pub fn kill(&self, session: &str) -> anyhow::Result<()> {
-        run(&self.target.batch(self.mux.kill(session))).map(drop)
+        run_on(&self.target, self.mux.kill(session)).map(drop)
     }
 
     pub fn rename(&self, from: &str, to: &str) -> anyhow::Result<()> {
-        run(&self.target.batch(self.mux.rename(from, to))).map(drop)
+        run_on(&self.target, self.mux.rename(from, to)).map(drop)
     }
 
     pub fn new_window(&self, session: &str) -> anyhow::Result<()> {
         match self.mux.new_window(session) {
-            Some(cmd) => run(&self.target.batch(cmd)).map(drop),
+            Some(cmd) => run_on(&self.target, cmd).map(drop),
             None => anyhow::bail!("{} has no windows API", self.mux.program()),
         }
     }
 
     pub fn send_line(&self, session: &str, line: &str) -> anyhow::Result<()> {
-        run(&self.target.batch(self.mux.send_line(session, line))).map(drop)
+        run_on(&self.target, self.mux.send_line(session, line)).map(drop)
     }
 
     /// A tab profile that attaches to (or creates) `session`.
@@ -598,13 +621,13 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn missing_multiplexer_and_no_server() {
-        let sh = |script: &str| CommandSpec::new("sh").args(["-c", script]);
-        let err = run(&sh("echo 'bash: line 1: tmux: command not found' >&2; exit 127")).unwrap_err();
+        let sh = |script: &str| run(&CommandSpec::new("sh").args(["-c", script]), |_| {});
+        let err = sh("echo 'bash: line 1: tmux: command not found' >&2; exit 127").unwrap_err();
         assert_eq!(err.downcast_ref::<NotInstalled>().unwrap().0, "bash: line 1: tmux: command not found");
-        let err = run(&sh("echo 'Permission denied (publickey).' >&2; exit 255")).unwrap_err();
+        let err = sh("echo 'me@box: Permission denied (publickey).' >&2; exit 255").unwrap_err();
         assert!(err.downcast_ref::<NotInstalled>().is_none());
-        assert_eq!(err.to_string(), "key or agent authentication is required");
-        assert_eq!(run(&sh("echo 'no server running on /tmp/tmux-0/default' >&2; exit 1")).unwrap(), "");
+        assert!(err.to_string().starts_with("the host refused the login"));
+        assert_eq!(sh("echo 'no server running on /tmp/tmux-0/default' >&2; exit 1").unwrap(), "");
     }
 
     #[test]

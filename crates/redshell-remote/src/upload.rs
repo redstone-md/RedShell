@@ -83,11 +83,13 @@ fn upload_command(target: &MuxTarget, file_name: &str) -> CommandSpec {
 /// Blocking; call from a background thread.
 pub fn upload_image(target: &MuxTarget, image: &PastedImage) -> anyhow::Result<String> {
     let name = file_name(image.kind);
-    send(&upload_command(target, &name), &image.bytes, &name)
+    let spec = upload_command(target, &name);
+    send(&spec, &image.bytes, &name, |stderr| target.finished(&spec, stderr))
 }
 
 /// Runs `spec` with `bytes` on stdin and reads back the stored file's path.
-fn send(spec: &CommandSpec, bytes: &[u8], name: &str) -> anyhow::Result<String> {
+/// `ended` sees its stderr.
+fn send(spec: &CommandSpec, bytes: &[u8], name: &str, ended: impl FnOnce(&str)) -> anyhow::Result<String> {
     let mut child = batch_command(spec)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -110,9 +112,11 @@ fn send(spec: &CommandSpec, bytes: &[u8], name: &str) -> anyhow::Result<String> 
     let (stdout, stderr) = (read_to_end(child.stdout.take()), read_to_end(child.stderr.take()));
     let watchdog = Watchdog::new(bytes.len() as u64, IDLE_TIMEOUT, DRAIN_TIMEOUT, Instant::now());
     let status = wait_while_progressing(&mut child, &written, watchdog)?;
-    let (stdout, stderr) = (stdout.join().unwrap_or_default(), stderr.join().unwrap_or_default());
+    let stdout = stdout.join().unwrap_or_default();
+    let stderr = String::from_utf8_lossy(&stderr.join().unwrap_or_default()).into_owned();
+    ended(&stderr);
     if !status.success() {
-        bail!("{}", failure_reason(&String::from_utf8_lossy(&stderr), "the upload failed"));
+        bail!("{}", failure_reason(&stderr, "the upload failed"));
     }
     let stdout = String::from_utf8_lossy(&stdout);
     let path = stdout.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or_default();
@@ -262,7 +266,7 @@ mod tests {
         }
 
         let spec = upload_command(&MuxTarget::Local, "new.png").env("HOME", home.path().display().to_string());
-        let path = send(&spec, b"\x89PNG bytes", "new.png").unwrap();
+        let path = send(&spec, b"\x89PNG bytes", "new.png", |_| {}).unwrap();
 
         assert_eq!(path, dir.join("new.png").display().to_string());
         assert_eq!(std::fs::read(&path).unwrap(), b"\x89PNG bytes");

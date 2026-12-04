@@ -48,12 +48,18 @@ pub(crate) fn read_to_end(pipe: Option<impl Read + Send + 'static>) -> JoinHandl
     })
 }
 
+/// Whether ssh's `stderr` says the server refused the login
+/// (`user@host: Permission denied (publickey,password).`).
+pub(crate) fn login_denied(stderr: &str) -> bool {
+    stderr.lines().any(|l| l.contains(": Permission denied (") && l.trim_end().ends_with(")."))
+}
+
 /// A short explanation of why a process failed, from its stderr, or
 /// `fallback` when it said nothing.
 pub(crate) fn failure_reason(stderr: &str, fallback: &str) -> String {
-    if stderr.contains("Permission denied") {
-        // BatchMode turns password and passphrase prompts into this.
-        "key or agent authentication is required".into()
+    if login_denied(stderr) {
+        // Background runs never prompt: only keys, the agent and stored passwords sign in.
+        "the host refused the login: background connections need a key, the agent or a saved password".into()
     } else if stderr.contains("Host key verification failed") {
         "the host key is not trusted yet; connect once from a tab to accept it".into()
     } else {
@@ -77,10 +83,11 @@ mod tests {
 
     #[test]
     fn explains_failures() {
-        assert_eq!(
-            failure_reason("user@box: Permission denied (publickey,password).\r\n", "failed"),
-            "key or agent authentication is required"
+        assert!(
+            failure_reason("user@box: Permission denied (publickey,password).\r\n", "failed")
+                .starts_with("the host refused the login")
         );
+        assert!(!login_denied("error connecting to /tmp/tmux-0/default (Permission denied)\n"));
         assert!(failure_reason("Host key verification failed.\n", "failed").starts_with("the host key is not trusted"));
         assert_eq!(
             failure_reason("ssh: connect to host box port 22: Connection refused\n\n", "failed"),

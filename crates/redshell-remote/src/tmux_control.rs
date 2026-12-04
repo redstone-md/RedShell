@@ -25,6 +25,7 @@ use anyhow::Context as _;
 use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
 use parking_lot::Mutex;
 
+use crate::askpass::{AskpassMode, CHANNEL_ENV};
 use crate::mux::{MuxTarget, SEP, exact_session};
 use crate::process::batch_command;
 
@@ -589,12 +590,19 @@ pub enum AttachMode {
 /// Maximum bytes of input per `send-keys -H` command.
 const INPUT_CHUNK: usize = 256;
 
+/// Extra time the first reply may take while ssh waits for the user to
+/// answer a password or host key question.
+const SIGN_IN_GRACE: Duration = Duration::from_secs(5 * 60);
+
 /// A live `tmux -C` client attached to one session.
 pub struct ControlClient {
     inner: Arc<Inner>,
     events: Receiver<ControlEvent>,
     session: String,
     target: String,
+    /// Added to the timeout of calls until one has been answered: ssh may
+    /// be asking the user first.
+    sign_in_grace: Mutex<Duration>,
 }
 
 impl ControlClient {
@@ -608,9 +616,11 @@ impl ControlClient {
         parts.iter().map(|s| (*s).to_owned()).collect()
     }
 
-    /// Starts `tmux -C` on `target` and attaches to `session`.
+    /// Starts `tmux -C` on `target` and attaches to `session`. The user
+    /// started it, so ssh may ask them for a password through RedShell.
     pub fn connect(target: &MuxTarget, session: &str, mode: AttachMode) -> anyhow::Result<Self> {
-        let spec = target.batch(Self::argv(session, mode));
+        let spec = target.piped(Self::argv(session, mode), AskpassMode::Interactive);
+        let sign_in_grace = if spec.env.contains_key(CHANNEL_ENV) { SIGN_IN_GRACE } else { Duration::ZERO };
         let mut cmd = batch_command(&spec);
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         if matches!(target, MuxTarget::Local) {
@@ -669,7 +679,13 @@ impl ControlClient {
             })?;
         }
 
-        Ok(Self { inner, events: rx, session: session.to_owned(), target: target.label() })
+        Ok(Self {
+            inner,
+            events: rx,
+            session: session.to_owned(),
+            target: target.label(),
+            sign_in_grace: Mutex::new(sign_in_grace),
+        })
     }
 
     pub fn session(&self) -> &str {
@@ -724,11 +740,13 @@ impl ControlClient {
 
     /// Sends a command and waits for a successful reply.
     pub fn call(&self, command: &str, timeout: Duration) -> anyhow::Result<Reply> {
+        let timeout = timeout + *self.sign_in_grace.lock();
         let reply =
             self.request(command)?.recv_timeout(timeout).map_err(|_| match self.inner.exit_reason.lock().clone() {
                 Some(reason) => anyhow::anyhow!("{reason}"),
                 None => anyhow::anyhow!("tmux did not answer `{command}`"),
             })?;
+        *self.sign_in_grace.lock() = Duration::ZERO;
         anyhow::ensure!(reply.ok, "{}", reply.message());
         Ok(reply)
     }

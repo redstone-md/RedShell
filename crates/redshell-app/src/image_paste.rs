@@ -131,6 +131,7 @@ mod tests {
             program: "ssh".into(),
             keep_alive_secs: 0,
             origin: HostOrigin::Alias,
+            ..Default::default()
         };
         let remote = || Some(MuxTarget::Remote(Box::new(ssh.clone())));
         let wsl = || Some(MuxTarget::Wsl { distribution: None });
