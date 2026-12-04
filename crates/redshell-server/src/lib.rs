@@ -148,6 +148,13 @@ impl RunningServer {
         };
         let scheme = if config.tls.is_some() { "https" } else { "http" };
         log::info!("redshell-server {} listening on {scheme}://{addr}", env!("CARGO_PKG_VERSION"));
+        if config.assumed_local_proxy {
+            log::warn!(
+                "server.public_url is https but the server listens on loopback without TLS: assuming a TLS proxy on \
+                 this machine and trusting X-Forwarded-For from 127.0.0.1 and ::1. If clients reach this port in \
+                 another way, set server.trusted_proxies to the proxy's address."
+            );
+        }
         Ok(Self { addr, hook_addr, app, handle, serving: Some(serving), hooks, pushing })
     }
 

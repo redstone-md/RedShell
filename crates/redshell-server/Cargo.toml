@@ -44,11 +44,13 @@ rust-embed = { version = "8", features = ["debug-embed", "interpolate-folder-pat
 argon2 = "0.5"
 rand_core = { version = "0.6", features = ["getrandom"] }
 sha2 = "0.10"
+hmac = "0.12"
 base64 = "0.22"
 clap = { version = "4", features = ["derive", "env"] }
 rpassword = "7"
 # Passkeys (WebAuthn) on RustCrypto: no OpenSSL.
-webauthn-rs = { version = "0.6", features = ["conditional-ui"] }
+# State serialisation: sign-in ceremonies travel with the client, signed, so starting one stores nothing.
+webauthn-rs = { version = "0.6", features = ["conditional-ui", "danger-allow-state-serialisation"] }
 webauthn-rs-proto = "0.6"
 # Web Push: RFC 8291 encryption and VAPID in pure Rust.
 web-push-native = "0.5"

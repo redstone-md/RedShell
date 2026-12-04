@@ -5,9 +5,11 @@ mod limiter;
 mod pairing;
 mod passkeys;
 pub mod password;
+mod queue;
 pub mod secret;
 mod user_agent;
 
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -21,6 +23,7 @@ use limiter::Limiter;
 use pairing::Pairings;
 pub use pairing::is_code as is_pairing_code;
 use passkeys::Passkeys;
+use queue::PasswordQueue;
 
 /// Name of the browser session cookie. The `__Host-` prefix makes browsers
 /// accept it only when Secure, for this host and path `/`.
@@ -37,6 +40,8 @@ const SETUP_TTL: Duration = Duration::from_secs(30 * 60);
 const MAX_USERNAME: usize = 64;
 /// Throttled sign-ins are logged at most this often.
 const THROTTLE_LOG_EVERY: Duration = Duration::from_secs(60);
+/// Password checks that may wait in each queue.
+const MAX_WAITING_CHECKS: usize = 16;
 
 /// A signed-in request's user and credential.
 #[derive(Debug, Clone)]
@@ -120,9 +125,11 @@ pub struct Auth {
     setup: Mutex<Option<SetupCode>>,
     /// Where setup links point.
     base_url: String,
-    /// Password checks run one at a time: each takes 19 MiB, and a burst of
-    /// guesses must meet the backoff the previous guess earned.
-    password_checks: tokio::sync::Semaphore,
+    /// Password checks of sign-ins and setup, which anyone can ask for.
+    open_checks: PasswordQueue,
+    /// Password checks of signed-in users, apart so that strangers cannot
+    /// keep them waiting.
+    account_checks: PasswordQueue,
     pairings: Pairings,
     /// The WebAuthn relying party, or why passkeys are off.
     passkeys: Result<Passkeys, String>,
@@ -162,7 +169,8 @@ impl Auth {
             limiter: Limiter::default(),
             setup: Mutex::new(None),
             base_url,
-            password_checks: tokio::sync::Semaphore::new(1),
+            open_checks: PasswordQueue::new(MAX_WAITING_CHECKS),
+            account_checks: PasswordQueue::new(MAX_WAITING_CHECKS),
             pairings: Pairings::default(),
             passkeys: Passkeys::new(public_origin),
             throttle_log: ThrottleLog::default(),
@@ -196,7 +204,7 @@ impl Auth {
 
     /// Creates the first account with the code from the setup link.
     pub async fn setup(&self, req: SetupRequest, client: &Client) -> Result<SignedIn, AuthError> {
-        let _turn = self.password_checks.acquire().await.map_err(anyhow::Error::from)?;
+        let _turn = self.open_checks.enter().await?;
         let ip_key = ip_key(client);
         self.limiter.check(&ip_key, Instant::now()).map_err(AuthError::RateLimited)?;
         let valid = self
@@ -232,7 +240,7 @@ impl Auth {
         if req.username.chars().count() > MAX_USERNAME {
             return Err(username_rule());
         }
-        let _turn = self.password_checks.acquire().await.map_err(anyhow::Error::from)?;
+        let _turn = self.open_checks.enter().await?;
         let now = Instant::now();
         let keys = [ip_key(client), format!("user:{}", req.username.to_lowercase())];
         for key in &keys {
@@ -369,7 +377,7 @@ impl Auth {
         req: ChangePasswordRequest,
         client: &Client,
     ) -> Result<(), AuthError> {
-        let _turn = self.password_checks.acquire().await.map_err(anyhow::Error::from)?;
+        let _turn = self.account_checks.enter().await?;
         let user = &principal.user;
         let key = format!("user:{}", user.username.to_lowercase());
         self.limiter.check(&key, Instant::now()).map_err(AuthError::RateLimited)?;
@@ -402,7 +410,22 @@ impl Auth {
 
 /// The throttling key of a client address, shared by every way of signing in.
 fn ip_key(client: &Client) -> String {
-    format!("ip:{}", client.ip)
+    format!("ip:{}", address_key(&client.ip))
+}
+
+/// What limits count a client address as: itself, or for IPv6 its /64,
+/// which one home or machine usually has whole.
+pub(crate) fn address_key(ip: &str) -> String {
+    match ip.parse::<IpAddr>() {
+        Ok(IpAddr::V6(v6)) => match v6.to_ipv4_mapped() {
+            Some(v4) => v4.to_string(),
+            None => {
+                let s = v6.segments();
+                format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3])
+            }
+        },
+        _ => ip.to_owned(),
+    }
 }
 
 /// A device's name, trimmed: 1 to 100 characters, no control characters.
@@ -516,6 +539,15 @@ mod tests {
         assert!(matches!(auth.sign_in(attempt("ghost"), &elsewhere).await, Err(AuthError::InvalidCredentials)));
         let events = auth.store.audit_events();
         assert_eq!(events.iter().filter(|(e, _)| e == "sign_in_failed").count(), 4);
+    }
+
+    #[test]
+    fn ipv6_clients_count_by_their_64() {
+        assert_eq!(address_key("2001:db8:1:2:aaaa::1"), "2001:db8:1:2::/64");
+        assert_eq!(address_key("2001:db8:1:2:bbbb::9"), "2001:db8:1:2::/64");
+        assert_eq!(address_key("2001:db8:1:3::1"), "2001:db8:1:3::/64");
+        assert_eq!(address_key("::ffff:10.0.0.1"), "10.0.0.1");
+        assert_eq!(address_key("10.0.0.1"), "10.0.0.1");
     }
 
     #[tokio::test]

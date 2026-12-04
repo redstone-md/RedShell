@@ -5,23 +5,31 @@
 //! are off unless that URL is `https`, or `http://localhost` for
 //! development.
 //!
-//! Every ceremony's state stays on the server under a random id that the
-//! client sends back with its answer. A state is used at most once, lasts
-//! [`CEREMONY_TTL`], and a registration is bound to the browser or device
-//! that started it. Registration asks for a discoverable credential, so a
-//! sign-in needs no name: the authenticator says whose passkey it is.
+//! A ceremony lasts [`CEREMONY_TTL`] and is finished at most once.
+//! Registration asks for a discoverable credential, so a sign-in needs no
+//! name: the authenticator says whose passkey it is.
 //!
-//! Starting a sign-in needs no account, so sign-ins and registrations are
-//! kept apart, each client address holds a few sign-ins at most (its
-//! oldest goes first), and when strangers have filled the rest new
-//! sign-ins wait for those to expire.
+//! Starting a sign-in needs no account, so it must cost the server nothing
+//! that strangers could use up: its state goes to the client inside the
+//! ceremony id, signed with a key the server makes at start (HMAC-SHA256)
+//! and with its expiry, and only finished sign-ins are remembered, until
+//! they expire, so none is finished twice. A registration's state stays on
+//! the server under a random id, bound to the browser or device that
+//! started it; each holds a few (its oldest goes first), and when all
+//! places are taken the oldest of anyone's goes.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use hmac::{Hmac, Mac as _};
 use parking_lot::Mutex;
+use rand_core::{OsRng, RngCore as _};
 use redshell_protocol::{PasskeyChallenge, PasskeySignInRequest, RegisterPasskeyRequest, User};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::Sha256;
 use webauthn_rs::prelude::{
     CredentialID, DiscoverableAuthentication, Passkey, PasskeyRegistration, PublicKeyCredential,
     RegisterPublicKeyCredential, Url, Uuid, Webauthn, WebauthnBuilder,
@@ -29,6 +37,7 @@ use webauthn_rs::prelude::{
 use webauthn_rs_proto::ResidentKeyRequirement;
 
 use super::{Auth, AuthError, Client, Principal, SignedIn, device_name, ip_key, secret, user_agent};
+use crate::now_ms;
 use crate::store::{AuditEvent, Credential, Removal};
 
 /// How long a ceremony can be finished.
@@ -55,23 +64,29 @@ impl<S> Ceremonies<S> {
         Self { map: Mutex::new(HashMap::new()), per_starter, total }
     }
 
-    /// Keeps `state` under a new id; `None` while others fill every place.
-    fn insert(&self, starter: String, state: S) -> Option<String> {
+    /// Keeps `state` under a new id, making room by dropping the starter's
+    /// oldest ceremony, or anyone's when every place is taken.
+    fn insert(&self, starter: String, state: S) -> String {
         let now = Instant::now();
         let mut map = self.map.lock();
         map.retain(|_, c| c.expires > now);
-        let mine = map.iter().filter(|(_, c)| c.starter == starter);
-        if mine.clone().count() >= self.per_starter
-            && let Some(oldest) = mine.min_by_key(|(_, c)| c.expires).map(|(id, _)| id.clone())
+        let oldest = |map: &HashMap<String, Ceremony<S>>, mine: bool| {
+            let candidates = map.iter().filter(|(_, c)| !mine || c.starter == starter);
+            candidates.min_by_key(|(_, c)| c.expires).map(|(id, _)| id.clone())
+        };
+        if map.values().filter(|c| c.starter == starter).count() >= self.per_starter
+            && let Some(id) = oldest(&map, true)
         {
-            map.remove(&oldest);
+            map.remove(&id);
         }
-        if map.len() >= self.total {
-            return None;
+        if map.len() >= self.total
+            && let Some(id) = oldest(&map, false)
+        {
+            map.remove(&id);
         }
         let id = secret::new_token();
         map.insert(id.clone(), Ceremony { state, starter, expires: now + CEREMONY_TTL });
-        Some(id)
+        id
     }
 
     /// The live ceremony `id` and who started it, removed: each is used once.
@@ -81,11 +96,71 @@ impl<S> Ceremonies<S> {
     }
 }
 
+/// Sign-in ceremonies: signed state handed to the client, and those
+/// finished, until they expire.
+struct SignIns {
+    key: [u8; 32],
+    finished: Mutex<HashMap<[u8; 32], i64>>,
+}
+
+/// What a sign-in ceremony id carries, before its signature.
+#[derive(Serialize, Deserialize)]
+struct SignInState {
+    state: DiscoverableAuthentication,
+    /// Unix ms.
+    expires_at: i64,
+}
+
+impl SignIns {
+    fn new() -> Self {
+        let mut key = [0u8; 32];
+        OsRng.fill_bytes(&mut key);
+        Self { key, finished: Mutex::default() }
+    }
+
+    fn mac(&self) -> Hmac<Sha256> {
+        Hmac::new_from_slice(&self.key).expect("HMAC takes a key of any length")
+    }
+
+    /// The ceremony id for `state`: `<state>.<signature>`, base64url.
+    fn seal(&self, state: DiscoverableAuthentication) -> serde_json::Result<String> {
+        let expires_at = now_ms() + CEREMONY_TTL.as_millis() as i64;
+        let body = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&SignInState { state, expires_at })?);
+        let mut mac = self.mac();
+        mac.update(body.as_bytes());
+        Ok(format!("{body}.{}", URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes())))
+    }
+
+    /// The state of a ceremony this server started that has not expired or
+    /// been finished.
+    fn open(&self, ceremony: &str) -> Result<DiscoverableAuthentication, CeremonyError> {
+        let (body, signature) = ceremony.split_once('.').ok_or(CeremonyError::Unknown)?;
+        let signature = URL_SAFE_NO_PAD.decode(signature).map_err(|_| CeremonyError::Unknown)?;
+        let mut mac = self.mac();
+        mac.update(body.as_bytes());
+        mac.verify_slice(&signature).map_err(|_| CeremonyError::Unknown)?;
+        let json = URL_SAFE_NO_PAD.decode(body).map_err(|_| CeremonyError::Unknown)?;
+        let sealed: SignInState = serde_json::from_slice(&json).map_err(|_| CeremonyError::Unknown)?;
+        let finished = self.finished.lock().contains_key(&secret::token_hash(ceremony));
+        if sealed.expires_at <= now_ms() || finished {
+            return Err(CeremonyError::Unknown);
+        }
+        Ok(sealed.state)
+    }
+
+    /// Records a ceremony as finished; `false` when it was already.
+    fn finish(&self, ceremony: &str) -> bool {
+        let now = now_ms();
+        let mut finished = self.finished.lock();
+        finished.retain(|_, expires| *expires > now);
+        let expires = now + CEREMONY_TTL.as_millis() as i64;
+        finished.insert(secret::token_hash(ceremony), expires).is_none()
+    }
+}
+
 /// Why a ceremony did not complete.
 #[derive(Debug, thiserror::Error)]
 pub enum CeremonyError {
-    #[error("too many passkey requests are open; try again in a few minutes")]
-    Busy,
     #[error("the passkey request expired or was used already; try again")]
     Unknown,
     #[error("the browser's answer could not be read")]
@@ -105,7 +180,7 @@ pub struct Challenge {
 pub struct Passkeys {
     webauthn: Webauthn,
     registrations: Ceremonies<Box<PasskeyRegistration>>,
-    sign_ins: Ceremonies<Box<DiscoverableAuthentication>>,
+    sign_ins: SignIns,
 }
 
 impl Passkeys {
@@ -123,7 +198,7 @@ impl Passkeys {
         let webauthn = WebauthnBuilder::new(&host, &origin)
             .and_then(|b| b.rp_name("RedShell").timeout(CEREMONY_TTL).build())
             .map_err(|err| format!("passkeys: {err}"))?;
-        Ok(Self { webauthn, registrations: Ceremonies::new(4, 256), sign_ins: Ceremonies::new(8, 512) })
+        Ok(Self { webauthn, registrations: Ceremonies::new(4, 256), sign_ins: SignIns::new() })
     }
 
     /// Starts registering a passkey for the user with WebAuthn id `user`,
@@ -135,7 +210,7 @@ impl Passkeys {
         username: &str,
         by: Credential,
         existing: Vec<CredentialID>,
-    ) -> Result<Challenge, StartError> {
+    ) -> anyhow::Result<Challenge> {
         let exclude = (!existing.is_empty()).then_some(existing);
         let (mut options, state) = self.webauthn.start_passkey_registration(user, username, username, exclude)?;
         // Discoverable, so that signing in needs no name.
@@ -143,7 +218,7 @@ impl Passkeys {
             selection.resident_key = Some(ResidentKeyRequirement::Required);
             selection.require_resident_key = true;
         }
-        let id = self.registrations.insert(starter(by), Box::new(state)).ok_or(CeremonyError::Busy)?;
+        let id = self.registrations.insert(starter(by), Box::new(state));
         Ok(Challenge { ceremony: id, options: serde_json::to_value(options)? })
     }
 
@@ -161,14 +236,13 @@ impl Passkeys {
         })
     }
 
-    /// Starts a sign-in with any passkey of this server, for a client at `ip`.
-    pub fn start_sign_in(&self, ip: &str) -> Result<Challenge, StartError> {
+    /// Starts a sign-in with any passkey of this server.
+    pub fn start_sign_in(&self) -> anyhow::Result<Challenge> {
         let (mut options, state) = self.webauthn.start_discoverable_authentication()?;
         // webauthn-rs asks for conditional mediation (autofill); the sign-in button wants the
         // browser's dialog. A client that autofills sets `mediation` itself.
         options.mediation = None;
-        let id = self.sign_ins.insert(ip.to_owned(), Box::new(state)).ok_or(CeremonyError::Busy)?;
-        Ok(Challenge { ceremony: id, options: serde_json::to_value(options)? })
+        Ok(Challenge { ceremony: self.sign_ins.seal(state)?, options: serde_json::to_value(options)? })
     }
 
     /// Reads a sign-in answer: the answer, the WebAuthn id of the user it
@@ -189,53 +263,21 @@ impl Passkeys {
         answer: &PublicKeyCredential,
         passkey: &mut Passkey,
     ) -> Result<bool, CeremonyError> {
-        let Some((state, _)) = self.sign_ins.take(ceremony) else { return Err(CeremonyError::Unknown) };
-        let result = self.webauthn.finish_discoverable_authentication_v2(answer, *state, &*passkey).map_err(|err| {
+        let state = self.sign_ins.open(ceremony)?;
+        let result = self.webauthn.finish_discoverable_authentication_v2(answer, state, &*passkey).map_err(|err| {
             log::info!("passkey sign-in refused: {err}");
             CeremonyError::Rejected
         })?;
+        if !self.sign_ins.finish(ceremony) {
+            return Err(CeremonyError::Unknown);
+        }
         Ok(passkey.update_credential(&result) == Some(true))
-    }
-
-    /// Drops the sign-in ceremony `id` (its answer named no known passkey).
-    pub fn forget(&self, ceremony: &str) {
-        self.sign_ins.take(ceremony);
     }
 }
 
 /// Who started a registration, as ceremonies record it.
 fn starter(credential: Credential) -> String {
     format!("{credential:?}")
-}
-
-/// Why a ceremony could not start.
-#[derive(Debug, thiserror::Error)]
-pub enum StartError {
-    #[error(transparent)]
-    Busy(#[from] CeremonyError),
-    #[error(transparent)]
-    Failed(#[from] anyhow::Error),
-}
-
-impl From<webauthn_rs::prelude::WebauthnError> for StartError {
-    fn from(err: webauthn_rs::prelude::WebauthnError) -> Self {
-        Self::Failed(err.into())
-    }
-}
-
-impl From<serde_json::Error> for StartError {
-    fn from(err: serde_json::Error) -> Self {
-        Self::Failed(err.into())
-    }
-}
-
-impl From<StartError> for AuthError {
-    fn from(err: StartError) -> Self {
-        match err {
-            StartError::Busy(_) => AuthError::RateLimited(Duration::from_secs(60)),
-            StartError::Failed(err) => AuthError::Internal(err),
-        }
-    }
 }
 
 impl Auth {
@@ -248,12 +290,10 @@ impl Auth {
         self.passkeys.is_ok()
     }
 
-    /// Starts a sign-in with any passkey. Throttled like password attempts
-    /// from the same address.
-    pub fn start_passkey_sign_in(&self, client: &Client) -> Result<PasskeyChallenge, AuthError> {
-        let passkeys = self.relying_party()?;
-        self.limiter.check(&ip_key(client), Instant::now()).map_err(AuthError::RateLimited)?;
-        Ok(passkeys.start_sign_in(&client.ip)?.into())
+    /// Starts a sign-in with any passkey. Open to everyone and free: the
+    /// backoff applies when the answer comes.
+    pub fn start_passkey_sign_in(&self) -> Result<PasskeyChallenge, AuthError> {
+        Ok(self.relying_party()?.start_sign_in()?.into())
     }
 
     /// Signs in with a passkey: a cookie, or a device token with a name.
@@ -282,16 +322,9 @@ impl Auth {
 
     /// The user whose stored passkey made the sign-in answer.
     fn check_passkey(&self, passkeys: &Passkeys, req: &PasskeySignInRequest) -> Result<User, PasskeyFailure> {
-        let (answer, user_handle, credential_id) = match passkeys.identify(req.credential.clone()) {
-            Ok(found) => found,
-            Err(err) => {
-                passkeys.forget(&req.ceremony);
-                return Err(err.into());
-            }
-        };
+        let (answer, user_handle, credential_id) = passkeys.identify(req.credential.clone())?;
         let stored = self.store.find_passkey(&credential_id)?;
         let Some(stored) = stored.filter(|s| s.webauthn_id == user_handle.as_bytes()) else {
-            passkeys.forget(&req.ceremony);
             return Err(CeremonyError::Rejected.into());
         };
         let mut passkey: Passkey = serde_json::from_str(&stored.credential).map_err(anyhow::Error::from)?;
@@ -412,25 +445,52 @@ mod tests {
     use super::*;
 
     #[test]
-    fn strangers_hold_few_ceremonies_and_never_registrations() {
+    fn full_ceremonies_make_room_and_sign_ins_store_nothing() {
         let ceremonies = Ceremonies::new(2, 3);
-        let first = ceremonies.insert("a".into(), 1).unwrap();
-        let second = ceremonies.insert("a".into(), 2).unwrap();
-        ceremonies.insert("a".into(), 3).unwrap();
+        let first = ceremonies.insert("a".into(), 1);
+        let second = ceremonies.insert("a".into(), 2);
+        ceremonies.insert("a".into(), 3);
         assert!(ceremonies.take(&first).is_none(), "the starter's oldest made room");
-        ceremonies.insert("b".into(), 4).unwrap();
-        assert!(ceremonies.insert("c".into(), 5).is_none(), "full of others' ceremonies");
-        assert_eq!(ceremonies.take(&second), Some((2, "a".into())));
-        assert!(ceremonies.take(&second).is_none(), "used once");
+        ceremonies.insert("b".into(), 4);
+        ceremonies.insert("c".into(), 5);
+        assert!(ceremonies.take(&second).is_none(), "full: the oldest of anyone's made room");
+        assert_eq!(ceremonies.map.lock().len(), 3);
 
         let passkeys = Passkeys::new(Some("https://box.example")).unwrap();
         let me = Credential::Browser(1);
         let registration = passkeys.start_registration(Uuid::new_v4(), "me", me, Vec::new()).unwrap();
         for _ in 0..600 {
-            let _ = passkeys.start_sign_in("10.0.0.9");
+            passkeys.start_sign_in().unwrap();
         }
+        assert!(passkeys.sign_ins.finished.lock().is_empty());
         let err = passkeys.finish_registration(&registration.ceremony, me, Value::Null).unwrap_err();
         assert!(matches!(err, CeremonyError::Malformed), "a flood of sign-ins left the registration alone");
+    }
+
+    #[test]
+    fn sign_in_ceremonies_are_signed_expire_and_finish_once() {
+        let passkeys = Passkeys::new(Some("https://box.example")).unwrap();
+        let ceremony = passkeys.start_sign_in().unwrap().ceremony;
+        assert!(passkeys.sign_ins.open(&ceremony).is_ok());
+        let (body, signature) = ceremony.split_once('.').unwrap();
+        let mut forged = URL_SAFE_NO_PAD.decode(body).unwrap();
+        forged[10] ^= 1;
+        let forged = format!("{}.{signature}", URL_SAFE_NO_PAD.encode(forged));
+        assert!(passkeys.sign_ins.open(&forged).is_err(), "changed state");
+        let elsewhere = Passkeys::new(Some("https://box.example")).unwrap();
+        assert!(elsewhere.sign_ins.open(&ceremony).is_err(), "another server's (or run's) key");
+
+        let state = passkeys.sign_ins.open(&ceremony).unwrap();
+        let expired = SignInState { state, expires_at: now_ms() - 1 };
+        let body = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&expired).unwrap());
+        let mut mac = passkeys.sign_ins.mac();
+        mac.update(body.as_bytes());
+        let expired = format!("{body}.{}", URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes()));
+        assert!(passkeys.sign_ins.open(&expired).is_err(), "expired");
+
+        assert!(passkeys.sign_ins.finish(&ceremony));
+        assert!(passkeys.sign_ins.open(&ceremony).is_err(), "finished");
+        assert!(!passkeys.sign_ins.finish(&ceremony));
     }
 
     #[test]
@@ -458,7 +518,7 @@ mod tests {
         let err = passkeys.finish_registration(&challenge.ceremony, me, Value::Null).unwrap_err();
         assert!(matches!(err, CeremonyError::Unknown), "the failed attempt used it up");
 
-        let sign_in = passkeys.start_sign_in("10.0.0.1").unwrap();
+        let sign_in = passkeys.start_sign_in().unwrap();
         assert!(sign_in.options.get("mediation").is_none());
         assert_eq!(sign_in.options["publicKey"]["userVerification"], "required");
     }

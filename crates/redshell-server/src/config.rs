@@ -50,6 +50,9 @@ pub struct ServerConfig {
     pub public_origin: Option<String>,
     pub tls: Option<TlsFiles>,
     pub trusted_proxies: Vec<IpAddr>,
+    /// `trusted_proxies` was empty, and loopback is trusted instead: see
+    /// [`Self::from_settings`].
+    pub assumed_local_proxy: bool,
     pub approval_timeout: Duration,
     /// Connection limits of the public listener (not in `config.toml`).
     pub limits: crate::connections::Limits,
@@ -79,6 +82,12 @@ impl ServerConfig {
     }
 
     /// Checks the `[server]` section of `settings`.
+    ///
+    /// A server on loopback, without TLS of its own but with an https
+    /// `public_url`, is behind a TLS proxy on the same machine (Tailscale
+    /// Serve, cloudflared), so every client arrives from loopback. Without
+    /// `trusted_proxies`, loopback is trusted: otherwise the sign-in backoff
+    /// would count all clients as one.
     pub fn from_settings(dir: &Path, settings: Settings) -> anyhow::Result<Self> {
         let s = &settings.server;
         let listen: SocketAddr =
@@ -95,17 +104,23 @@ impl ServerConfig {
             );
         }
         let public_origin = s.public_url.as_deref().map(origin_of).transpose()?;
-        let trusted_proxies = s
+        let mut trusted_proxies: Vec<IpAddr> = s
             .trusted_proxies
             .iter()
             .map(|p| p.parse().with_context(|| format!("server.trusted_proxies: {p:?} is not an IP address")))
             .collect::<anyhow::Result<_>>()?;
+        let proxied = public_origin.as_deref().is_some_and(|o| o.starts_with("https://"));
+        let assumed_local_proxy = proxied && tls.is_none() && listen.ip().is_loopback() && trusted_proxies.is_empty();
+        if assumed_local_proxy {
+            trusted_proxies = vec![IpAddr::from([127, 0, 0, 1]), IpAddr::from(std::net::Ipv6Addr::LOCALHOST)];
+        }
         Ok(Self {
             dir: dir.to_owned(),
             listen,
             public_origin,
             tls,
             trusted_proxies,
+            assumed_local_proxy,
             approval_timeout: Duration::from_secs(s.approval_timeout_secs.max(1)),
             limits: Default::default(),
             settings,
@@ -277,5 +292,18 @@ mod tests {
         let c = config("[server]\npublic_url = \"https://box.ts.net\"\ntrusted_proxies = [\"127.0.0.1\"]\n").unwrap();
         assert_eq!(c.base_url(c.listen), "https://box.ts.net");
         assert!(config("[server]\ntrusted_proxies = [\"proxy\"]\n").is_err());
+    }
+
+    #[test]
+    fn a_local_tls_proxy_is_trusted_when_none_is_named() {
+        let proxied = config("[server]\npublic_url = \"https://box.ts.net\"\n").unwrap();
+        assert!(proxied.assumed_local_proxy);
+        assert_eq!(proxied.trusted_proxies, ["127.0.0.1".parse::<IpAddr>().unwrap(), "::1".parse().unwrap()]);
+        let named = config("[server]\npublic_url = \"https://box.ts.net\"\ntrusted_proxies = [\"10.0.0.2\"]\n");
+        assert_eq!(named.unwrap().trusted_proxies, ["10.0.0.2".parse::<IpAddr>().unwrap()]);
+        for direct in ["", "[server]\npublic_url = \"http://localhost:4747\"\n"] {
+            let direct = config(direct).unwrap();
+            assert!(!direct.assumed_local_proxy && direct.trusted_proxies.is_empty());
+        }
     }
 }

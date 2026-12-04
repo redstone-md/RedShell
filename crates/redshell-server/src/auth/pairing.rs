@@ -12,8 +12,11 @@
 //!    so none waits in memory, and only while the sign-in that approved it
 //!    still holds.
 //!
-//! Requests live in memory for [`PAIRING_TTL`]; at most [`MAX_PENDING`]
-//! wait at once. Starting, polling and typing codes are rate-limited.
+//! Requests live in memory for [`PAIRING_TTL`]. At most [`MAX_PENDING`]
+//! wait at once, and [`MAX_PER_ADDRESS`] from one address: past either, a
+//! new request pushes out the oldest unanswered one (of that address, or
+//! of anyone), so nobody can fill the list for everyone. Starting, polling
+//! and typing codes are rate-limited.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -22,7 +25,7 @@ use parking_lot::Mutex;
 use rand_core::{OsRng, RngCore as _};
 use redshell_protocol::{PairStarted, PairStatus, PairingInfo, User};
 
-use super::{Auth, AuthError, Client, Issued, Principal, device_name, secret};
+use super::{Auth, AuthError, Client, Issued, Principal, address_key, device_name, secret};
 use crate::now_ms;
 use crate::store::{AuditEvent, Credential};
 
@@ -30,6 +33,8 @@ use crate::store::{AuditEvent, Credential};
 pub const PAIRING_TTL: Duration = Duration::from_secs(10 * 60);
 /// Requests waiting at once, from everyone.
 const MAX_PENDING: usize = 64;
+/// Requests waiting at once from one address (an IPv6 /64).
+const MAX_PER_ADDRESS: usize = 4;
 /// Letters and digits of a code: no `0 O 1 I L`, which read alike.
 const ALPHABET: &[u8] = b"23456789ABCDEFGHJKMNPQRSTUVWXYZ";
 /// Characters in a code, without the dash.
@@ -64,6 +69,8 @@ struct Request {
     device_name: String,
     platform: Option<String>,
     ip: String,
+    /// What the request counts against: [`address_key`] of `ip`.
+    address: String,
     created_at: i64,
     expires: Instant,
     stage: Stage,
@@ -114,8 +121,20 @@ impl Pairings {
         let mut requests = self.requests.lock();
         let now = Instant::now();
         requests.retain(|_, r| r.expires > now);
+        let address = address_key(&ip);
+        let oldest_pending = |requests: &HashMap<String, Request>, address: Option<&str>| {
+            let pending =
+                requests.iter().filter(|(_, r)| r.stage == Stage::Pending && address.is_none_or(|a| r.address == a));
+            pending.min_by_key(|(_, r)| r.expires).map(|(id, _)| id.clone())
+        };
+        if requests.values().filter(|r| r.address == address).count() >= MAX_PER_ADDRESS
+            && let Some(id) = oldest_pending(&requests, Some(&address))
+        {
+            requests.remove(&id);
+        }
         if requests.len() >= MAX_PENDING {
-            return Err(PairingError::Full);
+            let id = oldest_pending(&requests, None).ok_or(PairingError::Full)?;
+            requests.remove(&id);
         }
         let code = loop {
             let code = new_code();
@@ -130,6 +149,7 @@ impl Pairings {
             device_name,
             platform,
             ip,
+            address,
             created_at: now_ms(),
             expires: now + PAIRING_TTL,
             stage: Stage::Pending,
@@ -182,7 +202,7 @@ impl Auth {
         platform: Option<&str>,
         client: &Client,
     ) -> Result<PairStarted, AuthError> {
-        let key = format!("pair:{}", client.ip);
+        let key = format!("pair:{}", address_key(&client.ip));
         self.limiter.check(&key, Instant::now()).map_err(AuthError::RateLimited)?;
         let device = device_name(device)?;
         let platform = platform.map(|p| p.trim().chars().take(40).collect::<String>()).filter(|p| !p.is_empty());
@@ -196,7 +216,7 @@ impl Auth {
 
     /// The device polls its request `id` with its secret.
     pub fn poll_pairing(&self, id: &str, poll_secret: &str, client: &Client) -> Result<PairStatus, AuthError> {
-        let key = format!("pair-poll:{}", client.ip);
+        let key = format!("pair-poll:{}", address_key(&client.ip));
         self.limiter.check(&key, Instant::now()).map_err(AuthError::RateLimited)?;
         let Some((stage, device)) = self.pairings.poll(id, poll_secret) else {
             self.limiter.failure(&key, Instant::now());
@@ -220,7 +240,7 @@ impl Auth {
                     return Err(anyhow::anyhow!("pairing issued a cookie").into());
                 };
                 let user = signed_in.user;
-                self.limiter.success(&format!("pair:{}", client.ip));
+                self.limiter.success(&format!("pair:{}", address_key(&client.ip)));
                 let detail = format!("device {device}");
                 self.store.audit(AuditEvent::Paired, Some(user.id), Some(&user.username), Some(&client.ip), &detail);
                 Ok(PairStatus::Approved { user, device_token })
@@ -361,11 +381,33 @@ mod tests {
     }
 
     #[test]
-    fn requests_are_capped() {
+    fn new_requests_push_out_the_oldest_waiting_ones() {
         let pairings = Pairings::default();
-        for _ in 0..MAX_PENDING {
-            pairings.start("d".into(), None, "ip".into()).unwrap();
+        let start = |ip: &str| pairings.start("d".into(), None, ip.into()).unwrap();
+        let first = start("2001:db8::1");
+        for _ in 1..MAX_PER_ADDRESS {
+            start("2001:db8::2");
         }
+        let mine = start("10.0.0.1");
+        start("2001:db8::3");
+        assert_eq!(pairings.find(&first.code, None), Err(PairingError::UnknownCode), "one /64 keeps four");
+        assert!(pairings.find(&mine.code, None).is_ok(), "others' requests stay");
+
+        let approved = start("10.0.0.2");
+        pairings.find(&approved.code, Some(Some(approver()))).unwrap();
+        for i in 0..2 * MAX_PENDING {
+            start(&format!("10.1.{}.{}", i / 250, i % 250));
+        }
+        assert_eq!(pairings.requests.lock().len(), MAX_PENDING);
+        assert!(pairings.find(&mine.code, None).is_err(), "pushed out by newer ones");
+        let kept = pairings.requests.lock().contains_key(&approved.id);
+        assert!(kept, "an approved request waits for its device");
+
+        let mut requests = pairings.requests.lock();
+        for request in requests.values_mut() {
+            request.stage = Stage::Rejected;
+        }
+        drop(requests);
         assert_eq!(pairings.start("d".into(), None, "ip".into()).unwrap_err(), PairingError::Full);
     }
 }

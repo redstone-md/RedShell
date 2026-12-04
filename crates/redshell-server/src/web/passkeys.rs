@@ -16,8 +16,8 @@ use super::auth::signed_in;
 use super::error::{ApiResult, Failure};
 use crate::auth::{Client, Principal};
 
-pub async fn sign_in_options(State(app): State<Shared>, client: Client) -> ApiResult<PasskeyChallenge> {
-    Ok(Json(app.auth.start_passkey_sign_in(&client)?))
+pub async fn sign_in_options(State(app): State<Shared>) -> ApiResult<PasskeyChallenge> {
+    Ok(Json(app.auth.start_passkey_sign_in()?))
 }
 
 pub async fn sign_in(

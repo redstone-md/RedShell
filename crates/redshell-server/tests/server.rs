@@ -544,8 +544,11 @@ async fn passkeys_register_sign_in_and_can_replace_the_password() {
     let replay = h.post("/api/auth/passkey/finish", finish).send().await.unwrap();
     assert_eq!(replay.status(), StatusCode::UNAUTHORIZED, "a ceremony is used once");
 
-    // A browser gets a cookie.
+    // A browser gets a cookie, also after strangers started more sign-ins than the server ever held.
     let begin: Value = h.post("/api/auth/passkey/begin", json!({})).send().await.unwrap().json().await.unwrap();
+    for _ in 0..600 {
+        assert_eq!(h.post("/api/auth/passkey/begin", json!({})).send().await.unwrap().status(), StatusCode::OK);
+    }
     let answer = browser.sign_in_answer(&begin, &credential_id, &handle);
     let res = h
         .post("/api/auth/passkey/finish", json!({"ceremony": begin["ceremony"], "credential": answer}))
