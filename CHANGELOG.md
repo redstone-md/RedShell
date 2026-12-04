@@ -43,6 +43,9 @@ All notable changes to this project are documented here. The format follows
   and Codex report when they finish or wait for input.
 - `redshell-protocol`, the wire types shared by the server, the desktop and (as TypeScript) the
   PWA.
+- RedShell Remote, the installable PWA of `redshell-server` for phones and browsers: an inbox
+  of sessions that need you, full terminals with a composer and a key bar, approval sheets with
+  diffs, new sessions in any folder, and a two-column layout on wide screens.
 - A `[server]` section in `config.toml`, read only by the server.
 
 ## [0.0.2] - 2026-12-01
