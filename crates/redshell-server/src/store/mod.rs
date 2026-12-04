@@ -72,6 +72,8 @@ const MIGRATIONS: &[&str] = &[
         ended_at   INTEGER,
         exit_code  INTEGER
     );",
+    // 2: a readable name for each browser session, from its User-Agent.
+    "ALTER TABLE browser_sessions ADD COLUMN name TEXT NOT NULL DEFAULT 'Browser';",
 ];
 
 /// Thread-safe handle to the database. Queries are short, so callers on

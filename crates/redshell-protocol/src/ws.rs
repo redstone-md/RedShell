@@ -118,9 +118,9 @@ pub enum ServerMessage {
         id: String,
         session: String,
         outcome: ApprovalOutcome,
-        /// Who answered: a device's name, `browser`, or `terminal` when the
-        /// agent went on after an answer in its own dialog. `null` when it
-        /// timed out or the session ended.
+        /// Who answered: a device's name, a browser's name (`Safari on
+        /// iPhone`), or `terminal` when the agent went on after an answer in
+        /// its own dialog. `null` when it timed out or the session ended.
         answered_by: Option<String>,
     },
     Event {

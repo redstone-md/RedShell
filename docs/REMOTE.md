@@ -203,7 +203,9 @@ question prompts), `finished` (with the last message).
 - Tokens are 256-bit random values. The database keeps only their SHA-256.
 - Browsers get a `__Host-redshell-session` cookie (HttpOnly, Secure, SameSite=Strict) that
   lasts 30 days from its last use. Other clients get a named bearer device token. Both are
-  listed under the account and can be revoked; revoking one, signing out and changing the
+  listed under the account, a browser named after its User-Agent (`Safari on iPhone`), with
+  when and from where it was last used (also refreshed hourly while a WebSocket stays open),
+  and can be revoked; revoking one, signing out and changing the
   password (which signs out everything else) close its open WebSockets at once. Changes made
   with the `user` command, and a cookie that expires, close them within 30 seconds.
 - A state-changing request and the WebSocket upgrade are refused when they carry an `Origin`
@@ -278,7 +280,8 @@ Client → server (`ClientMessage`):
 Server → client (`ServerMessage`): `hello` (first, with the user), `attached` (channel, session,
 snapshot), `snapshot` (a resync after the client fell behind), `resized`, `detached`,
 `sessions` / `session_updated` / `session_removed`, `approvals` / `approval_requested` /
-`approval_resolved` (with who answered: a device name, `browser` or `terminal`), `event`
+`approval_resolved` (with who answered: a device's name, a browser's name such as
+`Safari on iPhone`, or `terminal`), `event`
 (approval requested, needs input, finished, notification, bell, exited) and `error`.
 
 On `attached` and `snapshot`, reset the terminal, size it to `snapshot.cols` × `snapshot.rows`

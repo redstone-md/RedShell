@@ -84,6 +84,10 @@ pub struct Device {
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct BrowserSession {
     pub id: i64,
+    /// The browser and system it signed in from (`Safari on iPhone`), as
+    /// its User-Agent said; also who answered an approval from it.
+    #[serde(default)]
+    pub name: String,
     pub created_at: i64,
     pub last_seen_at: i64,
     pub expires_at: i64,

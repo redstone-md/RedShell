@@ -35,8 +35,10 @@ pub struct TokenOwner {
     pub credential: Credential,
     pub user: User,
     pub last_seen_at: i64,
-    /// The device's name; `None` for a browser.
-    pub device_name: Option<String>,
+    /// When a browser session ends; `None` for a device.
+    pub expires_at: Option<i64>,
+    /// The device's name, or the browser's (`Safari on iPhone`).
+    pub name: String,
 }
 
 impl Store {
@@ -47,12 +49,14 @@ impl Store {
         expires_at: i64,
         ip: &str,
         user_agent: Option<&str>,
+        name: &str,
     ) -> anyhow::Result<Credential> {
         self.with(|c| {
             c.execute(
-                "INSERT INTO browser_sessions (user_id, token_hash, created_at, last_seen_at, expires_at, last_ip, user_agent)
-                 VALUES (?1, ?2, ?3, ?3, ?4, ?5, ?6)",
-                params![user_id, token_hash, now_ms(), expires_at, ip, user_agent],
+                "INSERT INTO browser_sessions
+                    (user_id, token_hash, created_at, last_seen_at, expires_at, last_ip, user_agent, name)
+                 VALUES (?1, ?2, ?3, ?3, ?4, ?5, ?6, ?7)",
+                params![user_id, token_hash, now_ms(), expires_at, ip, user_agent, name],
             )?;
             Ok(Credential::Browser(c.last_insert_rowid()))
         })
@@ -71,10 +75,10 @@ impl Store {
 
     /// The owner of a live browser session (`device = false`) or device token.
     pub fn find_token(&self, device: bool, token_hash: &[u8]) -> anyhow::Result<Option<TokenOwner>> {
-        let (table, name, live) =
-            if device { ("devices", "t.name", "1") } else { ("browser_sessions", "NULL", "t.expires_at > ?2") };
+        let (table, expires, live) =
+            if device { ("devices", "NULL", "1") } else { ("browser_sessions", "t.expires_at", "t.expires_at > ?2") };
         let sql = format!(
-            "SELECT t.id, t.last_seen_at, u.id, u.username, u.created_at, {name} FROM {table} t
+            "SELECT t.id, t.last_seen_at, u.id, u.username, u.created_at, t.name, {expires} FROM {table} t
              JOIN users u ON u.id = t.user_id WHERE t.token_hash = ?1 AND {live}"
         );
         self.with(|c| {
@@ -86,7 +90,8 @@ impl Store {
                     credential: if device { Credential::Device(id) } else { Credential::Browser(id) },
                     last_seen_at: r.get(1)?,
                     user: User { id: r.get(2)?, username: r.get(3)?, created_at: r.get(4)? },
-                    device_name: r.get(5)?,
+                    name: r.get(5)?,
+                    expires_at: r.get(6)?,
                 })
             })
             .optional()
@@ -112,12 +117,13 @@ impl Store {
     pub fn browser_sessions(&self, user_id: i64) -> anyhow::Result<Vec<BrowserSession>> {
         self.with(|c| {
             c.prepare(
-                "SELECT id, created_at, last_seen_at, expires_at, last_ip, user_agent FROM browser_sessions
+                "SELECT id, created_at, last_seen_at, expires_at, last_ip, user_agent, name FROM browser_sessions
                  WHERE user_id = ?1 AND expires_at > ?2 ORDER BY last_seen_at DESC",
             )?
             .query_map(params![user_id, now_ms()], |r| {
                 Ok(BrowserSession {
                     id: r.get(0)?,
+                    name: r.get(6)?,
                     created_at: r.get(1)?,
                     last_seen_at: r.get(2)?,
                     expires_at: r.get(3)?,
@@ -198,12 +204,14 @@ mod tests {
     fn tokens_resolve_to_their_owner_until_revoked() {
         let store = Store::in_memory();
         let user = store.create_user("u", "h").unwrap().unwrap();
-        let browser = store.create_browser_session(user.id, b"b", now_ms() + 60_000, "1.2.3.4", None).unwrap();
+        let browser =
+            store.create_browser_session(user.id, b"b", now_ms() + 60_000, "1.2.3.4", None, "Safari").unwrap();
         let device = store.create_device(user.id, "laptop", b"d", "::1").unwrap();
-        store.create_browser_session(user.id, b"old", now_ms() - 1, "1.2.3.4", None).unwrap();
+        store.create_browser_session(user.id, b"old", now_ms() - 1, "1.2.3.4", None, "Safari").unwrap();
 
         assert_eq!(store.find_token(false, b"b").unwrap().unwrap().credential, browser);
         assert_eq!(store.find_token(true, b"d").unwrap().unwrap().user.username, "u");
+        assert_eq!(store.find_token(false, b"b").unwrap().unwrap().name, "Safari");
         assert!(store.find_token(true, b"b").unwrap().is_none(), "a cookie is not a device token");
         assert!(store.find_token(false, b"old").unwrap().is_none(), "expired");
         assert_eq!(store.browser_sessions(user.id).unwrap().len(), 1);

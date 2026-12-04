@@ -3,7 +3,12 @@
 /**
  * A signed-in browser (`GET /api/account/sessions`).
  */
-export type BrowserSession = { id: number, created_at: number, last_seen_at: number, expires_at: number, last_ip: string | null, user_agent: string | null, 
+export type BrowserSession = { id: number, 
+/**
+ * The browser and system it signed in from (`Safari on iPhone`), as
+ * its User-Agent said; also who answered an approval from it.
+ */
+name: string, created_at: number, last_seen_at: number, expires_at: number, last_ip: string | null, user_agent: string | null, 
 /**
  * The browser making this request.
  */

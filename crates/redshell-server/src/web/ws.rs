@@ -115,6 +115,7 @@ impl Connection {
                         this.close().await;
                         break;
                     }
+                    this.app.auth.seen(&mut this.principal, &this.client);
                     let _ = this.out.send(Message::Ping(Default::default())).await;
                 }
             }

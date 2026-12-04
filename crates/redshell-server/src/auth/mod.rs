@@ -4,6 +4,7 @@
 mod limiter;
 pub mod password;
 pub mod secret;
+mod user_agent;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -21,7 +22,8 @@ use limiter::Limiter;
 pub const COOKIE: &str = "__Host-redshell-session";
 /// A browser session lasts this long after it was last used.
 pub const SESSION_TTL: Duration = Duration::from_secs(30 * 24 * 60 * 60);
-/// Use of a credential is written back at most this often.
+/// Use of a credential is written back, and a browser session's expiry
+/// pushed out, at most this often.
 const TOUCH_EVERY_MS: i64 = 60 * 60 * 1000;
 /// How long a setup link works.
 const SETUP_TTL: Duration = Duration::from_secs(30 * 60);
@@ -31,10 +33,13 @@ const SETUP_TTL: Duration = Duration::from_secs(30 * 60);
 pub struct Principal {
     pub user: User,
     pub credential: Credential,
-    /// The device's name, or `browser`: who answered an approval.
+    /// The device's or browser's name (`Safari on iPhone`): who answered an
+    /// approval.
     pub label: String,
     /// The browser session's expiry was pushed out: send the cookie again.
     pub renewed: bool,
+    /// When the credential's use was last recorded.
+    pub seen_at: i64,
 }
 
 /// A credential handed out by sign-in or setup.
@@ -207,7 +212,9 @@ impl Auth {
             }
             None => {
                 let expires = now_ms() + SESSION_TTL.as_millis() as i64;
-                self.store.create_browser_session(user.id, &hash, expires, &client.ip, client.user_agent.as_deref())?;
+                let ua = client.user_agent.as_deref();
+                let name = user_agent::describe(ua);
+                self.store.create_browser_session(user.id, &hash, expires, &client.ip, ua, &name)?;
                 Issued::Cookie(token)
             }
         };
@@ -215,7 +222,9 @@ impl Auth {
     }
 
     /// The user behind a session cookie or a bearer device token. Use is
-    /// recorded (and a browser session extended) at most hourly.
+    /// recorded, and a browser session extended, at most hourly; the two
+    /// are apart because an open WebSocket records use without a cookie
+    /// to renew ([`Self::seen`]).
     pub fn authenticate(&self, cookie: Option<&str>, bearer: Option<&str>, client: &Client) -> Option<Principal> {
         let (device, token) = match (bearer, cookie) {
             (Some(token), _) => (true, token),
@@ -229,19 +238,38 @@ impl Auth {
                 return None;
             }
         };
-        let renewed = now_ms() - owner.last_seen_at >= TOUCH_EVERY_MS;
-        if renewed {
-            let expires = (!device).then(|| now_ms() + SESSION_TTL.as_millis() as i64);
-            if let Err(err) = self.store.touch(owner.credential, &client.ip, expires) {
-                log::error!("recording a sign-in's use: {err:#}");
+        let now = now_ms();
+        let ttl = SESSION_TTL.as_millis() as i64;
+        let extend = owner.expires_at.filter(|expires| now + ttl - expires >= TOUCH_EVERY_MS).map(|_| now + ttl);
+        let due = now - owner.last_seen_at >= TOUCH_EVERY_MS;
+        let mut seen_at = owner.last_seen_at;
+        if due || extend.is_some() {
+            match self.store.touch(owner.credential, &client.ip, extend) {
+                Ok(()) => seen_at = now,
+                Err(err) => log::error!("recording a sign-in's use: {err:#}"),
             }
         }
         Some(Principal {
             user: owner.user,
             credential: owner.credential,
-            label: owner.device_name.unwrap_or_else(|| "browser".into()),
-            renewed: renewed && !device,
+            label: owner.name,
+            renewed: extend.is_some(),
+            seen_at,
         })
+    }
+
+    /// Records that `principal` is still in use (an open WebSocket), at
+    /// most hourly. The expiry of a browser session stays: only a request
+    /// that can renew the cookie pushes it out.
+    pub fn seen(&self, principal: &mut Principal, client: &Client) {
+        let now = now_ms();
+        if now - principal.seen_at < TOUCH_EVERY_MS {
+            return;
+        }
+        match self.store.touch(principal.credential, &client.ip, None) {
+            Ok(()) => principal.seen_at = now,
+            Err(err) => log::error!("recording a sign-in's use: {err:#}"),
+        }
     }
 
     pub fn sign_out(&self, principal: &Principal, client: &Client) -> anyhow::Result<()> {
@@ -360,6 +388,35 @@ mod tests {
 
         auth.sign_out(&principal, &client()).unwrap();
         assert!(auth.authenticate(Some(&cookie), None, &client()).is_none());
+    }
+
+    #[tokio::test]
+    async fn browsers_are_named_and_renewed_hourly() {
+        let auth = auth();
+        auth.store.create_user("me", &password::hash("long password".into()).await.unwrap()).unwrap();
+        let iphone = Client {
+            ip: "10.0.0.1".into(),
+            user_agent: Some("Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) Version/18.1 Safari/604.1".into()),
+        };
+        let req = SignInRequest { username: "me".into(), password: "long password".into(), device_name: None };
+        let Issued::Cookie(cookie) = auth.sign_in(req, &iphone).await.unwrap().issued else { panic!() };
+        let mut principal = auth.authenticate(Some(&cookie), None, &iphone).unwrap();
+        assert_eq!(principal.label, "Safari on iPhone");
+        assert!(!principal.renewed, "a fresh session keeps its cookie");
+        assert_eq!(auth.store.browser_sessions(principal.user.id).unwrap()[0].name, "Safari on iPhone");
+
+        // An open WebSocket records use, without pushing out the expiry.
+        principal.seen_at = 0;
+        let elsewhere = Client { ip: "10.0.0.9".into(), user_agent: None };
+        auth.seen(&mut principal, &elsewhere);
+        assert!(principal.seen_at > 0);
+        let session = &auth.store.browser_sessions(principal.user.id).unwrap()[0];
+        assert_eq!(session.last_ip.as_deref(), Some("10.0.0.9"));
+        // An expiry pushed out over an hour ago is pushed out again, with the cookie.
+        let hours_ago = now_ms() + SESSION_TTL.as_millis() as i64 - 2 * TOUCH_EVERY_MS;
+        auth.store.touch(principal.credential, "10.0.0.1", Some(hours_ago)).unwrap();
+        assert!(auth.authenticate(Some(&cookie), None, &iphone).unwrap().renewed);
+        assert!(!auth.authenticate(Some(&cookie), None, &iphone).unwrap().renewed);
     }
 
     #[tokio::test]
