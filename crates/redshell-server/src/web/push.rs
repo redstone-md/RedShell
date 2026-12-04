@@ -76,9 +76,11 @@ pub async fn test(
     let subscription = app.store.push_subscription(principal.user.id, &req.endpoint)?;
     match app.push.test(subscription.ok_or_else(|| Failure::not_found("push subscription"))?).await {
         Delivery::Sent => Ok(Json(json!({}))),
-        Delivery::Gone => Err(Failure::not_found("push subscription at its push service; subscribe again")),
-        Delivery::Failed(why) => {
-            log::info!("a test push was not delivered: {why}");
+        // A subscription the push service no longer knows is dropped; the answer is the same.
+        failed => {
+            if let Delivery::Failed(why) = failed {
+                log::info!("a test push was not delivered: {why}");
+            }
             Err(Failure::new(ErrorCode::Unavailable, "the push service did not take the test message"))
         }
     }
