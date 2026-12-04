@@ -37,15 +37,20 @@
   --diff-add-fg: #00683d;
   --diff-del-fg: #af2934;
 
-  --scrim-sheet: rgb(10 10 18 / 30%);
-  --scrim-dialog: rgb(10 10 18 / 45%);
+  --scrim-sheet: rgb(23 15 16 / 30%);
+  --scrim-dialog: rgb(23 15 16 / 45%);
   --shadow-sheet: 0 -8px 32px rgb(23 15 16 / 10%);
-  --shadow-menu: 0 8px 24px rgb(23 15 16 / 12%);
+  --shadow-dialog: 0 8px 24px rgb(23 15 16 / 12%);
   --shadow-float: 0 4px 16px rgb(23 15 16 / 12%);
 
   --segment-selected: #fff;
   --segment-selected-border: transparent;
   --segment-selected-shadow: 0 1px 2px rgb(23 15 16 / 10%);
+
+  /* The off switch's thumb: white on light, outlined and lifted so it reads on the track. */
+  --switch-thumb-off: #fff;
+  --switch-thumb-off-border: var(--field-border);
+  --switch-thumb-off-shadow: 0 1px 2px rgb(23 15 16 / 20%);
 
   --dur-press: 100ms;
   --dur-fast: 160ms;
@@ -84,12 +89,17 @@
   --scrim-sheet: rgb(0 0 0 / 55%);
   --scrim-dialog: rgb(0 0 0 / 72%);
   --shadow-sheet: none;
-  --shadow-menu: none;
+  --shadow-dialog: none;
   --shadow-float: 0 8px 24px rgb(0 0 0 / 50%);
 
-  --segment-selected: var(--popover);
+  /* Lighter than the track, so the selection reads as raised rather than pressed in. */
+  --segment-selected: color-mix(in oklch, var(--foreground) 12%, var(--secondary));
   --segment-selected-border: var(--border);
   --segment-selected-shadow: none;
+
+  --switch-thumb-off: var(--muted-foreground);
+  --switch-thumb-off-border: transparent;
+  --switch-thumb-off-shadow: none;
 
   color-scheme: dark;
 }

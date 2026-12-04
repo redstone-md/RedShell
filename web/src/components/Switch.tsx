@@ -11,7 +11,7 @@ type SwitchProps = Omit<ComponentProps<"input">, "type" | "onChange"> & {
 
 /**
  * The switch of §3.2: 51×31 with a 27px thumb; on is a `--foreground` track, off is `--secondary`
- * with a `--field-border` outline. Native where the platform has one.
+ * with a `--field-border` outline and the `--switch-thumb-off` thumb. Native where the platform has one.
  */
 export function Switch({ checked, onCheckedChange, className, ...props }: SwitchProps) {
   if (nativeSwitch) {
@@ -52,7 +52,9 @@ export function Switch({ checked, onCheckedChange, className, ...props }: Switch
         className={cx(
           "absolute top-[2px] left-[2px] size-[27px] rounded-full transition-transform duration-(--dur-fast) ease-out",
           "peer-disabled:opacity-40",
-          checked ? "translate-x-5 bg-background" : "bg-muted-foreground",
+          checked
+            ? "translate-x-5 bg-background"
+            : "border border-(--switch-thumb-off-border) bg-(--switch-thumb-off) shadow-(--switch-thumb-off-shadow)",
         )}
       />
     </span>

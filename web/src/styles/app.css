@@ -5,6 +5,8 @@
 @custom-variant dark (&:where(.dark, .dark *));
 @custom-variant pressed (&:active:not(:disabled));
 @custom-variant wide (@media (min-width: 900px));
+/* A phone in landscape: the approval sheet puts its actions in a column beside the preview. */
+@custom-variant short (@media (max-height: 499px));
 @custom-variant hover (@media (hover: hover) and (pointer: fine) { &:hover:not(:disabled) });
 
 @theme inline {
@@ -41,7 +43,7 @@
   --font-mono: var(--font-mono);
 
   --shadow-sheet: var(--shadow-sheet);
-  --shadow-menu: var(--shadow-menu);
+  --shadow-dialog: var(--shadow-dialog);
   --shadow-float: var(--shadow-float);
 
   --ease-out: var(--ease-out);
