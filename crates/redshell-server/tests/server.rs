@@ -249,8 +249,8 @@ async fn device_tokens_until_revoked() {
 #[tokio::test]
 async fn static_pages_carry_security_headers() {
     let h = Harness::start("").await;
-    for path in ["/", "/sessions/abc"] {
-        let res = h.http.get(h.url(path)).send().await.unwrap();
+    for path in ["/", "/s/abc", "/signin", "/pair", "/settings/passkeys", "/hosts/box.lan"] {
+        let res = h.http.get(h.url(path)).header("accept", "text/html,*/*").send().await.unwrap();
         assert_eq!(res.status(), StatusCode::OK, "{path}");
         let headers = res.headers();
         assert_eq!(headers["x-frame-options"], "DENY");

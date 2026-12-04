@@ -36,17 +36,22 @@ pub fn security_headers(tls: bool) -> Vec<SetResponseHeaderLayer<HeaderValue>> {
         .collect()
 }
 
-/// Serves a file of the PWA; any other path without a file extension gets
-/// `index.html`, so the app's own routes load it.
+/// Serves a file of the PWA. Any other path gets `index.html`, so the
+/// app's own routes (`/s/<id>`, `/hosts/box.lan`) load it: a path without
+/// a file extension, or one a browser navigates to (it accepts HTML). A
+/// missing script or image stays a 404.
 pub async fn serve(method: Method, uri: Uri, headers: HeaderMap) -> Response {
     if method != Method::GET && method != Method::HEAD {
         return StatusCode::METHOD_NOT_ALLOWED.into_response();
     }
     let path = uri.path().trim_start_matches('/');
     let path = if path.is_empty() { "index.html" } else { path };
+    let file_like = path.rsplit('/').next().is_some_and(|name| name.contains('.'));
+    let navigation =
+        headers.get(header::ACCEPT).and_then(|a| a.to_str().ok()).is_some_and(|accept| accept.contains("text/html"));
     match Pwa::get(path) {
         Some(file) => respond(path, file, &headers),
-        None if path.rsplit('/').next().is_some_and(|name| name.contains('.')) => StatusCode::NOT_FOUND.into_response(),
+        None if file_like && !navigation => StatusCode::NOT_FOUND.into_response(),
         None => match Pwa::get("index.html") {
             Some(index) => respond("index.html", index, &headers),
             None => StatusCode::NOT_FOUND.into_response(),
