@@ -58,6 +58,10 @@ All notable changes to this project are documented here. The format follows
   while you are typing into that session.
 - The server's SSH hosts can be listed, added, edited and removed through its API, which
   writes `config.toml` in place and keeps its comments.
+- RedShell Remote signs in with passkeys (also from the username field's autofill), approves or
+  rejects a desktop's pairing code, turns notifications on per browser with a switch for each
+  kind of event, and edits a host's port forwards, agent forwarding and startup command. On a
+  server without an https address it leaves passkeys out and says why.
 - Browser sessions are named after the browser and system they signed in from ("Safari on
   iPhone"), which also says who answered an approval.
 

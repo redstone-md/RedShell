@@ -558,13 +558,14 @@ All sketches are 390×844 and use the 47px top and 34px bottom insets. Heights o
 - **Passkey first.** The passkey button is the only primary, and password sign-in is a secondary button below it. The username field also offers passkey autofill (conditional mediation), so a user who taps the field gets the passkey suggestion from the system.
 - **Errors:** one generic message under the password field, "Username or password is incorrect", for an unknown user and a wrong password alike.
 - **Rate limit:** the message becomes "Too many attempts. Try again in 0:42.", counting down with tabular numbers, and the Sign in button stays disabled until it reaches zero.
-- **Passkey-only accounts:** a password sign-in gets the same generic error. The server never reveals which accounts are passkey-only.
+- **Passkey-only accounts:** the right password gets "This account signs in with a passkey." under the password field; a wrong one gets the same generic error as any other, so strangers learn nothing.
+- **Without passkeys:** a server without an https `public_url` offers none (`ServerInfo.passkeys`). The passkey button, the "or" divider and the autofill go, and Sign in becomes the primary.
 - **Offline:** "Can't reach pi.tail9c2.ts.net. Check that you're on your tailnet or network." with a Retry secondary button, replacing the form.
 - **Wide layout:** a 400px column centred on `--background`. There is no card around it.
 
 ### 4.2 First-run setup
 
-Reached through the one-time `/setup?code=…` link. There are three steps plus a closing screen. The header shows "Step 1 of 3" in footnote muted, and steps advance with the 200ms fade and translate.
+Reached through the one-time `/setup?code=…` link. There are three steps plus a closing screen (two on a server without passkeys, which skips adding one). The header shows "Step 1 of 3" in footnote muted, and steps advance with the 200ms fade and translate.
 
 ```
 ┌──────────────────────────────────────────┐
@@ -610,8 +611,10 @@ Reached through the one-time `/setup?code=…` link. There are three steps plus 
 
 - It reuses sign-in: an unauthenticated visitor signs in first.
 - **Code entry:** the title "Pair a device", then the body "Enter the code shown in RedShell on your computer.", then a single 48px input in `--mono-code`, uppercase, `autocomplete="one-time-code"` and `inputmode="text"`. The code is formatted as `KX7-4MP` while typing.
-- **Approval card:** once a valid code is entered, it shows the device name, the platform and "Requested 2 minutes ago", with a primary "Approve" and a secondary "Cancel".
+- The input takes only the letters codes are made of (no 0, 1, I, L or O).
+- **Approval card:** once a valid code is entered, it shows the device name, the platform and "Requested 2 minutes ago", then "From 100.64.0.2" in mono, with a primary "Approve" and a secondary "Reject". Either answer replaces the page with "MacBook Pro is paired" or "MacBook Pro was turned away" and a Done button.
 - **Expired or unknown code:** the inline error "That code has expired or doesn't exist. Start pairing again on your computer."
+- **Too many wrong codes:** "Too many wrong codes. Try again in 0:42."
 - The code is never pre-filled from the URL.
 
 ### 4.4 Inbox (home)
@@ -817,10 +820,13 @@ Reached from Settings → SSH hosts.
 - **Groups:** named groups first, alphabetically, then "Other", then the hosts imported from `~/.ssh/config`, which are read-only.
 - **Host detail:**
   - the title is the host name, with a primary "Connect" at the top;
-  - then a group of fields: Name, Host, User, Port, Identity file, Jump host and Group;
+  - then a group of fields: Name, Host, User, Port, Identity file, Jump host and Group; an empty Host means the name is a `~/.ssh/config` alias;
+  - then "On connect": a "Forward SSH agent" switch row and a mono "Startup command" field;
+  - then "Port forwards": one two-line row per forward (its label, then `5432 → db.internal:5432` in mono; unlabelled ones show the mono line as the label) and an "Add port forward" row with a plus. The footnote reads "RedShell on your computer runs these as tunnels while it is connected to this host. The server only keeps them.";
   - then "Remove host" (destructive, confirmed) at the bottom;
   - imported hosts show the fields as read-only values and no remove.
-- **Add (+):** the same form with "Save" in the header right as a ghost button, enabled when Name and Host are filled.
+- **Port forward dialog:** a segmented Local / Remote / SOCKS, the port it listens on ("Local port", or "Port on the host" for a remote forward), Destination and Port side by side (not for SOCKS), a footnote saying where connections go, Bind address (placeholder `localhost`), Label, a "Start on connect" switch, then Cancel and Done (enabled once the ports and destination are valid) and, for an existing forward, a destructive "Remove forward".
+- **Add (+):** the same form with "Save" in the header right as a ghost button, enabled when Name is filled and Port, if any, is a port.
 - **Empty:** "No SSH hosts yet" with "Add one here, or add Host entries to ~/.ssh/config on pi." and a primary "Add host".
 
 ### 4.8 Settings
@@ -865,25 +871,27 @@ Reached from Settings → SSH hosts.
 
 **Passkeys:**
 - Two-line rows: the name, then "Added 3 Mar · last used today".
-- Tapping a row opens Rename and Remove. Remove is destructive and confirmed, and is blocked with an explanation when it would remove the last passkey while passkey-only is on.
+- On a server without passkeys the Passkeys row reads "Off", the passkey-only footnote reads "Passkeys need this server at an https address.", and the Passkeys screen says to set `public_url` instead of offering to add one.
+- Tapping a row opens Rename and Remove. Remove is destructive and confirmed, and is blocked with an explanation when it would remove the last passkey while passkey-only is on; should the server refuse it anyway (409), the confirmation shows the same explanation.
 - The primary "Add a passkey" sits at the bottom of the list.
 
 **Password:** current, new and confirm fields, with Save. In passkey-only mode the row shows "Off" and opens an explanation instead.
 
 **Devices:**
-- Two-line rows: the device name ("MacBook Pro · RedShell desktop" or "iPhone · Safari"), then "Last seen 5m ago".
+- Two-line rows: the device name ("MacBook Pro · RedShell desktop", or the server's name for a browser such as "Safari on iPhone"), then "Last seen 5m ago".
 - This device is marked "This device" in `--muted-foreground`.
 - Revoke is a destructive row in the detail view, confirmed.
 - A ghost "Pair a device" link explains `/pair`.
 
 **Notifications:**
 - **State row:**
-  - "On" when push is subscribed;
+  - "On" when the server has this browser's subscription (it drops it when the browser signs out);
   - "Off" with a primary "Turn on notifications" when permission is default;
   - "Blocked" with the footnote "Allow notifications for this site in your browser settings." when permission is denied;
   - "Install first" on iOS Safari outside standalone, with the footnote "On iPhone, notifications work once RedShell is on your Home Screen. Tap Share, then Add to Home Screen."
-- **Event switches** (all on by default): Approvals, Waiting for input, Finished, Failed.
-- A secondary "Send a test notification".
+- **Event switches**, shown while on and kept on the server's subscription for this browser (all on when it subscribes): Approvals, Waiting for input, Finished, Failed, Program notifications.
+- A secondary "Send a test notification" and a ghost "Turn off on this device", while on.
+- **Other browsers:** the account's other subscriptions, named after their push service ("Chrome", "Safari"), with "Since 25 Nov · 3 of 5 kinds". Tapping one asks "Stop notifications to Chrome?" and removes it.
 
 **Sign out:** confirmed with "Sign out of pi?" and the actions Cancel and Sign out (destructive).
 
@@ -891,7 +899,7 @@ Reached from Settings → SSH hosts.
 
 - **Title:** "Claude needs approval", "Codex is waiting for you", "Claude finished" or "aurora failed (exit 1)".
 - **Body:** the detail and the session title: "npm ci · aurora" or "Edit src/lib/feed.ts · aurora".
-- **Grouping:** `tag` is the session id, so a newer event replaces the older one, and `renotify` is true for approvals.
+- **Grouping:** the server's `tag` is the same for every message about a session, so a newer event replaces the older one, and `renotify` is true for approvals and questions. A tap opens `/s/<session>`, or the inbox for a test message.
 - **Action buttons:** none. Approving needs the preview, so tapping opens that session with its sheet.
 - **Icon** is the app icon, and the **badge** is the monochrome glyph (§5).
 - **Text style:** notification text carries no emoji or decoration.
