@@ -612,7 +612,7 @@ impl Workspace {
                 this.on_confirmed(action.clone(), window, cx);
             }
         });
-        self.set_overlay(Overlay::Confirm(dialog), Some(sub), cx);
+        self.set_overlay(Overlay::Confirm(dialog), Some(sub), window, cx);
         true
     }
 

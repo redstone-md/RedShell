@@ -128,11 +128,13 @@ impl PromptDialog {
         cx.emit(event);
     }
 
-    /// Keys while no input has the keyboard (host keys, yes/no).
+    /// Keys while no input has the keyboard: host keys, yes/no, or a secret
+    /// dialog after a click elsewhere in it.
     fn on_key(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let m = ev.keystroke.modifiers;
+        let secret = matches!(self.ask, Ask::Secret { .. });
         match ev.keystroke.key.as_str() {
-            "enter" if m.control || m.platform => self.submit(cx),
+            "enter" if secret || m.control || m.platform => self.submit(cx),
             "enter" | "escape" => cx.emit(PromptEvent::Cancel),
             _ => return,
         }
@@ -144,10 +146,11 @@ impl PromptDialog {
         let t = cx.theme();
         let this = cx.entity().downgrade();
         let remember = remember.map(|on| {
-            let switch = Switch::new("askpass-remember", on).on_toggle(move |on, _, cx| {
+            let switch = Switch::new("askpass-remember", on).on_toggle(move |on, window, cx| {
                 this.update(cx, |this, cx| {
-                    if let Ask::Secret { remember, .. } = &mut this.ask {
+                    if let Ask::Secret { input, remember } = &mut this.ask {
                         *remember = Some(on);
+                        input.read(cx).focus(window);
                     }
                     cx.notify();
                 })

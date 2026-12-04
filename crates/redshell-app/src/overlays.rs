@@ -63,7 +63,7 @@ impl Workspace {
                 }
             }
         });
-        self.set_overlay(Overlay::HostEditor(view), Some(sub), cx);
+        self.set_overlay(Overlay::HostEditor(view), Some(sub), window, cx);
     }
 
     /// Opens a tab connected to SSH host `name`.
@@ -174,7 +174,7 @@ impl Workspace {
             InputEvent::Cancel => this.close_overlay(window, cx),
             _ => {}
         });
-        self.set_overlay(Overlay::Rename(input, tab_id), Some(sub), cx);
+        self.set_overlay(Overlay::Rename(input, tab_id), Some(sub), window, cx);
     }
 
     /// Gives tab `tab_id` the name `title`, or its automatic title back when
@@ -203,14 +203,14 @@ impl Workspace {
             SettingsEvent::ImportTheme => this.import_theme_from_clipboard(cx),
             SettingsEvent::RevealConfig => this.run_command("settings.reveal", window, cx),
         });
-        self.set_overlay(Overlay::Settings(view), Some(sub), cx);
+        self.set_overlay(Overlay::Settings(view), Some(sub), window, cx);
     }
 
     pub(super) fn open_plugin_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let view = cx.new(|cx| PluginList::new(window, cx));
         let sub =
             cx.subscribe_in(&view, window, |this, _, _: &DismissEvent, window, cx| this.close_overlay(window, cx));
-        self.set_overlay(Overlay::Plugins(view), Some(sub), cx);
+        self.set_overlay(Overlay::Plugins(view), Some(sub), window, cx);
     }
 
     /// The tmux / screen session manager. It lists the local sessions as it
@@ -240,6 +240,6 @@ impl Workspace {
             }
             MuxEvent::Close => this.close_overlay(window, cx),
         });
-        self.set_overlay(Overlay::Mux(view), Some(sub), cx);
+        self.set_overlay(Overlay::Mux(view), Some(sub), window, cx);
     }
 }

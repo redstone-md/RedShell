@@ -765,7 +765,7 @@ impl Workspace {
                 },
             }
         });
-        self.set_overlay(Overlay::Confirm(dialog), Some(sub), cx);
+        self.set_overlay(Overlay::Confirm(dialog), Some(sub), window, cx);
     }
 
     /// Every paste (keys, right- and middle-click) ends here: several lines
@@ -1134,9 +1134,20 @@ impl Workspace {
 
     // ----- overlays ----------------------------------------------------------------
 
-    fn set_overlay(&mut self, overlay: Overlay, sub: Option<Subscription>, cx: &mut Context<Self>) {
+    /// Opens `overlay`. One of ssh's questions on screen keeps the keyboard:
+    /// it is drawn above.
+    fn set_overlay(
+        &mut self,
+        overlay: Overlay,
+        sub: Option<Subscription>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.overlay = Some(overlay);
         self.overlay_sub = sub;
+        if self.prompt.is_some() {
+            self.restore_focus(window, cx);
+        }
         cx.notify();
     }
 
@@ -1150,6 +1161,9 @@ impl Workspace {
             cx.refresh_windows();
         }
         self.activate(self.active, window, cx);
+        if self.prompt.is_some() {
+            self.restore_focus(window, cx);
+        }
     }
 
     /// Shows `menu`, replacing any open one, until it is dismissed.
@@ -1189,7 +1203,7 @@ impl Workspace {
             p
         });
         let sub = cx.subscribe_in(&picker, window, Self::on_picker_event);
-        self.set_overlay(Overlay::Picker(picker), Some(sub), cx);
+        self.set_overlay(Overlay::Picker(picker), Some(sub), window, cx);
     }
 
     fn on_picker_event(&mut self, _p: &Entity<Picker>, ev: &PickerEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1496,7 +1510,7 @@ impl Workspace {
             }
             SearchEvent::Dismissed => this.close_overlay(window, cx),
         });
-        self.set_overlay(Overlay::Search(search), Some(sub), cx);
+        self.set_overlay(Overlay::Search(search), Some(sub), window, cx);
     }
 
     fn import_theme_from_clipboard(&mut self, cx: &mut Context<Self>) {
