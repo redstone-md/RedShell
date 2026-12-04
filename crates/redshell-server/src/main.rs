@@ -94,6 +94,7 @@ fn runtime(workers: usize) -> anyhow::Result<tokio::runtime::Runtime> {
 }
 
 fn serve(dir: PathBuf) -> anyhow::Result<()> {
+    return_large_blocks_to_the_os();
     let _ = rustls::crypto::ring::default_provider().install_default();
     let config = ServerConfig::load(&dir)?;
     log::info!("config directory: {}", dir.display());
@@ -107,6 +108,18 @@ fn serve(dir: PathBuf) -> anyhow::Result<()> {
         server.shutdown().await;
         Ok(())
     })
+}
+
+/// Every password check takes 19 MiB for Argon2. glibc raises its mmap
+/// threshold after the first such block is freed and keeps later ones in
+/// the heap, so an idle server would hold ~20 MiB after one sign-in. A fixed
+/// threshold sends blocks of 1 MiB and more back to the OS when freed.
+fn return_large_blocks_to_the_os() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: only tunes the allocator, before any other thread exists.
+    unsafe {
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 1 << 20);
+    }
 }
 
 async fn stop_signal() {
