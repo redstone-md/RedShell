@@ -422,11 +422,12 @@ impl TerminalView {
 
     /// `true` when closing would interrupt a program: anything but an idle
     /// shell. An agent, SSH or editor tab is its program, so it counts while
-    /// it lives; closing a multiplexer tab only detaches, so it never does.
+    /// it lives; closing a multiplexer or server tab only detaches, so it
+    /// never does.
     pub fn has_running_job(&self) -> bool {
         self.is_alive()
             && match self.profile.kind {
-                LaunchKind::Multiplexer => false,
+                LaunchKind::Multiplexer | LaunchKind::Remote => false,
                 _ if is_shell(&self.profile) => self.terminal.as_ref().is_some_and(|t| t.has_foreground_job()),
                 _ => true,
             }

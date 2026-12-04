@@ -25,6 +25,8 @@ impl MuxTarget {
         }
         match profile.kind {
             LaunchKind::Ssh => Self::from_id_part(&profile.id, settings, ssh),
+            // It runs on a RedShell server, which is none of these places.
+            LaunchKind::Remote => None,
             LaunchKind::Shell if is_wsl(&profile.command.program) => {
                 Some(Self::Wsl { distribution: wsl_distribution(&profile.command.args) })
             }

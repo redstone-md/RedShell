@@ -15,7 +15,8 @@ pub struct Work {
     pub tabs: usize,
     /// Live panes whose session ends with them.
     pub sessions: usize,
-    /// Live multiplexer panes: closing only detaches from their session.
+    /// Live multiplexer and server panes: closing only detaches from their
+    /// session.
     pub detached: usize,
     /// Panes in which a program other than an idle shell runs.
     pub programs: usize,
@@ -36,7 +37,7 @@ impl Work {
     /// What closing one tab (or pane) made of `views` would end.
     pub fn of(views: &[Entity<TerminalView>], cx: &App) -> Self {
         let live: Vec<_> = views.iter().map(|v| v.read(cx)).filter(|v| v.is_alive()).collect();
-        let detached = live.iter().filter(|v| v.kind() == LaunchKind::Multiplexer).count();
+        let detached = live.iter().filter(|v| matches!(v.kind(), LaunchKind::Multiplexer | LaunchKind::Remote)).count();
         Self {
             tabs: usize::from(!live.is_empty()),
             sessions: live.len() - detached,
@@ -69,8 +70,8 @@ impl Work {
         }
         match self.detached {
             0 => {}
-            1 => parts.push("A tmux or screen session only detaches and keeps running.".to_owned()),
-            n => parts.push(format!("{n} tmux or screen sessions only detach and keep running.")),
+            1 => parts.push("A tmux, screen or server session only detaches and keeps running.".to_owned()),
+            n => parts.push(format!("{n} tmux, screen or server sessions only detach and keep running.")),
         }
         parts.extend(kept.sentence().map(str::to_owned));
         parts.join(" ")
@@ -139,9 +140,12 @@ mod tests {
         );
         assert_eq!(
             (BUSY + TMUX).summary(Kept::Tabs),
-            "A program is running and will be stopped. 2 sessions will end. A tmux or screen session only \
-             detaches and keeps running. Your tabs come back next time, with their output."
+            "A program is running and will be stopped. 2 sessions will end. A tmux, screen or server session \
+             only detaches and keeps running. Your tabs come back next time, with their output."
         );
-        assert_eq!((TMUX + TMUX).summary(Kept::Nothing), "2 tmux or screen sessions only detach and keep running.");
+        assert_eq!(
+            (TMUX + TMUX).summary(Kept::Nothing),
+            "2 tmux, screen or server sessions only detach and keep running."
+        );
     }
 }

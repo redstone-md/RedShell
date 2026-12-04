@@ -32,6 +32,8 @@ pub struct Settings {
     pub agents: AgentSettings,
     pub plugins: PluginSettings,
     pub updates: UpdateSettings,
+    /// The RedShell servers the desktop connects to.
+    pub remote: RemoteSettings,
     /// `redshell-server` only; the desktop ignores it.
     pub server: ServerSettings,
     /// Keystroke → command id, e.g. `"ctrl-shift-t" = "tab.new"`.
@@ -633,6 +635,24 @@ impl Default for UpdateSettings {
     }
 }
 
+/// The `[remote]` section: the RedShell servers whose sessions the desktop
+/// opens as tabs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct RemoteSettings {
+    pub servers: Vec<RemoteServer>,
+}
+
+/// One `[[remote.servers]]` entry. The device token it signs in with is in
+/// the system keychain, never in this file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct RemoteServer {
+    pub name: String,
+    /// `https://…`, or `http://` to this computer only.
+    pub url: String,
+}
+
 /// The `[server]` section, read by `redshell-server` from its own config
 /// directory. Values stay strings here so a typo never stops the desktop
 /// from loading the file; the server parses and checks them at start.
@@ -763,6 +783,10 @@ import_ssh_config = true
 [updates]
 check = true                     # look for a newer release once a day; nothing is downloaded
 
+# [[remote.servers]]             # RedShell servers; sign in from Settings → Servers
+# name = "Pi"
+# url = "https://box.example.ts.net"
+
 [keybindings]
 # "ctrl-shift-t" = "tab.new"
 
@@ -795,6 +819,14 @@ mod tests {
         assert_eq!(s.server.trusted_proxies, ["127.0.0.1"]);
         assert_eq!(s.server.approval_timeout_secs, 600);
         assert_eq!(Settings::default().server.listen, "127.0.0.1:4747");
+    }
+
+    #[test]
+    fn servers_are_listed_by_name_and_address() {
+        let s =
+            Settings::from_toml("[[remote.servers]]\nname = \"Pi\"\nurl = \"https://pi.example.ts.net\"\n").unwrap();
+        assert_eq!(s.remote.servers, [RemoteServer { name: "Pi".into(), url: "https://pi.example.ts.net".into() }]);
+        assert!(Settings::default().remote.servers.is_empty());
     }
 
     #[test]

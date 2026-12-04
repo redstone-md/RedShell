@@ -75,6 +75,8 @@ pub enum LaunchKind {
     Agent,
     Multiplexer,
     Plugin,
+    /// A session on a RedShell server, attached over the network.
+    Remote,
 }
 
 impl LaunchKind {
@@ -85,6 +87,7 @@ impl LaunchKind {
             Self::Agent => "AI Agent",
             Self::Multiplexer => "Multiplexer",
             Self::Plugin => "Plugin",
+            Self::Remote => "Server",
         }
     }
 }

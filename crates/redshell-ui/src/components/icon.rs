@@ -53,6 +53,7 @@ icons! {
     CircleAlert => "circle-alert",
     ClipboardPaste => "clipboard-paste",
     Close => "x",
+    Cloud => "cloud",
     Columns2 => "columns-2",
     Command => "command",
     Copy => "copy",
@@ -113,6 +114,7 @@ impl From<redshell_core::LaunchKind> for IconName {
             LaunchKind::Agent => Self::Sparkles,
             LaunchKind::Multiplexer => Self::LayoutGrid,
             LaunchKind::Plugin => Self::Puzzle,
+            LaunchKind::Remote => Self::Cloud,
         }
     }
 }
