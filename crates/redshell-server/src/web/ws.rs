@@ -108,6 +108,11 @@ impl Connection {
                     Err(broadcast::error::RecvError::Closed) => break,
                 },
                 _ = ping.tick() => {
+                    // Also catches sign-outs from elsewhere: the `user` CLI, an expired cookie.
+                    if !this.still_signed_in() {
+                        this.close().await;
+                        break;
+                    }
                     let _ = this.out.send(Message::Ping(Default::default())).await;
                 }
             }
@@ -246,6 +251,14 @@ impl Connection {
         if self.events {
             self.send(&ServerMessage::Approvals { approvals: self.app.sessions.ctx().approvals.pending() }).await;
         }
+    }
+
+    fn still_signed_in(&self) -> bool {
+        let principal = &self.principal;
+        self.app.store.credential_live(principal.user.id, principal.credential).unwrap_or_else(|err| {
+            log::error!("checking a sign-in: {err:#}");
+            true
+        })
     }
 
     async fn close(&self) -> bool {

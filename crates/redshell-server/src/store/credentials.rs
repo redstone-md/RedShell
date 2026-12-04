@@ -150,6 +150,22 @@ impl Store {
         })
     }
 
+    /// Whether `credential` still signs `user_id` in (not revoked, not expired).
+    pub fn credential_live(&self, user_id: i64, credential: Credential) -> anyhow::Result<bool> {
+        let sql = format!("SELECT COUNT(*) FROM {} WHERE id = ?1 AND user_id = ?2", credential.table());
+        let (sql, now) = match credential {
+            Credential::Browser(_) => (sql + " AND expires_at > ?3", Some(now_ms())),
+            Credential::Device(_) => (sql, None),
+        };
+        self.with(|c| {
+            let count: i64 = match now {
+                Some(now) => c.query_row(&sql, params![credential.id(), user_id, now], |r| r.get(0))?,
+                None => c.query_row(&sql, params![credential.id(), user_id], |r| r.get(0))?,
+            };
+            Ok(count == 1)
+        })
+    }
+
     /// Signs `user_id` out of one credential; `false` when it is not theirs.
     pub fn revoke(&self, user_id: i64, credential: Credential) -> anyhow::Result<bool> {
         self.with(|c| {
@@ -195,9 +211,12 @@ mod tests {
         store.touch(browser, "5.6.7.8", Some(now_ms() + 120_000)).unwrap();
         assert_eq!(store.browser_sessions(user.id).unwrap()[0].last_ip.as_deref(), Some("5.6.7.8"));
 
+        assert!(store.credential_live(user.id, device).unwrap());
+        assert!(!store.credential_live(user.id + 1, device).unwrap());
         assert!(!store.revoke(user.id + 1, device).unwrap(), "only the owner revokes");
         store.revoke_all_except(user.id, Some(device)).unwrap();
         assert!(store.find_token(false, b"b").unwrap().is_none());
+        assert!(!store.credential_live(user.id, browser).unwrap());
         assert!(store.revoke(user.id, device).unwrap());
         assert!(store.devices(user.id).unwrap().is_empty());
     }
