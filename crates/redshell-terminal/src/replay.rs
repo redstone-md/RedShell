@@ -136,13 +136,19 @@ struct Painter {
 }
 
 impl Painter {
-    fn cell(&mut self, cell: &Cell) {
+    /// Draws the cell at column `col` (0-based) of the current row.
+    fn cell(&mut self, cell: &Cell, col: usize) {
         let pen = Pen::of(cell);
         if pen != self.pen {
             pen.write(&mut self.out);
             self.pen = pen;
         }
         self.out.push(cell.c);
+        if cell.c == '\t' {
+            // A tab keeps '\t' in its first cell and jumps to the next stop;
+            // come back so the cells it skipped are drawn like any other.
+            let _ = write!(self.out, "\x1b[{}G", col + 2);
+        }
         if let Some(zerowidth) = cell.zerowidth() {
             self.out.extend(zerowidth);
         }
@@ -189,7 +195,7 @@ pub(crate) fn build_replay<T>(term: &Term<T>, title: Option<&str>, scrollback: u
         for c in 0..end {
             let cell = &row[Column(c)];
             if !is_spacer(cell) {
-                painter.cell(cell);
+                painter.cell(cell, c);
             }
         }
         if i + 1 < total && !wrapped {
@@ -258,7 +264,7 @@ fn restore_cursor<T>(painter: &mut Painter, term: &Term<T>) {
         let row = &grid[line];
         let col = if row[Column(last)].flags.contains(Flags::WIDE_CHAR_SPACER) { last - 1 } else { last };
         let _ = write!(painter.out, "\x1b[{};{}H", line.0 + 1, col + 1);
-        painter.cell(&row[Column(col)]);
+        painter.cell(&row[Column(col)], col);
     } else {
         let _ = write!(painter.out, "\x1b[{};{}H", line.0 + 1, cursor.point.column.0 + 1);
     }
@@ -365,7 +371,7 @@ mod tests {
         }
         bytes.extend(b"\x1b[1;4:3;38;5;202;48;2;10;20;30mfancy\x1b[0m \x1b[7;9mrev\x1b[0m\r\n");
         bytes.extend("a long line that wraps across rows: 日本語 e\u{301} 0123456789\r\n".as_bytes());
-        bytes.extend(b"\x1b[44m   \x1b[0m trailing bg\r\n\x1b[32;1mpen left on ");
+        bytes.extend(b"\x1b[44m   \x1b[0m trailing bg\r\na\tb\r\n\tindented\tx\r\n\x1b[32;1mpen left on ");
         round_trip(20, 6, &bytes, b"more\r\n\r\nand more text that wraps around\r\n");
     }
 
