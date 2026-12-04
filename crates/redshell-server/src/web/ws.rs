@@ -31,7 +31,7 @@ use super::error::Failure;
 use super::sessions::answer_approval;
 use crate::auth::{Client, Principal};
 use crate::bus::BusEvent;
-use crate::sessions::{Feed, Session};
+use crate::sessions::{Feed, Session, session_name};
 
 /// Largest message a client may send.
 const MAX_MESSAGE: usize = 1 << 20;
@@ -173,6 +173,7 @@ impl Connection {
             }
             ClientMessage::Input { channel, data } => self.input(channel, data.into_bytes())?,
             ClientMessage::Rename { session, name } => {
+                let name = session_name(name).map_err(Failure::bad_request)?;
                 self.app.sessions.get(&session).ok_or_else(|| Failure::not_found("session"))?.rename(name);
             }
             ClientMessage::Subscribe { sessions, events } => {

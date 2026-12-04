@@ -14,6 +14,7 @@ mod sessions;
 mod users;
 
 use std::path::Path;
+use std::sync::atomic::AtomicI64;
 
 use anyhow::Context as _;
 use parking_lot::Mutex;
@@ -160,6 +161,8 @@ const MIGRATIONS: &[&str] = &[
 /// async tasks run them inline.
 pub struct Store {
     conn: Mutex<Connection>,
+    /// When the audit log was last pruned (Unix ms).
+    audit_pruned_at: AtomicI64,
 }
 
 impl Store {
@@ -179,7 +182,7 @@ impl Store {
         conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
         migrate(&mut conn)?;
         conn.pragma_update(None, "foreign_keys", true)?;
-        Ok(Self { conn: Mutex::new(conn) })
+        Ok(Self { conn: Mutex::new(conn), audit_pruned_at: AtomicI64::new(0) })
     }
 
     fn with<R>(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<R>) -> anyhow::Result<R> {

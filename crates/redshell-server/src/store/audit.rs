@@ -1,12 +1,17 @@
 //! Security-relevant events: sign-ins, failures, revocations, approvals.
 
+use std::sync::atomic::Ordering;
+
 use rusqlite::params;
 
 use super::Store;
 use crate::now_ms;
 
-/// Entries older than this are dropped when the server starts.
+/// Entries older than this are dropped when the server starts, and then
+/// with the first entry written each day.
 const RETAIN_MS: i64 = 180 * 24 * 60 * 60 * 1000;
+/// How often writing an entry prunes the log.
+const PRUNE_EVERY_MS: i64 = 24 * 60 * 60 * 1000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuditEvent {
@@ -79,10 +84,20 @@ impl Store {
         if let Err(err) = result {
             log::error!("audit log: {err:#}");
         }
+        let now = now_ms();
+        let last = self.audit_pruned_at.load(Ordering::Relaxed);
+        if now - last >= PRUNE_EVERY_MS
+            && self.audit_pruned_at.compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed).is_ok()
+            && let Err(err) = self.prune_audit_log()
+        {
+            log::error!("pruning the audit log: {err:#}");
+        }
     }
 
     pub fn prune_audit_log(&self) -> anyhow::Result<()> {
-        self.with(|c| c.execute("DELETE FROM audit_log WHERE at < ?1", [now_ms() - RETAIN_MS]).map(drop))
+        let now = now_ms();
+        self.audit_pruned_at.store(now, Ordering::Relaxed);
+        self.with(|c| c.execute("DELETE FROM audit_log WHERE at < ?1", [now - RETAIN_MS]).map(drop))
     }
 
     #[cfg(test)]
@@ -93,5 +108,24 @@ impl Store {
                 .collect()
         })
         .unwrap()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn writing_prunes_old_entries_once_a_day() {
+        let store = Store::in_memory();
+        let old = |store: &Store| {
+            store.with(|c| c.execute("INSERT INTO audit_log (at, event) VALUES (1, 'sign_in')", [])).unwrap();
+        };
+        old(&store);
+        store.audit(AuditEvent::SignIn, None, None, None, "");
+        assert_eq!(store.audit_events().len(), 1, "the old entry went");
+        old(&store);
+        store.audit(AuditEvent::SignIn, None, None, None, "");
+        assert_eq!(store.audit_events().len(), 3, "not again the same day");
     }
 }

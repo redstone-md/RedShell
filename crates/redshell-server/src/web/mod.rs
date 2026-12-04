@@ -17,6 +17,7 @@ mod ws;
 use std::sync::Arc;
 
 use axum::Router;
+use axum::extract::DefaultBodyLimit;
 use axum::middleware::from_fn_with_state;
 use axum::routing::{delete, get, patch, post, put};
 
@@ -42,6 +43,13 @@ pub struct AppState {
 
 pub type Shared = Arc<AppState>;
 
+/// Largest body of a request that needs no sign-in: names, a password, a
+/// passkey's answer.
+const OPEN_BODY_LIMIT: usize = 16 << 10;
+/// Largest body of a signed-in request; a passkey registration with its
+/// attestation is the biggest.
+const BODY_LIMIT: usize = 64 << 10;
+
 pub fn router(app: Shared) -> Router {
     let open = Router::new()
         .route("/auth/info", get(auth::info))
@@ -51,7 +59,8 @@ pub fn router(app: Shared) -> Router {
         .route("/auth/passkey/finish", post(passkeys::sign_in))
         .route("/pair", post(pairing::start))
         // A request id (the device polling) or a code (a signed-in browser): see `pairing::show`.
-        .route("/pair/{key}", get(pairing::show));
+        .route("/pair/{key}", get(pairing::show))
+        .layer(DefaultBodyLimit::max(OPEN_BODY_LIMIT));
     let signed_in = Router::new()
         .route("/auth/sign-out", post(auth::sign_out))
         .route("/auth/me", get(auth::me))
@@ -83,6 +92,7 @@ pub fn router(app: Shared) -> Router {
         .route("/hosts", get(hosts::list).post(hosts::create))
         .route("/hosts/{name}", put(hosts::replace).delete(hosts::remove))
         .route("/ws", get(ws::upgrade))
+        .layer(DefaultBodyLimit::max(BODY_LIMIT))
         .route_layer(from_fn_with_state(app.clone(), guard::require_auth));
     let api = open
         .merge(signed_in)

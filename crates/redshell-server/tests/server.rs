@@ -313,6 +313,30 @@ async fn an_https_public_url_is_the_only_browser_origin_and_gets_hsts() {
 }
 
 #[tokio::test]
+async fn oversized_input_is_refused_before_it_is_recorded() {
+    let h = Harness::start("").await;
+    h.setup().await;
+    let long_name = h.post("/api/auth/sign-in", json!({"username": "x".repeat(65), "password": "wrong password"}));
+    let res = long_name.send().await.unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    let huge = json!({"username": "me", "password": "p".repeat(17 << 10)});
+    assert_eq!(h.post("/api/auth/sign-in", huge).send().await.unwrap().status(), StatusCode::PAYLOAD_TOO_LARGE);
+    let pair = json!({"device_name": "d".repeat(17 << 10)});
+    assert_eq!(h.post("/api/pair", pair).send().await.unwrap().status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+    let token = h.device_token().await;
+    let host = json!({"name": "box", "host": "box.lan", "startup_command": "x".repeat(65 << 10)});
+    let res = h.http.post(h.url("/api/hosts")).bearer_auth(&token).json(&host).send().await.unwrap();
+    assert_eq!(res.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    let host = json!({"name": "box", "host": "box.lan", "startup_command": "x".repeat(5000)});
+    let res = h.http.post(h.url("/api/hosts")).bearer_auth(&token).json(&host).send().await.unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    let long = json!({"command": ["true"], "name": "n".repeat(101)});
+    let res = h.http.post(h.url("/api/sessions")).bearer_auth(&token).json(&long).send().await.unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST, "a session name has at most 100 characters");
+}
+
+#[tokio::test]
 async fn device_tokens_until_revoked() {
     let h = Harness::start("").await;
     h.setup().await;

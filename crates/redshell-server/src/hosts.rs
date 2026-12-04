@@ -12,7 +12,7 @@
 use redshell_core::settings::ssh::{self, Replacing};
 pub use redshell_core::settings::ssh_wire::from_wire;
 use redshell_core::settings::ssh_wire::to_wire;
-use redshell_core::settings::{SshHost, SshSettings};
+use redshell_core::settings::{PortForward, SshHost, SshSettings};
 use redshell_protocol::{self as wire, HostOrigin};
 use redshell_remote::ssh_config;
 
@@ -26,6 +26,8 @@ pub enum HostError {
     Imported(String),
     #[error("no host is named {0:?}")]
     NotFound(String),
+    #[error("{0} is too long")]
+    TooLong(&'static str),
 }
 
 /// The saved hosts and the `~/.ssh/config` hosts not saved over.
@@ -72,6 +74,9 @@ impl<'a> HostBook<'a> {
             (None, Some(i)) => Replacing::Saved(&self.ssh.hosts[i].name),
             (None, None) => Replacing::Nothing,
         };
+        if let Some(field) = oversized(&host) {
+            return Err(HostError::TooLong(field));
+        }
         if let Some(error) = ssh::validate(&host, replacing, &self.ssh.hosts, &self.aliases).into_iter().next() {
             return Err(error.into());
         }
@@ -107,9 +112,37 @@ impl<'a> HostBook<'a> {
     }
 }
 
+/// The first field of `host` longer than a host is given: names and
+/// addresses take 255 characters, paths, arguments and the startup command
+/// 4096, and lists 64 entries.
+fn oversized(host: &SshHost) -> Option<&'static str> {
+    const SHORT: usize = 255;
+    const LONG: usize = 4096;
+    const ENTRIES: usize = 64;
+    let over = |text: &str, max: usize| text.chars().count() > max;
+    let opt = |text: &Option<String>, max: usize| text.as_deref().is_some_and(|t| over(t, max));
+    let list = |items: &[String], max: usize| items.len() > ENTRIES || items.iter().any(|t| over(t, max));
+    let forward = |f: &PortForward| opt(&f.bind_address, SHORT) || opt(&f.target_host, SHORT) || opt(&f.label, SHORT);
+    [
+        ("the name", over(&host.name, SHORT)),
+        ("the address", over(&host.host, SHORT)),
+        ("the user", opt(&host.user, SHORT)),
+        ("the identity file", host.identity_file.as_ref().is_some_and(|p| p.as_os_str().len() > LONG)),
+        ("the jump host", opt(&host.jump_host, SHORT)),
+        ("the list of extra arguments", list(&host.extra_args, LONG)),
+        ("the session to attach", opt(&host.attach_session, SHORT)),
+        ("the group", opt(&host.group, SHORT)),
+        ("the list of tags", list(&host.tags, SHORT)),
+        ("the startup command", opt(&host.startup_command, LONG)),
+        ("the list of port forwards", host.forwards.len() > ENTRIES || host.forwards.iter().any(forward)),
+    ]
+    .into_iter()
+    .find_map(|(field, too_long)| too_long.then_some(field))
+}
+
 #[cfg(test)]
 mod tests {
-    use redshell_core::settings::{ForwardKind, PortForward};
+    use redshell_core::settings::ForwardKind;
 
     use super::*;
 
@@ -130,6 +163,11 @@ mod tests {
         assert_eq!(refused(host("a", "x")), ssh::HostError::NameTaken.into());
         assert_eq!(refused(host("-oProxyCommand=x", "x")), ssh::HostError::NameStartsWithDash.into());
         assert_eq!(refused(host("b", "")), ssh::HostError::AddressMissing.into());
+        assert_eq!(refused(host(&"b".repeat(256), "x")), HostError::TooLong("the name"));
+        let args = SshHost { extra_args: vec!["-v".into(); 65], ..host("b", "b.lan") };
+        assert_eq!(refused(args), HostError::TooLong("the list of extra arguments"));
+        let startup = SshHost { startup_command: Some("x".repeat(4097)), ..host("b", "b.lan") };
+        assert_eq!(refused(startup), HostError::TooLong("the startup command"));
 
         let mut book = book_of(&mut ssh);
         book.save(Some("a"), host("a", "new.lan")).unwrap();

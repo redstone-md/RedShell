@@ -33,6 +33,20 @@ const ACTIVITY_DEBOUNCE: Duration = Duration::from_secs(1);
 const BELL_QUIET: Duration = Duration::from_secs(2);
 /// Input chunks waiting for a program that does not read.
 const INPUT_QUEUE: usize = 1024;
+/// Longest session name.
+const MAX_NAME: usize = 100;
+
+/// A session name as given, trimmed; empty means none. Refused past
+/// [`MAX_NAME`] characters or with control characters.
+pub fn session_name(name: Option<String>) -> Result<Option<String>, String> {
+    let name = name.map(|n| n.trim().to_owned()).filter(|n| !n.is_empty());
+    match name {
+        Some(n) if n.chars().count() > MAX_NAME || n.chars().any(char::is_control) => {
+            Err(format!("a session name has at most {MAX_NAME} characters and no control characters"))
+        }
+        name => Ok(name),
+    }
+}
 
 /// A session's hook credentials and the files that carry them.
 pub struct AgentHook {
@@ -253,8 +267,9 @@ impl Session {
         self.changed();
     }
 
+    /// Names the session; `name` went through [`session_name`].
     pub fn rename(&self, name: Option<String>) {
-        self.state.lock().name = name.map(|n| truncate(n.trim(), 100)).filter(|n| !n.is_empty());
+        self.state.lock().name = name;
         self.changed();
     }
 

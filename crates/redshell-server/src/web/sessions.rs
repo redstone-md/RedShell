@@ -12,7 +12,7 @@ use super::Shared;
 use super::error::{ApiResult, Failure};
 use crate::agents::Answer;
 use crate::auth::{Client, Principal};
-use crate::sessions::launch;
+use crate::sessions::{launch, session_name};
 use crate::store::AuditEvent;
 
 /// Most folders one listing returns.
@@ -45,7 +45,7 @@ pub async fn rename(
     Json(req): Json<RenameSessionRequest>,
 ) -> ApiResult<SessionInfo> {
     let session = app.sessions.get(&id).ok_or_else(|| Failure::not_found("session"))?;
-    session.rename(req.name);
+    session.rename(session_name(req.name).map_err(Failure::bad_request)?);
     Ok(Json(session.info()))
 }
 

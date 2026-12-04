@@ -15,7 +15,7 @@ use parking_lot::RwLock;
 use redshell_protocol::{CreateSessionRequest, EventKind, SessionInfo, SessionKind, User};
 
 pub use output::Feed;
-pub use session::{AgentHook, Session};
+pub use session::{AgentHook, Session, session_name};
 
 use crate::agents::{self, Approvals};
 use crate::bus::{Bus, BusEvent};
@@ -69,6 +69,7 @@ impl Sessions {
     }
 
     pub fn create(&self, req: CreateSessionRequest, user: &User) -> Result<SessionInfo, CreateError> {
+        let name = session_name(req.name.clone()).map_err(CreateError::BadRequest)?;
         let mut launch =
             launch::resolve(&req, &self.ctx.settings.get(), &self.ctx.config_dir).map_err(CreateError::BadRequest)?;
         let id = uuid::Uuid::new_v4().to_string();
@@ -79,8 +80,8 @@ impl Sessions {
             Ok(session) => session,
             Err(err) => return Err(CreateError::BadRequest(format!("{err:#}"))),
         };
-        if let Some(name) = req.name {
-            session.rename(Some(name));
+        if name.is_some() {
+            session.rename(name);
         }
         let launch = &session.launch;
         let kind = match launch.kind {

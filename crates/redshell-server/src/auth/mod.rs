@@ -32,6 +32,11 @@ pub const SESSION_TTL: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 const TOUCH_EVERY_MS: i64 = 60 * 60 * 1000;
 /// How long a setup link works.
 const SETUP_TTL: Duration = Duration::from_secs(30 * 60);
+/// Longest user name, also for a sign-in: a longer one is refused before
+/// it reaches the log, the backoff or the audit log.
+const MAX_USERNAME: usize = 64;
+/// Throttled sign-ins are logged at most this often.
+const THROTTLE_LOG_EVERY: Duration = Duration::from_secs(60);
 
 /// A signed-in request's user and credential.
 #[derive(Debug, Clone)]
@@ -121,6 +126,31 @@ pub struct Auth {
     pairings: Pairings,
     /// The WebAuthn relying party, or why passkeys are off.
     passkeys: Result<Passkeys, String>,
+    throttle_log: ThrottleLog,
+}
+
+/// Logs throttled sign-ins at most once every [`THROTTLE_LOG_EVERY`], with
+/// how many went unlogged in between: they are free to make, so a flood of
+/// them must not flood the log.
+#[derive(Default)]
+struct ThrottleLog(Mutex<(Option<Instant>, u64)>);
+
+impl ThrottleLog {
+    fn throttled(&self, username: &str, ip: &str, key: &str) {
+        let mut state = self.0.lock();
+        let (last, unlogged) = &mut *state;
+        let now = Instant::now();
+        if last.is_some_and(|at| now.duration_since(at) < THROTTLE_LOG_EVERY) {
+            *unlogged += 1;
+            return;
+        }
+        let more = match std::mem::take(unlogged) {
+            0 => String::new(),
+            n => format!(", and {n} more since the last report"),
+        };
+        *last = Some(now);
+        log::warn!("sign-in as {username:?} from {ip} throttled ({key}){more}");
+    }
 }
 
 impl Auth {
@@ -135,6 +165,7 @@ impl Auth {
             password_checks: tokio::sync::Semaphore::new(1),
             pairings: Pairings::default(),
             passkeys: Passkeys::new(public_origin),
+            throttle_log: ThrottleLog::default(),
         }
     }
 
@@ -198,13 +229,16 @@ impl Auth {
     /// Password sign-in. Unknown users and wrong passwords fail alike, in
     /// time too; repeated failures are throttled per IP and per name.
     pub async fn sign_in(&self, req: SignInRequest, client: &Client) -> Result<SignedIn, AuthError> {
+        if req.username.chars().count() > MAX_USERNAME {
+            return Err(username_rule());
+        }
         let _turn = self.password_checks.acquire().await.map_err(anyhow::Error::from)?;
         let now = Instant::now();
         let keys = [ip_key(client), format!("user:{}", req.username.to_lowercase())];
         for key in &keys {
             if let Err(wait) = self.limiter.check(key, now) {
-                // Logged, not audited: throttled attempts are free to make.
-                log::warn!("sign-in as {:?} from {} throttled ({key})", req.username, client.ip);
+                // Logged (sparingly), not audited: throttled attempts are free to make.
+                self.throttle_log.throttled(&req.username, &client.ip, key);
                 return Err(AuthError::RateLimited(wait));
             }
         }
@@ -381,15 +415,15 @@ fn device_name(name: &str) -> Result<String, AuthError> {
     }
 }
 
-/// Names have 1 to 64 letters, digits and `. _ - @`.
+/// Names have 1 to [`MAX_USERNAME`] letters, digits and `. _ - @`.
 fn check_username(name: &str) -> Result<(), AuthError> {
-    let ok = (1..=64).contains(&name.chars().count())
+    let ok = (1..=MAX_USERNAME).contains(&name.chars().count())
         && name.chars().all(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '-' | '@'));
-    if ok {
-        Ok(())
-    } else {
-        Err(AuthError::BadRequest("a name has 1 to 64 letters, digits, '.', '_', '-' or '@'".into()))
-    }
+    if ok { Ok(()) } else { Err(username_rule()) }
+}
+
+fn username_rule() -> AuthError {
+    AuthError::BadRequest(format!("a name has 1 to {MAX_USERNAME} letters, digits, '.', '_', '-' or '@'"))
 }
 
 /// Validation shared with the `user` CLI.
@@ -482,6 +516,18 @@ mod tests {
         assert!(matches!(auth.sign_in(attempt("ghost"), &elsewhere).await, Err(AuthError::InvalidCredentials)));
         let events = auth.store.audit_events();
         assert_eq!(events.iter().filter(|(e, _)| e == "sign_in_failed").count(), 4);
+    }
+
+    #[tokio::test]
+    async fn overlong_names_are_refused_before_anything_records_them() {
+        let auth = auth();
+        let req = SignInRequest { username: "x".repeat(65), password: "guess".into(), device_name: None };
+        for _ in 0..5 {
+            assert!(matches!(auth.sign_in(req.clone(), &client()).await, Err(AuthError::BadRequest(_))));
+        }
+        assert!(auth.store.audit_events().is_empty());
+        let ok = SignInRequest { username: "x".repeat(64), ..req };
+        assert!(matches!(auth.sign_in(ok, &client()).await, Err(AuthError::InvalidCredentials)), "not throttled");
     }
 
     #[tokio::test]
