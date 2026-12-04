@@ -29,7 +29,7 @@ pub async fn create(
     Json(host): Json<SshHost>,
 ) -> Result<(StatusCode, Json<SshHost>), Failure> {
     let saved = edit(&app, move |book| book.save(None, hosts::from_wire(host))).await?;
-    audit(&app, &principal, &client, AuditEvent::HostSaved, &saved.name);
+    audit(&app, &principal, &client, AuditEvent::HostSaved, &saved_detail(&saved));
     Ok((StatusCode::CREATED, Json(saved)))
 }
 
@@ -43,7 +43,7 @@ pub async fn replace(
     Json(host): Json<SshHost>,
 ) -> ApiResult<SshHost> {
     let saved = edit(&app, move |book| book.save(Some(&name), hosts::from_wire(host))).await?;
-    audit(&app, &principal, &client, AuditEvent::HostSaved, &saved.name);
+    audit(&app, &principal, &client, AuditEvent::HostSaved, &saved_detail(&saved));
     Ok(Json(saved))
 }
 
@@ -68,6 +68,19 @@ async fn edit<R: Send + 'static>(
     let ctx = app.sessions.ctx().clone();
     let edited = tokio::task::spawn_blocking(move || ctx.settings.edit(|s| change(&mut HostBook::load(&mut s.ssh))));
     Ok(edited.await.map_err(anyhow::Error::from)??)
+}
+
+/// A saved host for the audit log: its name, and the fields that run
+/// commands on connect (extra ssh arguments, the startup command) in full.
+fn saved_detail(host: &SshHost) -> String {
+    let mut detail = host.name.clone();
+    if !host.extra_args.is_empty() {
+        detail.push_str(&format!("; extra_args: {:?}", host.extra_args));
+    }
+    if let Some(command) = &host.startup_command {
+        detail.push_str(&format!("; startup_command: {command:?}"));
+    }
+    detail
 }
 
 fn audit(app: &Shared, principal: &Principal, client: &Client, event: AuditEvent, host: &str) {
