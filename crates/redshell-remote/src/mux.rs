@@ -531,8 +531,7 @@ mod tests {
     fn hosts_are_polled_only_while_in_use_and_wsl_never() {
         assert_eq!(MuxTarget::Local.poll_interval(false), Some(Duration::from_secs(10)));
         assert_eq!(MuxTarget::Wsl { distribution: None }.poll_interval(true), None);
-        let ssh =
-            SshProfile { host: Default::default(), program: "ssh".into(), keep_alive_secs: 0, from_config: false };
+        let ssh = SshProfile { program: "ssh".into(), ..Default::default() };
         let remote = MuxTarget::Remote(Box::new(ssh));
         assert_eq!(remote.poll_interval(true), Some(Duration::from_secs(60)));
         assert_eq!(remote.poll_interval(false), None);
@@ -610,8 +609,7 @@ mod tests {
 
     #[test]
     fn a_snapshot_is_one_ssh_command() {
-        let ssh =
-            SshProfile { host: Default::default(), program: "ssh".into(), keep_alive_secs: 0, from_config: false };
+        let ssh = SshProfile { program: "ssh".into(), ..Default::default() };
         let spec = MuxTarget::Remote(Box::new(ssh)).batch(Tmux.list_all());
         let remote = spec.args.last().unwrap();
         assert!(remote.starts_with("tmux list-sessions -F 'S|:|#{session_id}"), "{remote}");

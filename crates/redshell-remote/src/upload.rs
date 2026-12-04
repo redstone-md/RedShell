@@ -225,7 +225,7 @@ mod tests {
     fn ssh_upload_runs_a_fixed_script_in_batch_mode() {
         let host =
             SshHost { name: "box".into(), host: "box.example.com".into(), port: Some(2222), ..Default::default() };
-        let ssh = SshProfile { host, program: "ssh".into(), keep_alive_secs: 0, from_config: false };
+        let ssh = SshProfile { host, program: "ssh".into(), ..Default::default() };
         let spec = upload_command(&MuxTarget::Remote(Box::new(ssh)), "20261201-093012-1a2b3c4d.png");
         assert_eq!(spec.program, "ssh");
         let (remote, options) = spec.args.split_last().unwrap();

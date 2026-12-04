@@ -11,26 +11,49 @@ use redshell_core::{CommandSpec, LaunchKind, LaunchProfile, LaunchProvider, Laun
 use crate::mux::{Multiplexer, mux_for};
 use crate::ssh_config;
 
+/// Where a host's settings come from, which decides how ssh is pointed at it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HostOrigin {
+    /// A RedShell host with an address of its own: ssh gets every field.
+    #[default]
+    Settings,
+    /// A RedShell host named after a `~/.ssh/config` alias (or without an
+    /// address): ssh resolves the alias, and the fields set in RedShell are
+    /// passed on top of it (the command line wins over the config file).
+    Alias,
+    /// Only listed in `~/.ssh/config`: ssh resolves everything, the fields
+    /// read from the file are shown but not passed.
+    Imported,
+}
+
 /// One SSH destination.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct SshProfile {
     pub host: SshHost,
     pub program: String,
     pub keep_alive_secs: u32,
-    /// Imported from `~/.ssh/config` (connect by alias, let ssh resolve it).
-    pub from_config: bool,
+    pub origin: HostOrigin,
 }
 
 impl SshProfile {
+    /// Whether ssh is given the host's name and resolves it from its config.
+    pub fn connects_by_alias(&self) -> bool {
+        self.origin != HostOrigin::Settings
+    }
+
     /// `ssh` arguments up to and including the destination.
     pub fn base_args(&self, batch: bool) -> Vec<String> {
         let h = &self.host;
         let mut args = Vec::new();
-        if let Some(port) = h.port.filter(|_| !self.from_config) {
+        let explicit = self.origin != HostOrigin::Imported;
+        if let Some(port) = h.port.filter(|_| explicit) {
             args.extend(["-p".into(), port.to_string()]);
         }
-        if let Some(user) = h.user.as_ref().filter(|_| !self.from_config) {
+        if let Some(user) = h.user.as_ref().filter(|_| explicit) {
             args.extend(["-l".into(), user.clone()]);
+        }
+        if self.origin == HostOrigin::Alias && !h.host.is_empty() {
+            args.extend(["-o".into(), format!("HostName={}", h.host)]);
         }
         if let Some(id) = &h.identity_file {
             args.extend(["-i".into(), id.display().to_string()]);
@@ -45,7 +68,7 @@ impl SshProfile {
             args.extend(["-o".into(), "BatchMode=yes".into(), "-o".into(), "ConnectTimeout=6".into()]);
         }
         args.extend(h.extra_args.iter().cloned());
-        args.push(if self.from_config { h.name.clone() } else { h.host.clone() });
+        args.push(if self.connects_by_alias() { h.name.clone() } else { h.host.clone() });
         args
     }
 
@@ -108,35 +131,35 @@ pub struct SshProvider {
 
 impl SshProvider {
     pub fn new(settings: &SshSettings) -> Self {
+        let aliases =
+            if settings.import_ssh_config { ssh_config::load(settings.ssh_config_path.as_deref()) } else { Vec::new() };
+        let profile = |host: SshHost, origin| SshProfile {
+            host,
+            program: settings.program.clone(),
+            keep_alive_secs: settings.keep_alive_secs,
+            origin,
+        };
         let mut profiles: Vec<SshProfile> = settings
             .hosts
             .iter()
-            .map(|h| SshProfile {
-                host: h.clone(),
-                program: settings.program.clone(),
-                keep_alive_secs: settings.keep_alive_secs,
-                from_config: h.host.is_empty(),
+            .map(|h| {
+                let alias = h.host.is_empty() || aliases.iter().any(|a| a.alias == h.name);
+                profile(h.clone(), if alias { HostOrigin::Alias } else { HostOrigin::Settings })
             })
             .collect();
-        if settings.import_ssh_config {
-            for entry in ssh_config::load(settings.ssh_config_path.as_deref()) {
-                if profiles.iter().any(|p| p.host.name == entry.alias) {
-                    continue;
-                }
-                profiles.push(SshProfile {
-                    host: SshHost {
-                        name: entry.alias.clone(),
-                        host: entry.hostname.unwrap_or_default(),
-                        user: entry.user,
-                        port: entry.port,
-                        tags: vec!["ssh_config".into()],
-                        ..Default::default()
-                    },
-                    program: settings.program.clone(),
-                    keep_alive_secs: settings.keep_alive_secs,
-                    from_config: true,
-                });
+        for entry in aliases {
+            if profiles.iter().any(|p| p.host.name == entry.alias) {
+                continue;
             }
+            let host = SshHost {
+                name: entry.alias,
+                host: entry.hostname.unwrap_or_default(),
+                user: entry.user,
+                port: entry.port,
+                tags: vec!["ssh_config".into()],
+                ..Default::default()
+            };
+            profiles.push(profile(host, HostOrigin::Imported));
         }
         Self { profiles }
     }
@@ -177,10 +200,45 @@ mod tests {
             },
             program: "ssh".into(),
             keep_alive_secs: 0,
-            from_config: false,
+            origin: HostOrigin::Settings,
         };
         let cmd = p.command();
         assert_eq!(cmd.args, ["-t", "-p", "2222", "-l", "deploy", "prod.example.com", "tmux new-session -A -s main"]);
         assert_eq!(p.description(), "deploy@prod.example.com");
+    }
+
+    fn args(host: SshHost, origin: HostOrigin) -> Vec<String> {
+        SshProfile { host, program: "ssh".into(), keep_alive_secs: 0, origin }.base_args(false)
+    }
+
+    #[test]
+    fn an_alias_keeps_the_config_and_layers_what_redshell_sets() {
+        let host = SshHost {
+            name: "box".into(),
+            host: "10.0.0.5".into(),
+            user: Some("me".into()),
+            port: Some(2200),
+            ..Default::default()
+        };
+        assert_eq!(args(host.clone(), HostOrigin::Settings), ["-p", "2200", "-l", "me", "10.0.0.5"]);
+        assert_eq!(args(host.clone(), HostOrigin::Alias), ["-p", "2200", "-l", "me", "-o", "HostName=10.0.0.5", "box"]);
+        assert_eq!(args(host, HostOrigin::Imported), ["box"]);
+    }
+
+    #[test]
+    fn a_host_named_after_a_config_alias_connects_through_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config");
+        std::fs::write(&config, "Host box\n  HostName 10.0.0.5\n  User me\n\nHost other\n  HostName o.example\n")
+            .unwrap();
+        let mut settings = SshSettings { ssh_config_path: Some(config), ..Default::default() };
+        settings.hosts.push(SshHost { name: "box".into(), port: Some(2200), ..Default::default() });
+        settings.hosts.push(SshHost { name: "web".into(), host: "w.example".into(), ..Default::default() });
+        let provider = SshProvider::new(&settings);
+        let origin = |name| provider.find(name).unwrap().origin;
+        assert_eq!(origin("box"), HostOrigin::Alias);
+        assert_eq!(origin("web"), HostOrigin::Settings);
+        assert_eq!(origin("other"), HostOrigin::Imported);
+        assert_eq!(provider.hosts().len(), 3);
     }
 }

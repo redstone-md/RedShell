@@ -112,7 +112,7 @@ pub(super) fn start(profile: &LaunchProfile, cx: &mut Context<TerminalView>) -> 
 #[cfg(test)]
 mod tests {
     use redshell_core::settings::SshHost;
-    use redshell_remote::SshProfile;
+    use redshell_remote::{HostOrigin, SshProfile};
 
     use super::*;
 
@@ -126,7 +126,12 @@ mod tests {
 
     #[test]
     fn uploads_only_for_ssh_panes_while_enabled() {
-        let ssh = SshProfile { host: SshHost::default(), program: "ssh".into(), keep_alive_secs: 0, from_config: true };
+        let ssh = SshProfile {
+            host: SshHost::default(),
+            program: "ssh".into(),
+            keep_alive_secs: 0,
+            origin: HostOrigin::Alias,
+        };
         let remote = || Some(MuxTarget::Remote(Box::new(ssh.clone())));
         let wsl = || Some(MuxTarget::Wsl { distribution: None });
         assert!(upload_target(true, remote()).is_some());

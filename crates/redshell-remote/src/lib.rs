@@ -29,6 +29,6 @@ pub use mux::{
     shell_join,
 };
 pub use session_ref::{GENERATED_SESSION_PREFIX, MuxRef, NativeRef};
-pub use ssh::{SshProfile, SshProvider};
+pub use ssh::{HostOrigin, SshProfile, SshProvider};
 pub use tmux_control::{AttachMode, ControlClient, ControlEvent, ControlPane, ControlWindow, Layout, LayoutContent};
 pub use upload::{ImageType, PastedImage, upload_image};
