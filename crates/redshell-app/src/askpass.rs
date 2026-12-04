@@ -54,9 +54,12 @@ struct Subject {
     process: Option<u32>,
 }
 
+/// Who gave an answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AnsweredBy {
+pub enum AnsweredBy {
+    /// A secret saved in the keychain.
     Store,
+    /// The user typed it.
     User,
 }
 
@@ -79,8 +82,8 @@ pub struct Question {
     pub prompt: Prompt,
     /// The account a typed secret may be remembered under.
     pub account: Option<String>,
-    /// The previous answer to this prompt was refused.
-    pub rejected: bool,
+    /// The previous answer to this prompt was refused; who gave it.
+    pub rejected: Option<AnsweredBy>,
     subject: Subject,
 }
 
@@ -159,7 +162,7 @@ impl Policy {
                 pane,
                 prompt,
                 account,
-                rejected: previous.is_some(),
+                rejected: previous,
                 subject,
             }),
         }
@@ -243,8 +246,9 @@ pub struct AskpassRequest {
     pub prompt: Prompt,
     /// A "remember" checkbox applies: the answer can be kept in the keychain.
     pub remember: bool,
-    /// The previous answer to this question (stored or typed) was refused.
-    pub rejected: bool,
+    /// The previous answer to this question was refused: the saved secret
+    /// or what the user typed.
+    pub rejected: Option<AnsweredBy>,
     responder: Responder,
 }
 
@@ -562,7 +566,7 @@ mod tests {
         let (secrets, mut policy) = (secrets(), issued(AskpassMode::Interactive { pane: None }));
         assert_eq!(answer(ask(&mut policy, &secrets, PASSWORD, 7)), TARGET_PASSWORD);
         let Decision::Ask(question) = ask(&mut policy, &secrets, PASSWORD, 7) else { panic!("the user is asked") };
-        assert!(question.rejected);
+        assert_eq!(question.rejected, Some(AnsweredBy::Store));
         assert_eq!(question.account.as_deref(), Some("ssh-password:prod"));
         assert!(secrets.usable("ssh-password:prod").is_none(), "stale");
 
@@ -617,7 +621,11 @@ mod tests {
         let (secrets, mut policy) = (secrets(), issued(AskpassMode::Interactive { pane: None }));
         let code = "(deploy@prod.example.com) Verification code: ";
         let Decision::Ask(question) = ask(&mut policy, &secrets, code, 1) else { panic!("asked") };
-        assert!(matches!(question.prompt, Prompt::Other { .. }) && !question.rejected && question.account.is_none());
+        assert!(
+            matches!(question.prompt, Prompt::Other { .. })
+                && question.rejected.is_none()
+                && question.account.is_none()
+        );
         policy.cancelled(&question);
         assert!(matches!(ask(&mut policy, &secrets, code, 1), Decision::Refuse));
     }
@@ -643,6 +651,6 @@ mod tests {
         let Decision::Ask(first) = ask(&mut policy, &secrets, PASSWORD, 1) else { panic!() };
         policy.answered(&first);
         let Decision::Ask(second) = ask(&mut policy, &secrets, PASSWORD, 1) else { panic!() };
-        assert!(second.rejected);
+        assert_eq!(second.rejected, Some(AnsweredBy::User));
     }
 }
