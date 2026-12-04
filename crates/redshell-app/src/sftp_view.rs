@@ -59,7 +59,10 @@ pub enum FilesEvent {
 
 /// The connection's state.
 enum Link {
-    Connecting,
+    /// Dropping the task (closing the browser) stops the attempt and its ssh.
+    Connecting {
+        _attempt: Task<()>,
+    },
     Ready(Sftp),
     Lost(SftpError),
 }
@@ -141,6 +144,17 @@ pub struct FileBrowser {
 
 impl EventEmitter<FilesEvent> for FileBrowser {}
 
+/// The workspace keeps a browser while it transfers, so one dropped with
+/// transfers running goes with its window: they stop, and the connection
+/// closes as their tasks let go of it.
+impl Drop for FileBrowser {
+    fn drop(&mut self) {
+        for transfer in &self.transfers {
+            transfer.cancel.cancel();
+        }
+    }
+}
+
 impl Focusable for FileBrowser {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         match (&self.edit, &self.path_input) {
@@ -160,7 +174,7 @@ impl FileBrowser {
             host: ssh.host.name.clone(),
             ssh,
             focus,
-            link: Link::Connecting,
+            link: Link::Lost(SftpError::Disconnected(String::new())),
             home: String::new(),
             cwd: String::new(),
             listing: Listing::Loading,
@@ -196,10 +210,9 @@ impl FileBrowser {
     /// Opens the connection (again), then the folder shown before or the
     /// home folder.
     fn connect(&mut self, cx: &mut Context<Self>) {
-        self.link = Link::Connecting;
         self.listing = Listing::Loading;
         let ssh = self.ssh.clone();
-        cx.spawn(async move |this, cx| {
+        let attempt = cx.spawn(async move |this, cx| {
             let connected = async {
                 let sftp = Sftp::connect(&ssh).await?;
                 let home = sftp.realpath(".").await?;
@@ -219,8 +232,8 @@ impl FileBrowser {
                 cx.notify();
             })
             .ok();
-        })
-        .detach();
+        });
+        self.link = Link::Connecting { _attempt: attempt };
         cx.notify();
     }
 
@@ -247,7 +260,8 @@ impl FileBrowser {
                 }
                 match listed {
                     Ok(entries) => this.listing = Listing::Ready(entries),
-                    Err(err) if err.is_connection_lost() => {
+                    // A slow answer on a live connection (behind a transfer, say) can be tried again.
+                    Err(err) if matches!(err, SftpError::Disconnected(_)) || sftp.ended().is_some() => {
                         this.listing = Listing::Failed(err.clone());
                         this.link = Link::Lost(err);
                     }
@@ -469,6 +483,11 @@ impl FileBrowser {
                 let verb = if t.upload { "upload" } else { "download" };
                 t.state = TransferState::Failed(err.to_string());
                 cx.emit(notify(ToastKind::Error, format!("Couldn't {verb} {name}"), Some(err.to_string()), None));
+                if matches!(err, SftpError::Disconnected(_)) {
+                    self.listing = Listing::Failed(err.clone());
+                    self.link = Link::Lost(err);
+                    self.arrange();
+                }
             }
         }
         if !self.busy() {

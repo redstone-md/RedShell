@@ -45,7 +45,7 @@ impl FileBrowser {
                     .size(ButtonSize::Icon)
                     .variant(ButtonVariant::Ghost)
                     .tooltip("Refresh (F5)")
-                    .disabled(matches!(self.link, Link::Connecting))
+                    .disabled(matches!(self.link, Link::Connecting { .. }))
                     .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
             )
             .child(location)
@@ -80,7 +80,10 @@ impl FileBrowser {
         let ui = *t.ui();
         let crumbs = sftp::crumbs(&self.cwd);
         let last = crumbs.len().saturating_sub(1);
-        let parts = crumbs.into_iter().enumerate().map(|(i, (name, path))| {
+        // Going up to a folder highlights the one on the way back down.
+        let below: Vec<Option<String>> =
+            crumbs.iter().skip(1).map(|(_, path)| Some(path.clone())).chain([None]).collect();
+        let parts = crumbs.into_iter().zip(below).enumerate().map(|(i, ((name, path), below))| {
             let current = i == last;
             div()
                 .flex()
@@ -101,7 +104,7 @@ impl FileBrowser {
                         .hover(|s| s.bg(alpha(ui.accent, 0.6)).text_color(ui.foreground))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
-                            this.navigate(path.clone(), None, cx);
+                            this.navigate(path.clone(), below.clone(), cx);
                         }))
                         .child(SharedString::from(name)),
                 )
@@ -111,7 +114,7 @@ impl FileBrowser {
             .flex()
             .flex_1()
             .min_w_0()
-            .h(px(32.))
+            .h(px(36.))
             .items_center()
             .mx(px(6.))
             .px(px(4.))
@@ -212,7 +215,7 @@ impl FileBrowser {
         let t = cx.theme().clone();
         let ui = *t.ui();
         let lost = match &self.link {
-            Link::Connecting => {
+            Link::Connecting { .. } => {
                 return placeholder(IconName::Server, format!("Connecting to {}…", self.host), None, &t)
                     .into_any_element();
             }
@@ -268,28 +271,29 @@ impl FileBrowser {
 
     fn render_error(&self, err: &SftpError, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.theme().clone();
+        let lost = matches!(self.link, Link::Lost(_));
+        let said = capitalized(&err.to_string());
         let (title, detail) = match err {
+            // No home folder yet: it never got in.
+            _ if lost && self.home.is_empty() => (format!("Couldn't connect to {}", self.host), said),
+            _ if lost => ("The connection was lost".to_owned(), said),
             SftpError::PermissionDenied => ("You can't open this folder".to_owned(), "Permission denied.".to_owned()),
             SftpError::NotFound => ("This folder doesn't exist".to_owned(), self.cwd.clone()),
-            // No home folder yet: it never got in.
-            err if err.is_connection_lost() && self.home.is_empty() => {
-                (format!("Couldn't connect to {}", self.host), capitalized(&err.to_string()))
+            SftpError::Timeout => {
+                ("The host is slow to answer".to_owned(), "It may be busy sending a transfer.".to_owned())
             }
-            err if err.is_connection_lost() => ("The connection was lost".to_owned(), capitalized(&err.to_string())),
-            err => ("Couldn't open this folder".to_owned(), capitalized(&err.to_string())),
+            _ => ("Couldn't open this folder".to_owned(), said),
         };
-        let action = if err.is_connection_lost() {
-            Button::new("files-reconnect")
-                .label("Reconnect")
-                .icon(IconName::Refresh)
-                .variant(ButtonVariant::Secondary)
-                .on_click(cx.listener(|this, _, _, cx| this.connect(cx)))
-        } else {
-            Button::new("files-back-home")
-                .label("Go to home folder")
-                .icon(IconName::House)
-                .variant(ButtonVariant::Secondary)
-                .on_click(cx.listener(|this, _, _, cx| this.go_home(cx)))
+        let button = |id: &'static str, label: &'static str, icon| {
+            Button::new(id).label(label).icon(icon).variant(ButtonVariant::Secondary)
+        };
+        let action = match err {
+            _ if lost => button("files-reconnect", "Reconnect", IconName::Refresh)
+                .on_click(cx.listener(|this, _, _, cx| this.connect(cx))),
+            SftpError::Timeout => button("files-retry", "Try Again", IconName::Refresh)
+                .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+            _ => button("files-back-home", "Go to home folder", IconName::House)
+                .on_click(cx.listener(|this, _, _, cx| this.go_home(cx))),
         };
         placeholder(IconName::CircleAlert, title, Some(detail), &t)
             .child(div().pt(px(6.)).child(action))
