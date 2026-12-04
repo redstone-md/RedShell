@@ -65,6 +65,8 @@ export function Sheet({ open, onDismiss, labelledBy, children, size = "fit", wid
   const onPointerDown = (event: PointerEvent) => {
     if (wide || event.button !== 0) return;
     if (!(event.target instanceof Element) || !event.target.closest("[data-sheet-handle]")) return;
+    // A button in the header (Cancel, Done) keeps its tap: capturing the pointer would take its click.
+    if (event.target.closest("button, a, input")) return;
     drag.current = { startY: event.clientY, lastY: event.clientY, lastT: event.timeStamp, velocity: 0, armed: false };
     event.currentTarget.setPointerCapture(event.pointerId);
   };
