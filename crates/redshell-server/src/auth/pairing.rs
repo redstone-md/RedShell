@@ -259,13 +259,13 @@ impl Auth {
     ) -> Result<PairingInfo, AuthError> {
         let user = &principal.user;
         let key = format!("pair-code:{}", user.id);
-        self.limiter.check(&key, Instant::now()).map_err(AuthError::RateLimited)?;
+        self.user_limiter.check(&key, Instant::now()).map_err(AuthError::RateLimited)?;
         let decision = answer.map(|approve| approve.then(|| Approver::from(principal)));
         // Wrong codes slow the user down; a right one does not undo that, or one
         // known code would let them guess on.
         let info = self.pairings.find(code, decision).inspect_err(|err| {
             if *err == PairingError::UnknownCode {
-                self.limiter.failure(&key, Instant::now());
+                self.user_limiter.failure(&key, Instant::now());
             }
         })?;
         if let Some(approve) = answer {

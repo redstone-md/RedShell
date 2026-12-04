@@ -42,6 +42,12 @@ const MAX_USERNAME: usize = 64;
 const THROTTLE_LOG_EVERY: Duration = Duration::from_secs(60);
 /// Password checks that may wait in each queue.
 const MAX_WAITING_CHECKS: usize = 16;
+/// Longest backoff a client address earns.
+const MAX_ADDRESS_DELAY: Duration = Duration::from_secs(15 * 60);
+/// Longest backoff a user name earns. Anyone who knows the name can earn
+/// it, locking its owner out too; kept short so that costs little, while
+/// guesses from many addresses still meet it.
+const MAX_USER_DELAY: Duration = Duration::from_secs(2 * 60);
 
 /// A signed-in request's user and credential.
 #[derive(Debug, Clone)]
@@ -121,7 +127,10 @@ struct SetupCode {
 pub struct Auth {
     store: Arc<Store>,
     bus: Bus,
+    /// Backoff per client address (`ip:`, `pair:`, `pair-poll:` keys).
     limiter: Limiter,
+    /// Backoff per user (`user:` and `pair-code:` keys).
+    user_limiter: Limiter,
     setup: Mutex<Option<SetupCode>>,
     /// Where setup links point.
     base_url: String,
@@ -166,7 +175,8 @@ impl Auth {
         Self {
             store,
             bus,
-            limiter: Limiter::default(),
+            limiter: Limiter::new(MAX_ADDRESS_DELAY),
+            user_limiter: Limiter::new(MAX_USER_DELAY),
             setup: Mutex::new(None),
             base_url,
             open_checks: PasswordQueue::new(MAX_WAITING_CHECKS),
@@ -242,35 +252,35 @@ impl Auth {
         }
         let _turn = self.open_checks.enter().await?;
         let now = Instant::now();
-        let keys = [ip_key(client), format!("user:{}", req.username.to_lowercase())];
-        for key in &keys {
-            if let Err(wait) = self.limiter.check(key, now) {
+        let keys =
+            [(&self.limiter, ip_key(client)), (&self.user_limiter, format!("user:{}", req.username.to_lowercase()))];
+        for (limiter, key) in &keys {
+            if let Err(wait) = limiter.check(key, now) {
                 // Logged (sparingly), not audited: throttled attempts are free to make.
                 self.throttle_log.throttled(&req.username, &client.ip, key);
                 return Err(AuthError::RateLimited(wait));
             }
         }
+        let failed = || keys.iter().for_each(|(limiter, key)| limiter.failure(key, Instant::now()));
         let device = req.device_name.as_deref().map(device_name).transpose()?;
         let record = self.store.find_user(&req.username)?;
         let hash = record.as_ref().map(|r| r.password_hash.clone());
         if !password::verify(req.password, hash).await {
-            for key in &keys {
-                self.limiter.failure(key, Instant::now());
-            }
+            failed();
             self.store.audit(AuditEvent::SignInFailed, None, Some(&req.username), Some(&client.ip), "");
             return Err(AuthError::InvalidCredentials);
         }
-        for key in &keys {
-            self.limiter.success(key);
-        }
         let record = record.ok_or(AuthError::InvalidCredentials)?;
         if record.passkey_only {
-            // Said only to someone who knows the password, so it tells strangers nothing.
+            // Said only to someone who knows the password, so it tells strangers nothing. It
+            // still counts as a failure, or answering it would let guesses go on unhindered.
+            failed();
             let user = &record.user;
             let ip = Some(client.ip.as_str());
             self.store.audit(AuditEvent::SignInFailed, Some(user.id), Some(&user.username), ip, "passkey only");
             return Err(AuthError::PasskeyRequired);
         }
+        keys.iter().for_each(|(limiter, key)| limiter.success(key));
         let user = record.user;
         let detail = device.as_deref().map_or_else(|| "browser".to_owned(), |d| format!("device {d}"));
         self.store.audit(AuditEvent::SignIn, Some(user.id), Some(&user.username), Some(&client.ip), &detail);
@@ -380,11 +390,11 @@ impl Auth {
         let _turn = self.account_checks.enter().await?;
         let user = &principal.user;
         let key = format!("user:{}", user.username.to_lowercase());
-        self.limiter.check(&key, Instant::now()).map_err(AuthError::RateLimited)?;
+        self.user_limiter.check(&key, Instant::now()).map_err(AuthError::RateLimited)?;
         password::check_new(&req.new_password).map_err(AuthError::BadRequest)?;
         let current = self.store.user_by_id(user.id)?.map(|r| r.password_hash);
         if !password::verify(req.current_password, current).await {
-            self.limiter.failure(&key, Instant::now());
+            self.user_limiter.failure(&key, Instant::now());
             self.store.audit(
                 AuditEvent::PasswordChangeFailed,
                 Some(user.id),
@@ -560,6 +570,32 @@ mod tests {
         assert!(auth.store.audit_events().is_empty());
         let ok = SignInRequest { username: "x".repeat(64), ..req };
         assert!(matches!(auth.sign_in(ok, &client()).await, Err(AuthError::InvalidCredentials)), "not throttled");
+    }
+
+    #[tokio::test]
+    async fn the_right_password_of_a_passkey_only_account_still_counts_as_a_failure() {
+        let auth = auth();
+        auth.store.create_user("me", &password::hash("long password".into()).await.unwrap()).unwrap();
+        let user = auth.store.find_user("me").unwrap().unwrap().user;
+        auth.store.add_passkey(user.id, b"cred", "key", "{}").unwrap();
+        assert!(auth.store.set_passkey_only(user.id, true).unwrap());
+        let right = || SignInRequest { username: "me".into(), password: "long password".into(), device_name: None };
+        for _ in 0..3 {
+            assert!(matches!(auth.sign_in(right(), &client()).await, Err(AuthError::PasskeyRequired)));
+        }
+        assert!(matches!(auth.sign_in(right(), &client()).await, Err(AuthError::RateLimited(_))));
+    }
+
+    #[test]
+    fn a_name_earns_a_shorter_backoff_than_an_address() {
+        let auth = auth();
+        let t0 = Instant::now();
+        for _ in 0..30 {
+            auth.limiter.failure("ip:10.0.0.1", t0);
+            auth.user_limiter.failure("user:me", t0);
+        }
+        assert_eq!(auth.limiter.check("ip:10.0.0.1", t0), Err(MAX_ADDRESS_DELAY));
+        assert_eq!(auth.user_limiter.check("user:me", t0), Err(MAX_USER_DELAY));
     }
 
     #[tokio::test]

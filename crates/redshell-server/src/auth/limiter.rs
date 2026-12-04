@@ -1,8 +1,8 @@
 //! Exponential backoff after failed sign-ins, per client IP and per user.
 //!
 //! The first [`FREE_FAILURES`] failures cost nothing; after that each
-//! attempt has to wait 1 s, 2 s, 4 s, … (at most [`MAX_DELAY`]) after the
-//! previous failure. A success clears the key, and a key with no failure
+//! attempt has to wait 1 s, 2 s, 4 s, … (at most the limiter's
+//! `max_delay`) after the previous failure. A success clears the key, and a key with no failure
 //! for a day is forgotten. Entries are dropped lazily, so an idle server
 //! does no work. At most [`MAX_KEYS`] are kept: when they are all taken,
 //! the tenth that failed least recently is forgotten.
@@ -13,7 +13,6 @@ use std::time::{Duration, Instant};
 use parking_lot::Mutex;
 
 const FREE_FAILURES: u32 = 3;
-const MAX_DELAY: Duration = Duration::from_secs(15 * 60);
 const FORGET_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
 /// Beyond this many keys, forgotten ones are swept on the next failure; the
 /// next sweep waits until there are twice as many as the sweep left.
@@ -28,17 +27,18 @@ struct Entry {
 }
 
 impl Entry {
-    fn delay(self) -> Duration {
+    fn delay(self, max: Duration) -> Duration {
         match self.failures.checked_sub(FREE_FAILURES) {
             None => Duration::ZERO,
-            Some(extra) => Duration::from_secs(1u64 << extra.min(20)).min(MAX_DELAY),
+            Some(extra) => Duration::from_secs(1u64 << extra.min(20)).min(max),
         }
     }
 }
 
-#[derive(Default)]
 pub struct Limiter {
     entries: Mutex<Entries>,
+    /// The longest wait a key can earn.
+    max_delay: Duration,
 }
 
 #[derive(Default)]
@@ -66,11 +66,15 @@ impl Entries {
 }
 
 impl Limiter {
+    pub fn new(max_delay: Duration) -> Self {
+        Self { entries: Mutex::default(), max_delay }
+    }
+
     /// `Err(wait)` while `key` has to wait before the next attempt.
     pub fn check(&self, key: &str, now: Instant) -> Result<(), Duration> {
         let entries = self.entries.lock();
         let Some(entry) = entries.map.get(key) else { return Ok(()) };
-        let ready = entry.last + entry.delay();
+        let ready = entry.last + entry.delay(self.max_delay);
         if now < ready { Err(ready - now) } else { Ok(()) }
     }
 
@@ -96,7 +100,8 @@ mod tests {
 
     #[test]
     fn backs_off_exponentially_and_resets() {
-        let limiter = Limiter::default();
+        const MAX_DELAY: Duration = Duration::from_secs(15 * 60);
+        let limiter = Limiter::new(MAX_DELAY);
         let t0 = Instant::now();
         for _ in 0..FREE_FAILURES {
             assert!(limiter.check("ip:a", t0).is_ok());
@@ -118,7 +123,7 @@ mod tests {
 
     #[test]
     fn keeps_a_bounded_number_of_keys() {
-        let limiter = Limiter::default();
+        let limiter = Limiter::new(Duration::from_secs(60));
         let t0 = Instant::now();
         let at = |i: usize| t0 + Duration::from_millis(i as u64);
         for i in 0..MAX_KEYS {
