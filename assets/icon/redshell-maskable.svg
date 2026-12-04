@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- RedShell app icon, maskable: the tile's gradient full-bleed, without the rounded rect, rim
+       or shadow, so Android and iOS can cut their own shape. The chevron and cursor keep the
+       geometry of redshell.svg; their farthest point is about 280px from the centre, inside the
+       410px safe radius. -->
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2a2022"/>
+      <stop offset="1" stop-color="#110c0d"/>
+    </linearGradient>
+    <linearGradient id="primary" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ff5d62"/>
+      <stop offset="1" stop-color="#dc233a"/>
+    </linearGradient>
+  </defs>
+  <rect width="1024" height="1024" fill="url(#tile)"/>
+  <path d="M332 372 L484 512 L332 652" fill="none" stroke="url(#primary)" stroke-width="92" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="550" y="602" width="186" height="76" rx="20" fill="#f4efef"/>
+</svg>

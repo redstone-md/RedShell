@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- RedShell notification badge: the chevron and cursor of redshell.svg alone, white on
+       transparent (Android draws badges as a mask). The chevron stroke is 1.5x (138) so it
+       survives 24dp. -->
+  <path d="M332 372 L484 512 L332 652" fill="none" stroke="#ffffff" stroke-width="138" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="550" y="602" width="186" height="76" rx="20" fill="#ffffff"/>
+</svg>
