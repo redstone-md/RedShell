@@ -256,6 +256,10 @@ Tunnels ask for passwords in the active window like tabs do (with `askpass` on),
 (30 seconds when it is 0), exit as soon as their forward can't be set up (`ExitOnForwardFailure`),
 and never share a connection through `ControlMaster`, so stopping one really closes it.
 
+*Browse Files…* connects the same way: its ssh runs the host's `sftp` subsystem, asks for
+passwords in the active window, uses `keep_alive_secs` (30 seconds when it is 0) and leaves out
+the host's forwards and `RemoteCommand`, as the `sftp` command does. It has no settings of its own.
+
 ### Passwords and passphrases
 
 With `askpass` on, RedShell is the program ssh asks for passwords, key passphrases and new host

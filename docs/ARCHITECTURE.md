@@ -9,7 +9,7 @@ redshell-app ──► redshell-ui ──► redshell-theme (feature "gpui")
      │
      ├──► redshell-terminal ──► alacritty_terminal, portable-pty
      ├──► redshell-history  ──► rusqlite (bundled, FTS5)
-     ├──► redshell-remote   (ssh, tmux, screen, WSL)
+     ├──► redshell-remote   (ssh, sftp, tmux, screen, WSL)
      ├──► redshell-agents
      ├──► redshell-plugin   ──► redshell-theme
      └──► redshell-core     (shared by every crate)
@@ -56,6 +56,11 @@ redshell-app ──► redshell-ui ──► redshell-theme (feature "gpui")
   deleting one) and the checks behind it go through this module; the host editor
   (`host_editor.rs`) only collects the form. A host only in `~/.ssh/config` is saved as an entry
   with just the changed fields, which ssh layers over the file's alias.
+* **`Sftp`** (remote `sftp`): a host's files over the system ssh's `sftp` subsystem, with
+  `russh-sftp` speaking the protocol on its stdio. Each connection runs on a thread with a tokio
+  runtime of its own, so its calls are plain futures any executor (GPUI's) can await. In the app,
+  `FileBrowser` (`sftp_view.rs`, drawn by `sftp_render.rs`) is the dialog, and the workspace
+  (`files.rs`) keeps a closed browser only while its transfers run.
 * **`PaneNode<L>`** (`panes.rs`): the split layout of a tab, generic over its leaf so splitting,
   closing and divider dragging are plain, unit-tested data operations. Each split keeps one size
   ratio per child (kept in memory only).

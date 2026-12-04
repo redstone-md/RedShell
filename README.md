@@ -101,6 +101,15 @@ sidebar. A tunnel that fails tells you why and stays down until you start it aga
 RedShell closes them all. The host editor also turns on agent forwarding and sets a startup command
 that runs after login, before the shell or tmux session.
 
+*Browse Files…*, in a host's menu, an SSH tab's menu or the host picker (Alt+F), opens the host's
+folders over SFTP, the way Termius and Tabby do, through the same OpenSSH login as a tab. You
+move around with the breadcrumbs, a typed path or the keyboard, sort by name, size or date, and
+download files and whole folders to your Downloads folder or anywhere else; files picked or dropped
+on the dialog upload into the folder shown. Transfers show their progress, can be cancelled and
+carry on while you browse other folders or close the dialog. New folders, renaming, deleting after
+a confirmation that says how much goes, copying a path and *Terminal Here*, which opens a tab on
+the host in that folder, cover the rest.
+
 *Open tmux Session as Tabs…*, or *Open as tabs* in the manager, drives tmux through control
 mode (`tmux -C`) the way iTerm2 does: every tmux window becomes a RedShell tab and every pane a
 native pane with its own scrollback, search and history. Splits follow tmux's layout, splitting a

@@ -28,6 +28,12 @@ All notable changes to this project are documented here. The format follows
   stays down until you start it again; quitting closes them all.
 - The host editor has a *Port forwarding* section, a *Forward agent* switch (`forward_agent`) and
   a *Startup command* run after login, before the shell or the `attach_session` session.
+- *Browse Files…* shows an SSH host's files over SFTP: from a host's menu, an SSH tab's menu, the
+  folder button (Alt+F) in the *Connect to SSH Host* picker or *Browse SSH Host Files…* in the
+  command palette. It sorts by name, size or date, downloads files and folders, uploads picked or
+  dropped files, creates, renames and deletes, copies paths and opens a terminal in the folder
+  shown. Transfers show progress, can be cancelled and keep going while you browse elsewhere or
+  after the dialog closes.
 
 ## [0.0.2] - 2026-12-01
 
