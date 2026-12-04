@@ -73,17 +73,25 @@ function editApproval(now: number): Approval {
     input: {
       file_path: "/home/andy/src/aurora/src/lib/feed.ts",
       old_string: [
+        "/** The release feed for the home page, newest first. */",
         "export async function loadFeed(params: URLSearchParams) {",
+        "  const limit = Number(params.get(\"limit\") ?? 20)",
         "  const releases = await getReleases()",
-        "  return releases",
+        "  return releases.slice(0, limit)",
         "}",
+        "",
+        "export const prerender = false",
       ].join("\n"),
       new_string: [
+        "/** The release feed for the home page, newest first. */",
         "export async function loadFeed(params: URLSearchParams) {",
-        "  const releases = await getReleases()",
+        "  const limit = Number(params.get(\"limit\") ?? 20)",
         "  const range = parseRange(params)",
-        "  return getReleases({ range })",
+        "  const releases = await getReleases({ range })",
+        "  return releases.slice(0, limit)",
         "}",
+        "",
+        "export const prerender = false",
       ].join("\n"),
     },
     summary: "src/lib/feed.ts",
@@ -93,6 +101,39 @@ function editApproval(now: number): Approval {
     ],
     created_at: now - 12_000,
     expires_at: now + 588_000,
+  };
+}
+
+/** A new file longer than a landscape sheet shows: the preview clips, fades and offers Show all. */
+function writeApproval(now: number): Approval {
+  const content = [
+    'import { describe, expect, it } from "vitest";',
+    'import { parseRange } from "./range";',
+    "",
+    'describe("parseRange", () => {',
+    '  it("defaults to the last 30 days", () => {',
+    '    expect(parseRange(new URLSearchParams())).toEqual({ days: 30 });',
+    "  });",
+    "",
+    '  it("reads ?days", () => {',
+    '    expect(parseRange(new URLSearchParams("days=7"))).toEqual({ days: 7 });',
+    "  });",
+    "",
+    '  it("ignores a range that is not a number", () => {',
+    '    expect(parseRange(new URLSearchParams("days=soon"))).toEqual({ days: 30 });',
+    "  });",
+    "});",
+  ].join("\n");
+  return {
+    id: "ap-write-range-test",
+    session: "aurora",
+    tool: "Write",
+    input: { file_path: "/home/andy/src/aurora/src/lib/range.test.ts", content },
+    summary: "src/lib/range.test.ts",
+    description: null,
+    permission_suggestions: null,
+    created_at: now - 8_000,
+    expires_at: now + 592_000,
   };
 }
 
@@ -257,6 +298,7 @@ export function seed(scenario: string, now: number): Seed {
   const queue: Record<string, Approval[]> = {
     diff: [editApproval(now)],
     other: [fetchApproval(now)],
+    write: [writeApproval(now)],
   };
   const approvals = queue[scenario] ?? [bashApproval(now, approvalTimeout), editApproval(now)];
   return { sessions: seedSessions(now, approvals.length), screens: seedScreens(), approvals };
@@ -291,6 +333,12 @@ export const hosts: SshHost[] = [
   { name: "nas", host: "nas.local", user: "andy", origin: "redshell" },
   { name: "gpu-box", host: "192.168.1.40", user: "andy", identity_file: "~/.ssh/id_ed25519", origin: "ssh_config" },
 ];
+
+/** A folder as the server reads one: `~` is the home, and a trailing slash doesn't matter. */
+export function folder(path: string): string {
+  const expanded = path === "~" || path.startsWith("~/") ? HOME + path.slice(1) : path;
+  return expanded.length > 1 ? expanded.replace(/\/+$/, "") : expanded;
+}
 
 /** A small folder tree for "Other folder…" completion (`GET /api/fs/folders`). */
 export const folderTree: Record<string, string[]> = {

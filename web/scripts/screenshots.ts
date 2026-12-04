@@ -1,20 +1,24 @@
 // Screenshots of every screen and key state against the mock backend, for design review.
 //
-//   npm run build && npx vite preview --port 4173 &
-//   npm run screenshots -- [--out dir] [--scale 3] [--only name,name] [--url http://localhost:4173]
+//   npm run screenshots -- [--out dir] [--scale 3] [--only name,name] [--no-build] [--url http://localhost:5173]
 //
+// Builds the mock build (`vite build --mode mock` into dist-mock/; --no-build reuses it), serves
+// it with `vite preview` on a free port for the run, and stops it at the end. --url shoots a server
+// that is already running instead, such as the dev server. Production builds carry no mock.
 // Uses the system Chromium (CHROMIUM=/path to override) through playwright-core.
 
 import { mkdir } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import { chromium, type Page } from "playwright-core";
+import { build, preview, type PreviewServer } from "vite";
 
 const { values } = parseArgs({
   options: {
     out: { type: "string", default: "shots" },
     scale: { type: "string", default: "2" },
     only: { type: "string" },
-    url: { type: "string", default: "http://localhost:4173" },
+    url: { type: "string" },
+    "no-build": { type: "boolean", default: false },
   },
 });
 
@@ -25,13 +29,34 @@ interface Shot {
   path: string;
   scheme?: Scheme;
   wide?: boolean;
+  /** A phone on its side, 844×390. */
+  landscape?: boolean;
   offline?: boolean;
   wait?: number;
   act?: (page: Page) => Promise<void>;
 }
 
 const PHONE = { width: 390, height: 844 };
+const LANDSCAPE = { width: 844, height: 390 };
 const DESKTOP = { width: 1280, height: 800 };
+
+/** Opens the new-session sheet and its "Other folder…" path field, typing `path`. */
+async function otherFolder(page: Page, path: string): Promise<void> {
+  await page.getByRole("button", { name: "New session" }).first().click();
+  await page.getByRole("button", { name: "Other folder…" }).click();
+  await page.getByRole("textbox", { name: "Folder" }).fill(path);
+  await page.waitForTimeout(500);
+}
+
+/** Through setup's account step to the passkey step. */
+async function setupAccount(page: Page): Promise<void> {
+  await page.getByLabel("Username").fill("andy");
+  await page.getByLabel("Password", { exact: true }).fill("a long password");
+  await page.getByLabel("Confirm password").fill("a long password");
+  await page.getByRole("button", { name: "Continue" }).click();
+  await page.getByRole("heading", { name: "Add a passkey" }).waitFor();
+  await page.waitForTimeout(400);
+}
 
 const both = (shot: Shot): Shot[] => [
   { ...shot, name: `${shot.name}-dark`, scheme: "dark" },
@@ -78,6 +103,26 @@ const shots: Shot[] = [
     },
   },
   ...both({ name: "setup", path: "/setup?mock=setup&code=demo" }),
+  { name: "setup-passkey-dark", path: "/setup?mock=setup&code=demo", act: setupAccount },
+  {
+    name: "setup-notifications-dark",
+    path: "/setup?mock=setup&code=demo",
+    act: async (page) => {
+      await setupAccount(page);
+      await page.getByRole("button", { name: "Skip for now" }).click();
+      await page.waitForTimeout(400);
+    },
+  },
+  {
+    name: "setup-done-dark",
+    path: "/setup?mock=setup&code=demo",
+    act: async (page) => {
+      await setupAccount(page);
+      await page.getByRole("button", { name: "Skip for now" }).click();
+      await page.getByRole("button", { name: "Not now" }).click();
+      await page.waitForTimeout(400);
+    },
+  },
   { name: "setup-expired-dark", path: "/setup?mock=setup-expired&code=old" },
   {
     name: "pair-dark",
@@ -94,10 +139,44 @@ const shots: Shot[] = [
   { name: "inbox-error-dark", path: "/?mock=error", wait: 1500 },
   { name: "inbox-reconnecting-dark", path: "/?mock=reconnecting", wait: 3500 },
   { name: "inbox-offline-light", path: "/?mock", scheme: "light", offline: true },
-  { name: "inbox-banner-dark", path: "/?mock=arrival", wait: 3400 },
+  {
+    name: "inbox-menu-dark",
+    path: "/?mock",
+    act: async (page) => {
+      await page.getByRole("link", { name: /^docs,/ }).click({ button: "right" });
+      await page.waitForTimeout(400);
+    },
+  },
+  // Banners come only from other screens than the inbox.
+  { name: "banner-dark", path: "/settings?mock=arrival", wait: 3400 },
   ...both({ name: "approval-command", path: "/s/aurora?mock", wait: 1600 }),
   ...both({ name: "approval-diff", path: "/s/aurora?mock=diff", wait: 1600 }),
   { name: "approval-other-dark", path: "/s/aurora?mock=other", wait: 1600 },
+  { name: "approval-command-landscape-dark", path: "/s/aurora?mock", landscape: true, wait: 1600 },
+  { name: "approval-diff-landscape-dark", path: "/s/aurora?mock=diff", landscape: true, wait: 1600 },
+  { name: "approval-other-landscape-light", path: "/s/aurora?mock=other", landscape: true, scheme: "light", wait: 1600 },
+  { name: "approval-write-dark", path: "/s/aurora?mock=write", wait: 1600 },
+  { name: "approval-write-landscape-dark", path: "/s/aurora?mock=write", landscape: true, wait: 1600 },
+  {
+    name: "approval-write-landscape-all-dark",
+    path: "/s/aurora?mock=write",
+    landscape: true,
+    wait: 1600,
+    act: async (page) => {
+      await page.getByRole("button", { name: "Show all", exact: true }).click();
+      await page.waitForTimeout(400);
+    },
+  },
+  {
+    name: "approval-send-failed-landscape-dark",
+    path: "/s/aurora?mock=answer-fails",
+    landscape: true,
+    wait: 1600,
+    act: async (page) => {
+      await page.getByRole("button", { name: "Allow", exact: true }).click();
+      await page.getByRole("alert").waitFor();
+    },
+  },
   { name: "approval-expiring-dark", path: "/s/aurora?mock=expiring", wait: 1600 },
   { name: "approval-remote-dark", path: "/s/aurora?mock=remote-answer", wait: 4600 },
   {
@@ -124,6 +203,36 @@ const shots: Shot[] = [
   { name: "session-failed-dark", path: "/s/prod-api?mock", wait: 1200 },
   { name: "session-reconnecting-dark", path: "/s/docs?mock=reconnecting", wait: 3500 },
   { name: "session-gone-dark", path: "/s/nope?mock", wait: 800 },
+  {
+    name: "session-menu-dark",
+    path: "/s/docs?mock",
+    wait: 1200,
+    act: async (page) => {
+      await page.getByRole("button", { name: "More" }).click();
+      await page.waitForTimeout(400);
+    },
+  },
+  {
+    name: "session-toast-dark",
+    path: "/s/docs?mock",
+    wait: 1200,
+    act: async (page) => {
+      await page.getByRole("button", { name: "More" }).click();
+      await page.getByRole("menuitem", { name: "Copy path" }).click();
+      await page.waitForTimeout(500);
+    },
+  },
+  {
+    name: "session-composer-light",
+    path: "/s/shell-aurora?mock",
+    scheme: "light",
+    wait: 1200,
+    act: async (page) => {
+      const composer = page.getByRole("textbox").last();
+      await composer.fill("for f in src/*.ts\ndo wc -l \"$f\"\ndone");
+      await page.waitForTimeout(300);
+    },
+  },
   ...both({
     name: "new-session",
     path: "/?mock",
@@ -132,12 +241,12 @@ const shots: Shot[] = [
       await page.waitForTimeout(700);
     },
   }),
+  { name: "new-session-folder-dark", path: "/?mock", act: (page) => otherFolder(page, "~/src/a") },
   {
     name: "new-session-error-dark",
     path: "/?mock",
     act: async (page) => {
-      await page.getByRole("button", { name: "New session" }).first().click();
-      await page.getByRole("radio", { name: /OpenCode/ }).click();
+      await otherFolder(page, "~/src/nope");
       await page.getByRole("button", { name: "Start", exact: true }).click();
       await page.getByRole("alert").waitFor();
     },
@@ -159,17 +268,30 @@ const shots: Shot[] = [
       await page.waitForTimeout(300);
     },
   },
-  {
-    name: "host-forward-dialog-dark",
+  ...both({
+    name: "host-forward",
     path: "/hosts/prod-api?mock",
     act: async (page) => {
       await page.getByRole("button", { name: /Postgres/ }).click();
-      await page.waitForTimeout(500);
+      await page.waitForTimeout(700);
     },
-  },
+  }),
+  ...both({ name: "host-new", path: "/hosts/new?mock" }),
+  { name: "host-imported-dark", path: "/hosts/gpu-box?mock" },
   { name: "wide-session-dark", path: "/s/aurora?mock", wide: true, wait: 1600 },
   { name: "wide-session-light", path: "/s/aurora-web?mock", wide: true, scheme: "light", wait: 1600 },
+  { name: "wide-empty-dark", path: "/?mock", wide: true },
   { name: "wide-settings-dark", path: "/settings?mock", wide: true },
+  {
+    name: "wide-send-failed-dark",
+    path: "/s/aurora?mock=answer-fails",
+    wide: true,
+    wait: 1600,
+    act: async (page) => {
+      await page.getByRole("button", { name: "Allow", exact: true }).click();
+      await page.getByRole("alert").waitFor();
+    },
+  },
   { name: "wide-signin-dark", path: "/signin?mock=signed-out", wide: true },
 ];
 
@@ -177,14 +299,25 @@ const only = values.only?.split(",");
 const selected = only ? shots.filter((shot) => only.some((name) => shot.name.startsWith(name))) : shots;
 await mkdir(values.out, { recursive: true });
 
+const OUT_DIR = "dist-mock";
+let server: PreviewServer | null = null;
+let base = values.url;
+if (!base) {
+  if (!values["no-build"]) await build({ mode: "mock", logLevel: "warn", build: { outDir: OUT_DIR } });
+  server = await preview({ mode: "mock", build: { outDir: OUT_DIR }, preview: { port: 0, host: "127.0.0.1" }, logLevel: "warn" });
+  base = server.resolvedUrls?.local[0]?.replace(/\/$/, "");
+  if (!base) throw new Error("vite preview has no local URL");
+}
+
 const browser = await chromium.launch({
   executablePath: process.env.CHROMIUM ?? "/usr/bin/chromium",
-  args: ["--no-sandbox"],
+  // The WebGL terminal draws at the device scale only when Chromium is told it at launch.
+  args: ["--no-sandbox", `--force-device-scale-factor=${values.scale}`],
 });
 
 for (const shot of selected) {
   const context = await browser.newContext({
-    viewport: shot.wide ? DESKTOP : PHONE,
+    viewport: shot.wide ? DESKTOP : shot.landscape ? LANDSCAPE : PHONE,
     deviceScaleFactor: Number(values.scale),
     colorScheme: shot.scheme ?? "dark",
     hasTouch: !shot.wide,
@@ -193,7 +326,7 @@ for (const shot of selected) {
   });
   const page = await context.newPage();
   page.on("pageerror", (error) => console.error(`${shot.name}: ${error.message}`));
-  await page.goto(`${values.url}${shot.path}`);
+  await page.goto(`${base}${shot.path}`);
   if (shot.offline) {
     await page.waitForTimeout(1200);
     await context.setOffline(true);
@@ -208,3 +341,4 @@ for (const shot of selected) {
 }
 
 await browser.close();
+await server?.close();

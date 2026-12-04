@@ -3,7 +3,7 @@
 // whole client layer (HTTP, framing, reconnects) runs for real against it.
 //
 // Scenarios (`?mock=<name>`): default, empty, loading, error, signed-out, rate-limited,
-// unreachable, setup, setup-expired, reconnecting, diff, other, expiring, answer-fails,
+// unreachable, setup, setup-expired, reconnecting, diff, write, other, expiring, answer-fails,
 // remote-answer, arrival, no-passkeys, passkey-only, passkeys-off, push-on.
 
 import type { Transport } from "../client";
@@ -309,10 +309,12 @@ class MockBackend implements SocketHost {
       case "GET /api/profiles":
         return ok(data.profiles);
       case "GET /api/fs/folders": {
+        // Like the server: `~` is the home, and the listing names the folder as it was asked for.
         const path = query.get("path") ?? "";
-        if (!path.startsWith("/")) return fail(400, "bad_request", "The path must be absolute.");
-        const folders = data.folderTree[path];
-        return folders ? ok({ path, folders, truncated: false }) : fail(404, "not_found", "No such folder.");
+        const folder = data.folder(path);
+        if (!folder.startsWith("/")) return fail(400, "bad_request", "the folder must be an absolute path");
+        const folders = data.folderTree[folder];
+        return folders ? ok({ path, folders, truncated: false }) : fail(403, "forbidden", `${folder}: No such file or directory`);
       }
       case "GET /api/push/key":
         return ok({ vapid_public_key: "BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSgSnfckjBJuBkr3qBUYIHBQFLXYp5Nksh8U" });
@@ -392,9 +394,10 @@ class MockBackend implements SocketHost {
     if (!profile.available) {
       return fail(400, "bad_request", `\`${profile.description}\` was not found on the server.`);
     }
+    const folder = cwd ? data.folder(cwd) : data.HOME;
+    if (profile.kind !== "ssh" && !data.folderTree[folder]) return fail(400, "bad_request", `${folder} is not a folder`);
     const id = `s${this.nextId++}`;
     const now = Date.now();
-    const folder = cwd || data.HOME;
     const isAgent = profile.kind === "agent";
     const info: SessionInfo = {
       id,

@@ -37,10 +37,12 @@ use another), and is not part of `npm test`. `npm run e2e -- --no-build` skips t
 
 ## Mock mode
 
-Without a server, add `?mock` to any URL (or run with `VITE_MOCK=1`): a mock backend in the
-browser speaks the same REST and WebSocket protocol, with live agents, approvals and shells
-that echo. It stays on for the tab until the tab is closed. `?mock=<scenario>` starts from a
-particular state:
+Without a server, add `?mock` to any URL of the dev server: a mock backend in the browser speaks
+the same REST and WebSocket protocol, with live agents, approvals and shells that echo. It stays
+on for the tab until the tab is closed. `npm run build:mock` writes a build into `dist-mock/` that
+always runs on the mock. The production build (`npm run build`, what the server embeds) has no
+mock at all: the chunk isn't emitted and `?mock` does nothing, so no link can dress a real
+server's address in a fake app. `?mock=<scenario>` starts from a particular state:
 
 | Scenario | Shows |
 | --- | --- |
@@ -52,7 +54,7 @@ particular state:
 | `passkeys-off` | A server without an https `public_url`, so without passkeys (signed out) |
 | `push-on` | This browser subscribed to notifications, with its event switches |
 | `reconnecting`, `arrival` | A dropped WebSocket, and a banner from another session |
-| `diff`, `other`, `expiring` | An edit, a web fetch, and a request about to time out |
+| `diff`, `write`, `other`, `expiring` | An edit, a new file, a web fetch, and a request about to time out |
 | `answer-fails`, `remote-answer` | Answers that fail to send, or come from another device |
 
 In mock mode, /pair knows one code: `KX7-4MP`.
@@ -63,6 +65,9 @@ In mock mode, /pair knows one code: `KX7-4MP`.
 splash screens from `assets/icon/*.svg` into `public/`, and writes the splash `<link>` tags
 into `index.html`.
 
-`npm run screenshots` drives a production preview (`npm run build && npx vite preview --port
-4173`) in Chromium at 390×844 and 1280×800 and saves every screen and state, light and dark,
-into `shots/`. It needs `playwright-core` and a Chromium at `/usr/bin/chromium`.
+`npm run screenshots` builds the mock build, serves it with `vite preview` on a free port for the
+run, and saves every screen and state in Chromium at 390×844, 844×390 (the approval sheet in
+landscape) and 1280×800, light and dark, into `shots/` at 2x (`--scale`). `--only name,name`
+picks shots by prefix, `--no-build` reuses `dist-mock/`, and `--url` shoots a server that is
+already running, such as the dev server. It needs `playwright-core` and a Chromium at
+`/usr/bin/chromium`.
