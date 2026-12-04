@@ -12,6 +12,7 @@
 //! * [`upload`] – pasted images copied to that machine.
 //! * [`install_key`] – a public key added to an SSH host's `authorized_keys`.
 //! * [`tunnel`] – port forwards held open by background ssh processes.
+//! * [`sftp`] – a host's files over SFTP: listings, transfers, file operations.
 
 pub mod askpass;
 pub mod install_key;
@@ -19,6 +20,7 @@ pub mod location;
 pub mod mux;
 mod process;
 pub mod session_ref;
+pub mod sftp;
 pub mod ssh;
 pub mod ssh_config;
 pub mod tmux_control;

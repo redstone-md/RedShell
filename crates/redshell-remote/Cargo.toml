@@ -20,6 +20,10 @@ uuid.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 zeroize = { version = "1", features = ["serde"] }
+thiserror.workspace = true
+# The SFTP protocol, spoken over the stdio of the system ssh (src/sftp.rs).
+russh-sftp = "4"
+tokio = { version = "1", default-features = false, features = ["rt", "process", "io-util", "fs", "time", "sync", "macros"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Ends tunnels with RedShell (PR_SET_PDEATHSIG).

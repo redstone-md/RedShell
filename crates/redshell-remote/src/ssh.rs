@@ -95,6 +95,13 @@ impl SshProfile {
         CommandSpec::new(&self.program).args(args)
     }
 
+    /// A tab's command that opens a login shell in the folder `dir`, through
+    /// the same script as a startup command: a folder that is gone leaves
+    /// the shell in the home folder.
+    pub fn shell_in(&self, dir: &str) -> CommandSpec {
+        self.interactive(Some(startup_script(&crate::mux::shell_join(&["cd".into(), dir.into()]), None)))
+    }
+
     /// Non-interactive command used for listing/killing remote sessions.
     pub fn batch(&self, remote: String) -> CommandSpec {
         self.piped(remote, AskpassMode::Background)
@@ -117,19 +124,59 @@ impl SshProfile {
     /// with a tab (`ControlMaster`), so stopping it ends the forward. Its
     /// prompts go to RedShell's dialogs, as a tab's do.
     pub fn tunnel(&self, forward: &PortForward) -> CommandSpec {
-        let (prompts, env) = self.unattended(AskpassMode::Interactive { pane: None });
-        let keep_alive = format!("ServerAliveInterval={TUNNEL_KEEP_ALIVE_SECS}");
+        let keep_alive = self.background_keep_alive();
         let mut options = vec!["ExitOnForwardFailure=yes", "ControlMaster=no", "ControlPath=none"];
-        if self.keep_alive_secs == 0 {
-            options.push(&keep_alive);
-        }
-        options.extend(prompts);
+        options.extend(keep_alive.as_deref());
         let mut args = vec!["-N".to_owned()];
         args.extend(forward_args(forward));
+        self.prompting(args, options, [])
+    }
+
+    /// The process that serves the host's files over SFTP (the `sftp`
+    /// subsystem every OpenSSH server has) on its stdin and stdout, with the
+    /// options the stock `sftp` client gives ssh: no forwards of any kind,
+    /// no local command, and no remote command or terminal from the config.
+    /// Kept alive like a tunnel, so a dead link ends it; its prompts go to
+    /// RedShell's dialogs.
+    pub fn sftp(&self) -> CommandSpec {
+        let keep_alive = self.background_keep_alive();
+        let mut options = vec![
+            "ForwardX11=no",
+            "ForwardAgent=no",
+            "PermitLocalCommand=no",
+            "ClearAllForwardings=yes",
+            "ControlMaster=no",
+            "RemoteCommand=none",
+            "RequestTTY=no",
+        ];
+        options.extend(keep_alive.as_deref());
+        self.prompting(vec!["-s".to_owned()], options, ["sftp".to_owned()])
+    }
+
+    /// A long-lived process without a terminal: `before` the host's
+    /// arguments, `options` among them and `after` the destination, with
+    /// prompts going to RedShell's dialogs.
+    fn prompting(
+        &self,
+        before: Vec<String>,
+        mut options: Vec<&str>,
+        after: impl IntoIterator<Item = String>,
+    ) -> CommandSpec {
+        let (prompts, env) = self.unattended(AskpassMode::Interactive { pane: None });
+        options.extend(prompts);
+        let mut args = before;
         args.extend(self.base_args(&options));
+        args.extend(after);
         let mut spec = CommandSpec::new(&self.program).args(args);
         spec.env.extend(env);
         spec
+    }
+
+    /// `ServerAliveInterval` for a process RedShell keeps open on its own,
+    /// unless the host sets a keep-alive already: an idle connection would
+    /// otherwise be dropped by the first NAT on the way, unnoticed.
+    fn background_keep_alive(&self) -> Option<String> {
+        (self.keep_alive_secs == 0).then(|| format!("ServerAliveInterval={BACKGROUND_KEEP_ALIVE_SECS}"))
     }
 
     /// The `-o` options and askpass environment of an ssh process without a
@@ -249,9 +296,9 @@ pub fn startup_script(command: &str, attach: Option<&str>) -> String {
     format!("{command}\nexec {}", attach.unwrap_or(r#""$SHELL" -l"#))
 }
 
-/// Seconds between keep-alives of a tunnel when `ssh.keep_alive_secs` is 0:
-/// an idle forward would otherwise be dropped by the first NAT on the way.
-const TUNNEL_KEEP_ALIVE_SECS: u32 = 30;
+/// Seconds between keep-alives of a tunnel or a file browser's connection
+/// when `ssh.keep_alive_secs` is 0.
+const BACKGROUND_KEEP_ALIVE_SECS: u32 = 30;
 
 /// ssh's flag and specification for `forward`: `-L 8080:db:5432`,
 /// `-R 0.0.0.0:9000:localhost:3000`, `-D 1080`.
@@ -526,6 +573,27 @@ mod tests {
         let spec = p.tunnel(&socks);
         assert!(!spec.args.contains(&"BatchMode=yes".to_owned()));
         assert_eq!(spec.env["REDSHELL_ASKPASS"], "t@w.example");
+    }
+
+    #[test]
+    fn a_shell_can_start_in_a_folder() {
+        let p = web(SshHost { forward_agent: true, ..Default::default() });
+        let args = p.shell_in("/srv/my app").args;
+        assert_eq!(args, ["-t", "-A", "w.example", "cd '/srv/my app'\nexec \"$SHELL\" -l"]);
+    }
+
+    #[test]
+    fn sftp_runs_the_subsystem_without_forwards() {
+        let p = web(SshHost { forward_agent: true, port: Some(2222), ..Default::default() });
+        let spec = p.sftp();
+        let (subsystem, args) = spec.args.split_last().unwrap();
+        assert_eq!(subsystem, "sftp");
+        assert_eq!(args[..3], ["-s", "-p", "2222"]);
+        assert_eq!(args.last().unwrap(), "w.example");
+        for option in ["ClearAllForwardings=yes", "ForwardAgent=no", "RemoteCommand=none", "ServerAliveInterval=30"] {
+            assert!(args.contains(&option.to_owned()), "{option}");
+        }
+        assert!(!args.contains(&"-A".to_owned()));
     }
 
     #[test]
