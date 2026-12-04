@@ -1,13 +1,14 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { Check, X } from "lucide-react";
+import { Check, TriangleAlert, X } from "lucide-react";
 import { useState } from "react";
-import { ApiRequestError } from "../../api/http";
-import { keys, useApi } from "../../api/queries";
+import { ApiRequestError, rateLimitMs } from "../../api/http";
+import { keys, useApi, useMe } from "../../api/queries";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
 import { InlineError } from "../../components/InlineError";
 import { inputClass } from "../../components/styles";
 import { Screen } from "../../components/Screen";
+import { isUserCancel } from "../../lib/cancel";
 import { useNow } from "../../lib/hooks";
 import { useNav } from "../../lib/nav";
 import { cx } from "../../lib/platform";
@@ -22,6 +23,7 @@ export function Pair() {
   const api = useApi();
   const nav = useNav();
   const now = useNow();
+  const me = useMe();
   const [code, setCode] = useState("");
   const complete = code.replace("-", "").length === CODE_LENGTH;
 
@@ -35,11 +37,11 @@ export function Pair() {
     mutationFn: (approve: boolean) => (approve ? api.pairing.approve(code) : api.pairing.reject(code)),
   });
 
-  const error = request.error instanceof ApiRequestError ? request.error : null;
+  const wait = rateLimitMs(request.error);
   const problem =
-    error?.code === "rate_limited"
-      ? `Too many wrong codes. Try again in ${clock((error.retryAfterSecs ?? 30) * 1000)}.`
-      : error
+    wait !== null
+      ? `Too many wrong codes. Try again in ${clock(wait)}.`
+      : request.error instanceof ApiRequestError
         ? "That code has expired or doesn't exist. Start pairing again on your computer."
         : null;
 
@@ -88,12 +90,21 @@ export function Pair() {
           <div className="mt-6 animate-enter rounded-xl border border-border bg-card p-4">
             <p className="text-heading">{request.data.device_name}</p>
             <p className="mt-0.5 text-footnote text-muted-foreground">
-              {request.data.platform ? `${request.data.platform} · ` : ""}Requested {longAge(request.data.created_at, now)}
+              Named by the device{request.data.platform ? ` · ${request.data.platform}` : ""}
             </p>
             <p className="mt-0.5 text-footnote text-muted-foreground">
-              From <span className="font-mono">{request.data.ip}</span>
+              Requested {longAge(request.data.created_at, now)} from <span className="font-mono">{request.data.ip}</span>
             </p>
-            {answer.isError && (
+            {request.data.same_address === false && (
+              <p className="mt-3 flex items-start gap-1.5 text-footnote font-medium text-state-warn">
+                <TriangleAlert size={14} className="mt-0.5 shrink-0" aria-hidden />
+                <span>This request came from a different network than this browser. If someone sent you this code, reject it.</span>
+              </p>
+            )}
+            <p className="mt-3 border-t border-border pt-3 text-body">
+              Approving signs this device in as {me.data?.username ?? "you"}, with access to every session on this server.
+            </p>
+            {answer.isError && !isUserCancel(answer.error) && (
               <InlineError alert className="mt-3">
                 Couldn't send your answer. Try again.
               </InlineError>
