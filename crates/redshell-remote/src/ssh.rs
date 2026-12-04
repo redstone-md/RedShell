@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use redshell_core::settings::{MultiplexerKind, SshHost, SshSettings};
+use redshell_core::settings::{ForwardKind, MultiplexerKind, PortForward, SshHost, SshSettings};
 use redshell_core::{CommandSpec, LaunchKind, LaunchProfile, LaunchProvider, Launchable, SessionId};
 
 use crate::askpass::{Askpass, AskpassMode, AskpassTarget};
@@ -81,9 +81,13 @@ impl SshProfile {
         args
     }
 
-    /// Interactive command that runs `remote` (already shell-quoted) with a TTY.
+    /// Interactive command that runs `remote` (already shell-quoted) with a
+    /// TTY, forwarding the ssh agent when the host asks for it.
     pub fn interactive(&self, remote: Option<String>) -> CommandSpec {
         let mut args = vec!["-t".to_owned()];
+        if self.host.forward_agent {
+            args.push("-A".into());
+        }
         args.extend(self.base_args(&[]));
         if let Some(r) = remote {
             args.push(r);
@@ -96,12 +100,45 @@ impl SshProfile {
         self.piped(remote, AskpassMode::Background)
     }
 
-    /// A command without a terminal that runs `remote`. With askpass, its
-    /// prompts go to RedShell in `mode`; without, ssh never prompts
-    /// (`BatchMode`). A background run that has no stored password turns
-    /// password logins off, so polling never shows the server an empty
-    /// password, and never tries keyboard-interactive (one-time codes).
+    /// A command without a terminal that runs `remote`, prompting as
+    /// [`Self::unattended`] says.
     pub fn piped(&self, remote: String, mode: AskpassMode) -> CommandSpec {
+        let (options, env) = self.unattended(mode);
+        let mut args = self.base_args(options);
+        args.push(remote);
+        let mut spec = CommandSpec::new(&self.program).args(args);
+        spec.env.extend(env);
+        spec
+    }
+
+    /// The process that holds `forward` open for as long as it runs: no
+    /// remote command (`-N`), gone as soon as the forward can't be set up,
+    /// kept alive through idle stretches, and never sharing a connection
+    /// with a tab (`ControlMaster`), so stopping it ends the forward. Its
+    /// prompts go to RedShell's dialogs, as a tab's do.
+    pub fn tunnel(&self, forward: &PortForward) -> CommandSpec {
+        let (prompts, env) = self.unattended(AskpassMode::Interactive { pane: None });
+        let keep_alive = format!("ServerAliveInterval={TUNNEL_KEEP_ALIVE_SECS}");
+        let mut options = vec!["ExitOnForwardFailure=yes", "ControlMaster=no", "ControlPath=none"];
+        if self.keep_alive_secs == 0 {
+            options.push(&keep_alive);
+        }
+        options.extend(prompts);
+        let mut args = vec!["-N".to_owned()];
+        args.extend(forward_args(forward));
+        args.extend(self.base_args(&options));
+        let mut spec = CommandSpec::new(&self.program).args(args);
+        spec.env.extend(env);
+        spec
+    }
+
+    /// The `-o` options and askpass environment of an ssh process without a
+    /// terminal. With askpass, its prompts go to RedShell in `mode`;
+    /// without, ssh never prompts (`BatchMode`). A background run that has
+    /// no stored password turns password logins off, so polling never shows
+    /// the server an empty password, and never tries keyboard-interactive
+    /// (one-time codes).
+    fn unattended(&self, mode: AskpassMode) -> (&'static [&'static str], BTreeMap<String, String>) {
         let grant = self.askpass.as_ref().and_then(|a| a.0.grant(&self.program, &self.askpass_target(), mode));
         let options: &[&str] = match (&grant, mode) {
             (None, _) => &["BatchMode=yes", "ConnectTimeout=6"],
@@ -116,11 +153,7 @@ impl SshProfile {
                 "ConnectTimeout=6",
             ],
         };
-        let mut args = self.base_args(options);
-        args.push(remote);
-        let mut spec = CommandSpec::new(&self.program).args(args);
-        spec.env.extend(grant.map(|g| g.env).unwrap_or_default());
-        spec
+        (options, grant.map(|g| g.env).unwrap_or_default())
     }
 
     /// The askpass environment for the tab `pane` running this host's `ssh`
@@ -191,13 +224,48 @@ impl Launchable for SshProfile {
     fn available(&self) -> bool {
         which::which(&self.program).is_ok()
     }
+    /// `ssh -t host`, joining the host's multiplexer session if it has one,
+    /// after its startup command if it has one (see [`startup_script`]).
     fn command(&self) -> CommandSpec {
-        let remote = self.host.attach_session.as_ref().map(|session| {
+        let attach = self.host.attach_session.as_ref().map(|session| {
             let mux = self.multiplexer(MultiplexerKind::Tmux);
             crate::mux::shell_join(&mux.attach_or_create(session))
         });
+        let startup = self.host.startup_command.as_deref().map(str::trim).filter(|c| !c.is_empty());
+        let remote = match startup {
+            Some(command) => Some(startup_script(command, attach.as_deref())),
+            None => attach,
+        };
         self.interactive(remote)
     }
+}
+
+/// What the remote shell runs for a host with a startup `command`: the
+/// command, then (`exec`) the multiplexer session `attach` joins, or else a
+/// login shell, so the tab stays open once the command is done. The command
+/// is shell code the user wrote and is passed as it is; a newline ends it,
+/// which a trailing `&`, `;` or `# comment` can't swallow.
+pub fn startup_script(command: &str, attach: Option<&str>) -> String {
+    format!("{command}\nexec {}", attach.unwrap_or(r#""$SHELL" -l"#))
+}
+
+/// Seconds between keep-alives of a tunnel when `ssh.keep_alive_secs` is 0:
+/// an idle forward would otherwise be dropped by the first NAT on the way.
+const TUNNEL_KEEP_ALIVE_SECS: u32 = 30;
+
+/// ssh's flag and specification for `forward`: `-L 8080:db:5432`,
+/// `-R 0.0.0.0:9000:localhost:3000`, `-D 1080`.
+pub fn forward_args(forward: &PortForward) -> [String; 2] {
+    let flag = match forward.kind {
+        ForwardKind::Local => "-L",
+        ForwardKind::Remote => "-R",
+        ForwardKind::Dynamic => "-D",
+    };
+    let spec = match forward.target() {
+        Some(target) => format!("{}:{target}", forward.bind()),
+        None => forward.bind(),
+    };
+    [flag.to_owned(), spec]
 }
 
 /// All SSH hosts: explicit ones from settings plus `~/.ssh/config`.
@@ -377,6 +445,87 @@ mod tests {
 
         let attach = piped(true, false, AskpassMode::Interactive { pane: None });
         assert_eq!(attach.args, ["-o", "ConnectTimeout=6", "b.example", "ls"]);
+    }
+
+    fn web(host: SshHost) -> SshProfile {
+        let host = SshHost { name: "web".into(), host: "w.example".into(), ..host };
+        SshProfile { host, program: "ssh".into(), ..Default::default() }
+    }
+
+    #[test]
+    fn the_agent_goes_only_to_the_hosts_tabs() {
+        let p = web(SshHost { forward_agent: true, ..Default::default() });
+        assert_eq!(p.command().args, ["-t", "-A", "w.example"]);
+        assert!(!p.batch("ls".into()).args.contains(&"-A".to_owned()));
+        assert!(!p.tunnel(&PortForward { bind_port: 1080, ..Default::default() }).args.contains(&"-A".to_owned()));
+    }
+
+    #[test]
+    fn a_startup_command_runs_before_the_shell_or_the_session() {
+        let remote = |host: SshHost| web(host).command().args.last().cloned().unwrap();
+        let startup = |command: &str| SshHost { startup_command: Some(command.into()), ..Default::default() };
+        assert_eq!(remote(startup(" cd /srv/app ")), "cd /srv/app\nexec \"$SHELL\" -l");
+        // What would swallow a `;` leaves the newline alone.
+        for command in ["htop &", "make;", "ls # a comment"] {
+            assert_eq!(remote(startup(command)), format!("{command}\nexec \"$SHELL\" -l"));
+        }
+        let attach = SshHost { attach_session: Some("my work".into()), ..startup("cd /srv") };
+        assert_eq!(remote(attach), "cd /srv\nexec tmux new-session -A -s 'my work'");
+        assert_eq!(web(startup("  ")).command().args, ["-t", "w.example"]);
+    }
+
+    #[test]
+    fn forwards_become_ssh_specifications() {
+        let local = PortForward {
+            bind_port: 8080,
+            target_host: Some("db".into()),
+            target_port: Some(5432),
+            ..Default::default()
+        };
+        assert_eq!(forward_args(&local), ["-L", "8080:db:5432"]);
+        let remote = PortForward { kind: ForwardKind::Remote, bind_address: Some("0.0.0.0".into()), ..local.clone() };
+        assert_eq!(forward_args(&remote), ["-R", "0.0.0.0:8080:db:5432"]);
+        let v6 = PortForward { bind_address: Some("::1".into()), target_host: Some("::1".into()), ..local };
+        assert_eq!(forward_args(&v6), ["-L", "[::1]:8080:[::1]:5432"]);
+        let socks = PortForward { kind: ForwardKind::Dynamic, bind_port: 1080, ..Default::default() };
+        assert_eq!(forward_args(&socks), ["-D", "1080"]);
+    }
+
+    #[test]
+    fn a_tunnel_holds_only_its_forward_and_shares_no_connection() {
+        let socks = PortForward { kind: ForwardKind::Dynamic, bind_port: 1080, ..Default::default() };
+        let mut p = web(SshHost { user: Some("me".into()), ..Default::default() });
+        let spec = p.tunnel(&socks);
+        let expected = [
+            "-N",
+            "-D",
+            "1080",
+            "-l",
+            "me",
+            "-o",
+            "ExitOnForwardFailure=yes",
+            "-o",
+            "ControlMaster=no",
+            "-o",
+            "ControlPath=none",
+            "-o",
+            "ServerAliveInterval=30",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ConnectTimeout=6",
+            "w.example",
+        ];
+        assert_eq!(spec.args, expected);
+        // The host's own keep-alive is not doubled.
+        p.keep_alive_secs = 15;
+        assert_eq!(p.tunnel(&socks).args.iter().filter(|a| a.starts_with("ServerAliveInterval")).count(), 1);
+        // With askpass its prompts may ask the user, like a tab's.
+        let askpass = Askpass(std::sync::Arc::new(FakeBroker { modern: true, password: false }));
+        let p = SshProfile { askpass: Some(askpass), ..p };
+        let spec = p.tunnel(&socks);
+        assert!(!spec.args.contains(&"BatchMode=yes".to_owned()));
+        assert_eq!(spec.env["REDSHELL_ASKPASS"], "t@w.example");
     }
 
     #[test]
