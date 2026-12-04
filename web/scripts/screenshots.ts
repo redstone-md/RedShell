@@ -255,6 +255,16 @@ const shots: Shot[] = [
   { name: "settings-passkey-only-dark", path: "/settings?mock=passkey-only" },
   { name: "passkeys-dark", path: "/settings/passkeys?mock" },
   { name: "devices-dark", path: "/settings/devices?mock" },
+  {
+    name: "confirm-identity-dark",
+    path: "/settings/devices/device/1?mock",
+    act: async (page) => {
+      await page.getByRole("button", { name: "Revoke" }).click();
+      await page.getByRole("dialog").getByRole("button", { name: "Revoke" }).click();
+      await page.getByRole("dialog", { name: "Confirm it's you" }).waitFor();
+      await page.waitForTimeout(400);
+    },
+  },
   { name: "notifications-dark", path: "/settings/notifications?mock" },
   { name: "notifications-on-dark", path: "/settings/notifications?mock=push-on" },
   { name: "password-light", path: "/settings/password?mock", scheme: "light" },
