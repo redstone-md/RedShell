@@ -188,6 +188,11 @@ impl Secrets {
         if self.stale.lock().contains(account) {
             return None;
         }
+        self.stored(account)
+    }
+
+    /// The stored secret of `account`, refused or not.
+    fn stored(&self, account: &str) -> Option<Zeroizing<String>> {
         if let Some(cached) = self.cache.lock().get(account) {
             return cached.clone();
         }
@@ -201,13 +206,26 @@ impl Secrets {
 
     /// Stores `secret` for `account` (the user chose to remember it).
     pub fn remember(&self, account: &str, secret: &str) {
-        self.stale.lock().remove(account);
-        match self.store.set(account, secret) {
-            Ok(()) => {
-                self.cache.lock().insert(account.to_owned(), Some(Zeroizing::new(secret.to_owned())));
-            }
-            Err(err) => log::warn!("couldn't store {account} in the keychain: {err:#}"),
+        if let Err(err) = self.store_secret(account, secret) {
+            log::warn!("couldn't store {account} in the keychain: {err:#}");
         }
+    }
+
+    fn store_secret(&self, account: &str, secret: &str) -> anyhow::Result<()> {
+        self.stale.lock().remove(account);
+        self.store.set(account, secret)?;
+        self.cache.lock().insert(account.to_owned(), Some(Zeroizing::new(secret.to_owned())));
+        Ok(())
+    }
+
+    /// Whether host `name` has a password saved (even one it refused).
+    pub fn has_password(&self, name: &str) -> bool {
+        self.stored(&password_account(name)).is_some()
+    }
+
+    /// Saves `password` as host `name`'s (the host editor).
+    pub fn set_password(&self, name: &str, password: &str) -> anyhow::Result<()> {
+        self.store_secret(&password_account(name), password)
     }
 
     /// The host refused the stored secret of `account`.
@@ -232,7 +250,8 @@ impl Secrets {
         }
     }
 
-    /// Deletes a host's stored password when the host is deleted.
+    /// Deletes a host's stored password: the host is deleted, or the user
+    /// removed it in the host editor.
     pub fn forget_host(&self, name: &str) {
         let account = password_account(name);
         if let Err(err) = self.store.delete(&account) {
@@ -255,6 +274,16 @@ mod tests {
         assert!(secrets.usable("ssh-password:box").is_none());
         secrets.remember("ssh-password:box", "new");
         assert_eq!(secrets.usable("ssh-password:box").as_deref().map(String::as_str), Some("new"));
+    }
+
+    #[test]
+    fn a_refused_password_is_still_saved_until_replaced() {
+        let secrets = Secrets::new(MemoryStore::default().with(&password_account("box"), "old"));
+        secrets.mark_stale(&password_account("box"));
+        assert!(secrets.has_password("box"), "the editor shows it, to change or remove");
+        secrets.set_password("box", "new").unwrap();
+        assert_eq!(secrets.usable(&password_account("box")).as_deref().map(String::as_str), Some("new"));
+        assert!(!secrets.has_password("other"));
     }
 
     #[test]

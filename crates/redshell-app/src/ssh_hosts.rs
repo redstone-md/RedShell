@@ -1,6 +1,7 @@
 //! Every change to the saved SSH hosts goes through here: saving one (new
 //! or edited), renaming, duplicating and deleting it, and the checks a host
-//! has to pass first.
+//! has to pass first. A host's password in the keychain follows it: it is
+//! renamed and deleted with the host, and never copied.
 //!
 //! A host only listed in `~/.ssh/config` is never copied whole: saving it
 //! writes a `[[ssh.hosts]]` entry of the same name holding just the fields
@@ -8,9 +9,10 @@
 
 use std::path::PathBuf;
 
-use gpui::App;
+use gpui::{App, AppContext as _};
 use redshell_core::settings::{MultiplexerKind, SshHost};
 use redshell_remote::ssh_config;
+use zeroize::Zeroizing;
 
 use crate::state::{AppState, update_settings};
 
@@ -287,33 +289,73 @@ impl HostBook {
     }
 }
 
+/// What saving a host does to its password in the keychain.
+#[derive(Default)]
+pub enum PasswordChange {
+    #[default]
+    Keep,
+    Set(Zeroizing<String>),
+    Remove,
+}
+
 /// Saves `form` over `source` and returns the name it was saved under.
-pub fn save(cx: &mut App, book: &HostBook, source: &Source, form: &HostForm) -> Result<String, Vec<HostError>> {
+/// A renamed host's saved password follows it, then `password` applies.
+pub fn save(
+    cx: &mut App,
+    book: &HostBook,
+    source: &Source,
+    form: &HostForm,
+    password: PasswordChange,
+) -> Result<String, Vec<HostError>> {
     let entry = HostBook::entry(source, book.check(source, form)?);
     let name = entry.name.clone();
-    match source {
-        Source::Saved(original) if *original != name => rename(cx, original, entry),
-        Source::Saved(original) => update_settings(cx, |s| replace(&mut s.ssh.hosts, original, entry)),
-        Source::New | Source::Imported(_) => update_settings(cx, |s| s.ssh.hosts.push(entry)),
+    let renamed = match source {
+        Source::Saved(original) => {
+            update_settings(cx, |s| replace(&mut s.ssh.hosts, original, entry));
+            Some(original.clone()).filter(|original| *original != name)
+        }
+        Source::New | Source::Imported(_) => {
+            update_settings(cx, |s| s.ssh.hosts.push(entry));
+            None
+        }
+    };
+    if renamed.is_some() || !matches!(password, PasswordChange::Keep) {
+        let (secrets, name) = (cx.global::<AppState>().secrets.clone(), name.clone());
+        // One task, in order: a rename must not move the old password over a new one.
+        cx.background_spawn(async move {
+            if let Some(original) = renamed {
+                secrets.rename_host(&original, &name);
+            }
+            match password {
+                PasswordChange::Keep => {}
+                PasswordChange::Set(password) => {
+                    if let Err(err) = secrets.set_password(&name, &password) {
+                        log::warn!("couldn't save the password of {name}: {err:#}");
+                    }
+                }
+                PasswordChange::Remove => secrets.forget_host(&name),
+            }
+        })
+        .detach();
     }
     Ok(name)
 }
 
-/// Puts `entry` in the place of the saved host `from`, under its new name.
-/// Renaming is an operation of its own: whatever is kept under a host's
-/// name has to follow it.
-pub fn rename(cx: &mut App, from: &str, entry: SshHost) {
-    update_settings(cx, |s| replace(&mut s.ssh.hosts, from, entry));
-}
-
-/// Removes the saved host `name`. For a host named after a `~/.ssh/config`
-/// alias that resets it to the file's entry.
+/// Removes the saved host `name` and its saved password. For a host named
+/// after a `~/.ssh/config` alias that resets it to the file's entry, and
+/// the password stays: the host is still there under that name.
 pub fn delete(cx: &mut App, name: &str) {
+    let resets = HostBook::load(cx).alias(name).is_some();
     update_settings(cx, |s| s.ssh.hosts.retain(|h| h.name != name));
+    if !resets {
+        let (secrets, name) = (cx.global::<AppState>().secrets.clone(), name.to_owned());
+        cx.background_spawn(async move { secrets.forget_host(&name) }).detach();
+    }
 }
 
 /// Saves a copy of host `name` right after it and returns the copy's name.
 /// A copy of a host that ssh resolves by alias gets the alias as its address.
+/// Its saved password is not copied.
 pub fn duplicate(cx: &mut App, name: &str) -> Option<String> {
     let book = HostBook::load(cx);
     let source = book.source(name)?;

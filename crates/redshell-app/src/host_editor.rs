@@ -1,5 +1,9 @@
 //! The dialog that adds or edits an SSH host. It only collects the form:
 //! checking and saving go through [`ssh_hosts`](crate::ssh_hosts).
+//!
+//! The host's password lives in the system keychain, not in the form: the
+//! editor shows whether one is saved, and a new one (or its removal) is
+//! applied on Save, so Cancel changes nothing.
 
 use gpui::prelude::*;
 use gpui::{
@@ -12,7 +16,11 @@ use redshell_ui::{
     ThemeExt, key_hints, modal_footer, modal_header, section_label, setting_row, space,
 };
 
-use crate::ssh_hosts::{self, Field, HostBook, HostError, HostForm, Source};
+use redshell_app::secrets::Secrets;
+use zeroize::Zeroizing;
+
+use crate::ssh_hosts::{self, Field, HostBook, HostError, HostForm, PasswordChange, Source};
+use crate::state::AppState;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum HostEditorEvent {
@@ -34,11 +42,12 @@ pub enum HostEditorEvent {
 enum Row {
     Section(&'static str),
     Input(Field),
+    Password,
     Multiplexer,
 }
 
-/// The form, top to bottom. Secrets (a password) belong in Authentication.
-const LAYOUT: [Row; 15] = [
+/// The form, top to bottom.
+const LAYOUT: [Row; 16] = [
     Row::Section("Connection"),
     Row::Input(Field::Name),
     Row::Input(Field::Address),
@@ -47,6 +56,7 @@ const LAYOUT: [Row; 15] = [
     Row::Input(Field::JumpHost),
     Row::Section("Authentication"),
     Row::Input(Field::KeyFile),
+    Row::Password,
     Row::Section("Organize"),
     Row::Input(Field::Group),
     Row::Input(Field::Tags),
@@ -56,12 +66,44 @@ const LAYOUT: [Row; 15] = [
     Row::Input(Field::ExtraArgs),
 ];
 
+/// The host's password, as the Authentication section shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PasswordRow {
+    /// Asking the keychain.
+    Checking,
+    /// There is no keychain to save it in.
+    Unavailable,
+    Saved,
+    /// A password is being typed, to save or (`replaces`) to replace the
+    /// saved one. Left empty it changes nothing.
+    Typing {
+        replaces: bool,
+    },
+    /// The saved password goes on Save.
+    Removing,
+}
+
+impl PasswordRow {
+    /// What the keychain holds for host `name`. Blocking.
+    fn of(secrets: &Secrets, name: &str) -> Self {
+        if !secrets.persistent() {
+            Self::Unavailable
+        } else if !name.is_empty() && secrets.has_password(name) {
+            Self::Saved
+        } else {
+            Self::Typing { replaces: false }
+        }
+    }
+}
+
 pub struct HostEditor {
     book: HostBook,
     source: Source,
     /// One input per text field, in [`Field::ALL`] order.
     inputs: Vec<(Field, Entity<TextInput>)>,
     multiplexer: Option<MultiplexerKind>,
+    password: Entity<TextInput>,
+    password_row: PasswordRow,
     errors: Vec<HostError>,
     /// Set by the first save attempt; the errors then follow every edit.
     checked: bool,
@@ -102,11 +144,16 @@ impl HostEditor {
             })
             .collect();
         inputs[0].1.read(cx).focus(window);
+        let password = cx.new(|cx| TextInput::new(cx).masked(true).placeholder("Password"));
+        subs.push(cx.subscribe_in(&password, window, Self::on_password_input));
+        Self::check_password(host.name, cx);
         Self {
             book,
             source,
             inputs,
             multiplexer: form.multiplexer,
+            password,
+            password_row: PasswordRow::Checking,
             errors: Vec::new(),
             checked: false,
             focus: cx.focus_handle(),
@@ -114,6 +161,21 @@ impl HostEditor {
             scroll: ScrollHandle::new(),
             _subs: subs,
         }
+    }
+
+    /// Finds out, off the UI thread, whether host `name` has a saved password.
+    fn check_password(name: String, cx: &mut Context<Self>) {
+        let secrets = cx.global::<AppState>().secrets.clone();
+        let check = cx.background_spawn(async move { PasswordRow::of(&secrets, &name) });
+        cx.spawn(async move |this, cx| {
+            let row = check.await;
+            this.update(cx, |this, cx| {
+                this.password_row = row;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn input(&self, field: Field) -> &Entity<TextInput> {
@@ -156,6 +218,43 @@ impl HostEditor {
         }
     }
 
+    fn on_password_input(
+        &mut self,
+        _: &Entity<TextInput>,
+        ev: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match ev {
+            InputEvent::Submit => self.save(false, window, cx),
+            InputEvent::SubmitStrong => self.save(true, window, cx),
+            InputEvent::Cancel => cx.emit(HostEditorEvent::Close),
+            InputEvent::Tab => self.focus_field(Field::Group, window, cx),
+            InputEvent::BackTab => self.focus_field(Field::KeyFile, window, cx),
+            InputEvent::Changed(_) | InputEvent::Up | InputEvent::Down => {}
+        }
+    }
+
+    /// Moves the password row to `row`; typing a password focuses its input.
+    fn set_password_row(&mut self, row: PasswordRow, window: &mut Window, cx: &mut Context<Self>) {
+        self.password_row = row;
+        self.password.update(cx, |input, cx| input.set_value("", cx));
+        if matches!(row, PasswordRow::Typing { .. }) {
+            self.password.read(cx).focus(window);
+        }
+        cx.notify();
+    }
+
+    /// What saving does to the keychain.
+    fn password_change(&self, cx: &App) -> PasswordChange {
+        let typed = self.password.read(cx).value();
+        match self.password_row {
+            PasswordRow::Typing { .. } if !typed.is_empty() => PasswordChange::Set(Zeroizing::new(typed.to_owned())),
+            PasswordRow::Removing => PasswordChange::Remove,
+            _ => PasswordChange::Keep,
+        }
+    }
+
     /// Escape and Enter when no input has the keyboard.
     fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         match ev.keystroke.key.as_str() {
@@ -168,8 +267,8 @@ impl HostEditor {
 
     /// Saves the host, or shows what is wrong and focuses the first such field.
     fn save(&mut self, connect: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let form = self.form(cx);
-        match ssh_hosts::save(cx, &self.book, &self.source, &form) {
+        let (form, password) = (self.form(cx), self.password_change(cx));
+        match ssh_hosts::save(cx, &self.book, &self.source, &form, password) {
             Ok(name) => cx.emit(HostEditorEvent::Saved { name, connect }),
             Err(errors) => {
                 if let Some(first) = errors.first() {
@@ -229,6 +328,7 @@ impl HostEditor {
         match row {
             Row::Section(label) => section_label(*label, cx).into_any_element(),
             Row::Input(field) => self.field_row(*field, cx),
+            Row::Password => self.password_row(cx),
             Row::Multiplexer => self.multiplexer_row(cx),
         }
     }
@@ -281,6 +381,71 @@ impl HostEditor {
                 })
                 .into_any_element()
         })
+    }
+
+    /// "Saved in keychain" with Change and Remove, or the input for a new
+    /// password; nothing to do without a keychain.
+    fn password_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let button = |id: &'static str, label: &'static str, variant, row: PasswordRow| {
+            Button::new(id)
+                .label(label)
+                .variant(variant)
+                .size(ButtonSize::Sm)
+                .on_click(cx.listener(move |this, _, window, cx| this.set_password_row(row, window, cx)))
+                .into_any_element()
+        };
+        let t = cx.theme();
+        let muted =
+            |text: &'static str| div().flex_1().text_size(t.text_sm()).text_color(t.ui().muted_foreground).child(text);
+        let (description, control): (Option<&str>, AnyElement) = match self.password_row {
+            PasswordRow::Checking => (None, muted("Checking the keychain…").into_any_element()),
+            PasswordRow::Unavailable => {
+                (Some("No system keychain to save it in"), muted("Keychain unavailable").into_any_element())
+            }
+            PasswordRow::Saved => (
+                None,
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(space::S1_5)
+                    .child(div().flex_1().text_size(t.text_sm()).child("Saved in keychain"))
+                    .child(button(
+                        "host-password-change",
+                        "Change",
+                        ButtonVariant::Outline,
+                        PasswordRow::Typing { replaces: true },
+                    ))
+                    .child(button(
+                        "host-password-remove",
+                        "Remove",
+                        ButtonVariant::GhostDestructive,
+                        PasswordRow::Removing,
+                    ))
+                    .into_any_element(),
+            ),
+            PasswordRow::Typing { replaces } => (
+                Some(if replaces { "Replaces the saved one" } else { "Kept in the system keychain" }),
+                div()
+                    .flex()
+                    .gap(space::S1_5)
+                    .child(div().flex_1().min_w_0().child(self.password.clone()))
+                    .when(replaces, |d| {
+                        d.child(button("host-password-keep", "Keep", ButtonVariant::Ghost, PasswordRow::Saved))
+                    })
+                    .into_any_element(),
+            ),
+            PasswordRow::Removing => (
+                None,
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(space::S1_5)
+                    .child(muted("Removed when you save"))
+                    .child(button("host-password-undo", "Undo", ButtonVariant::Ghost, PasswordRow::Saved))
+                    .into_any_element(),
+            ),
+        };
+        setting_row("Password", description, div().w(px(CONTROL_WIDTH)).child(control), cx)
     }
 
     fn multiplexer_row(&self, cx: &mut Context<Self>) -> AnyElement {
