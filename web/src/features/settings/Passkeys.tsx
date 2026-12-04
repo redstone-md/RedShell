@@ -10,6 +10,7 @@ import { inputClass } from "../../components/styles";
 import { ButtonRow, Group, Section } from "../../components/List";
 import { Screen } from "../../components/Screen";
 import { useNow } from "../../lib/hooks";
+import { MAX_LENGTH } from "../../lib/limits";
 import { day } from "../../lib/time";
 import { toast } from "../../state/ui";
 import { PasskeyIcon } from "../../components/PasskeyIcon";
@@ -69,7 +70,7 @@ function PasskeyDialog({ passkey, last, onClose }: { passkey: Passkey; last: boo
           if (name.trim()) rename.mutate();
         }}
       >
-        <input aria-label="Name" className={inputClass} value={name} onChange={(event) => setName(event.target.value)} />
+        <input aria-label="Name" className={inputClass} value={name} maxLength={MAX_LENGTH.passkeyName} onChange={(event) => setName(event.target.value)} />
         <div className="grid grid-cols-2 gap-2">
           <Button onClick={onClose}>Cancel</Button>
           <Button type="submit" variant="primary" pending={rename.isPending} disabled={!name.trim()}>

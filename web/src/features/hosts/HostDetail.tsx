@@ -13,6 +13,7 @@ import { ButtonRow, FieldRow, Footnote, Group, Row, Section } from "../../compon
 import { Screen } from "../../components/Screen";
 import { Switch } from "../../components/Switch";
 import { describeForward, optionalText, parsePort } from "../../lib/hosts";
+import { MAX_HOST_ENTRIES, MAX_LENGTH } from "../../lib/limits";
 import { useNav } from "../../lib/nav";
 import { toast } from "../../state/ui";
 import { ForwardSheet } from "./ForwardSheet";
@@ -30,23 +31,24 @@ interface FieldSpec {
   placeholder: string;
   mono?: boolean;
   inputMode?: "numeric";
+  maxLength: number;
 }
 
 /** The fields, in the groups the form shows them in: who it is, how to reach it, and on connect. */
 const IDENTITY: FieldSpec[] = [
-  { key: "name", label: "Name", placeholder: "prod-api" },
-  { key: "host", label: "Host", placeholder: "10.0.4.12", mono: true },
+  { key: "name", label: "Name", placeholder: "prod-api", maxLength: MAX_LENGTH.hostName },
+  { key: "host", label: "Host", placeholder: "10.0.4.12", mono: true, maxLength: MAX_LENGTH.hostName },
 ];
 
 const CONNECTION: FieldSpec[] = [
-  { key: "user", label: "User", placeholder: "deploy", mono: true },
-  { key: "port", label: "Port", placeholder: "22", mono: true, inputMode: "numeric" },
-  { key: "identity_file", label: "Identity file", placeholder: "~/.ssh/id_ed25519", mono: true },
-  { key: "jump_host", label: "Jump host", placeholder: "bastion", mono: true },
-  { key: "group", label: "Group", placeholder: "Production" },
+  { key: "user", label: "User", placeholder: "deploy", mono: true, maxLength: MAX_LENGTH.hostName },
+  { key: "port", label: "Port", placeholder: "22", mono: true, inputMode: "numeric", maxLength: MAX_LENGTH.port },
+  { key: "identity_file", label: "Identity file", placeholder: "~/.ssh/id_ed25519", mono: true, maxLength: MAX_LENGTH.hostCommand },
+  { key: "jump_host", label: "Jump host", placeholder: "bastion", mono: true, maxLength: MAX_LENGTH.hostName },
+  { key: "group", label: "Group", placeholder: "Production", maxLength: MAX_LENGTH.hostName },
 ];
 
-const STARTUP: FieldSpec = { key: "startup_command", label: "Startup command", placeholder: "tmux attach", mono: true };
+const STARTUP: FieldSpec = { key: "startup_command", label: "Startup command", placeholder: "tmux attach", mono: true, maxLength: MAX_LENGTH.hostCommand };
 
 const toDraft = (host: SshHost | undefined): Draft => ({
   name: host?.name ?? "",
@@ -104,7 +106,7 @@ function Forwards({ forwards, onChange }: { forwards: PortForward[]; onChange: (
             onClick={() => setEditing({ index })}
           />
         ))}
-        <ButtonRow icon={<Plus size={20} />} label="Add port forward" onClick={() => setEditing("new")} />
+        <ButtonRow icon={<Plus size={20} />} label="Add port forward" disabled={forwards.length >= MAX_HOST_ENTRIES} onClick={() => setEditing("new")} />
       </Group>
       {editing !== null && (
         <ForwardSheet
@@ -152,13 +154,14 @@ function HostForm({ host }: { host?: SshHost }) {
     if (ready) save.mutate();
   };
 
-  const field = ({ key, label, placeholder, mono, inputMode }: FieldSpec) => (
+  const field = ({ key, label, placeholder, mono, inputMode, maxLength }: FieldSpec) => (
     <FieldRow
       key={key}
       label={label}
       placeholder={placeholder}
       mono={mono}
       inputMode={inputMode}
+      maxLength={maxLength}
       form="host-form"
       value={draft[key]}
       onChange={(event) => setDraft({ ...draft, [key]: event.target.value })}

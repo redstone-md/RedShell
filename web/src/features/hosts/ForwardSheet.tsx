@@ -6,6 +6,7 @@ import { Segmented } from "../../components/Segmented";
 import { Sheet, SheetHeader } from "../../components/Sheet";
 import { Switch } from "../../components/Switch";
 import { FORWARD_KINDS, optionalText, parsePort } from "../../lib/hosts";
+import { MAX_LENGTH } from "../../lib/limits";
 
 interface Draft {
   kind: ForwardKind;
@@ -89,17 +90,21 @@ export function ForwardSheet({ forward, onSave, onRemove, onClosed }: ForwardShe
     close();
   };
 
-  const row = (key: "label" | "bindAddress" | "bindPort" | "targetHost" | "targetPort", label: string, placeholder: string) => (
-    <FieldRow
-      label={label}
-      mono={key !== "label"}
-      inputMode={key === "bindPort" || key === "targetPort" ? "numeric" : undefined}
-      placeholder={placeholder}
-      form={formId}
-      value={draft[key]}
-      onChange={(event) => set(key, event.target.value)}
-    />
-  );
+  const row = (key: "label" | "bindAddress" | "bindPort" | "targetHost" | "targetPort", label: string, placeholder: string) => {
+    const port = key === "bindPort" || key === "targetPort";
+    return (
+      <FieldRow
+        label={label}
+        mono={key !== "label"}
+        inputMode={port ? "numeric" : undefined}
+        maxLength={port ? MAX_LENGTH.port : MAX_LENGTH.hostName}
+        placeholder={placeholder}
+        form={formId}
+        value={draft[key]}
+        onChange={(event) => set(key, event.target.value)}
+      />
+    );
+  };
 
   return (
     <Sheet open={open} onDismiss={close} onClosed={onClosed} labelledBy={titleId} size="page" wideWidth={520}>

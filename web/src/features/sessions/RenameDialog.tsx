@@ -3,6 +3,7 @@ import { Button } from "../../components/Button";
 import { Dialog } from "../../components/Dialog";
 import { InlineError } from "../../components/InlineError";
 import { inputClass } from "../../components/styles";
+import { MAX_LENGTH } from "../../lib/limits";
 
 interface RenameDialogProps {
   initial: string;
@@ -33,6 +34,7 @@ export function RenameDialog({ initial, placeholder, pending, failed, onSave, on
           autoFocus
           enterKeyHint="done"
           placeholder={placeholder}
+          maxLength={MAX_LENGTH.sessionName}
         />
         {failed && <InlineError alert>Couldn't rename the session. Try again.</InlineError>}
         <div className="grid grid-cols-2 gap-2">
