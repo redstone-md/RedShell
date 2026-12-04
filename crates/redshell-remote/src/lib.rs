@@ -1,5 +1,6 @@
 //! # redshell-remote
 //!
+//! * [`askpass`] – RedShell as ssh's askpass helper: protocol, prompts, helper client.
 //! * [`ssh`] – SSH hosts (settings + `~/.ssh/config`) as launch profiles.
 //! * [`mux`] – native tmux and GNU screen management that works the same
 //!   locally, over SSH, and on Windows through WSL or a native tmux build.
@@ -10,6 +11,7 @@
 //! * [`location`] – which machine a tab's program runs on.
 //! * [`upload`] – pasted images copied to that machine.
 
+pub mod askpass;
 pub mod location;
 pub mod mux;
 mod process;
@@ -24,6 +26,7 @@ pub mod upload;
 #[cfg(all(test, unix))]
 static LIVE_TMUX: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
+pub use askpass::{Askpass, AskpassBroker, AskpassGrant, AskpassMode, AskpassTarget, HostKey, Prompt};
 pub use mux::{
     Multiplexer, MuxClient, MuxListing, MuxSession, MuxTarget, MuxWindow, NotInstalled, Screen, Tmux, mux_for,
     shell_join,

@@ -4705,9 +4705,13 @@ dependencies = [
  "log",
  "parking_lot",
  "redshell-core",
+ "serde",
+ "serde_json",
  "tempfile",
  "uuid",
  "which 8.0.6",
+ "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]
@@ -7717,6 +7721,7 @@ version = "1.9.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa"
 dependencies = [
+ "serde",
  "zeroize_derive",
 ]
 
