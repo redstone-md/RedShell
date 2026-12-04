@@ -214,7 +214,12 @@ impl Render for SessionSearch {
                 Row::Recent(r) => (
                     r.profile.kind.into(),
                     r.title.clone(),
-                    format!("{} · {} · {}", r.profile.name, when(r.started_at), human_bytes(r.bytes)),
+                    format!(
+                        "{} · {} · {}",
+                        r.profile.name,
+                        when(r.started_at),
+                        human_bytes(u64::try_from(r.bytes).unwrap_or(0))
+                    ),
                     "",
                 ),
             };
@@ -332,15 +337,19 @@ pub fn parse_snippet(snippet: &str) -> (String, Vec<std::ops::Range<usize>>) {
     (text, ranges)
 }
 
-pub fn human_bytes(b: i64) -> String {
-    let b = b as f64;
-    if b < 1024.0 {
-        format!("{b} B")
-    } else if b < 1024.0 * 1024.0 {
-        format!("{:.1} KB", b / 1024.0)
-    } else {
-        format!("{:.1} MB", b / 1024.0 / 1024.0)
+/// `512 B`, `3.4 KB`, `1.2 MB`, `4.0 GB`, `1.5 TB` (binary units).
+pub fn human_bytes(b: u64) -> String {
+    const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
+    if b < 1024 {
+        return format!("{b} B");
     }
+    let mut size = b as f64 / 1024.0;
+    let mut unit = 0;
+    while size >= 1024.0 && unit < UNITS.len() - 1 {
+        size /= 1024.0;
+        unit += 1;
+    }
+    format!("{size:.1} {}", UNITS[unit])
 }
 
 #[cfg(test)]

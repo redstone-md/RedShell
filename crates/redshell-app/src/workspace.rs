@@ -29,18 +29,21 @@ use crate::host_editor::{AfterSave, HostEditor, HostEditorEvent};
 use crate::mux_listings;
 use crate::mux_view::{MuxEvent, MuxManager};
 use crate::panes::{Axis, PaneNode, divider_positions};
-use crate::picker::{ItemAction, Picker, PickerEvent, PickerItem, PickerKind};
+use crate::picker::{ItemAction, Picker, PickerEvent, PickerItem, PickerKind, RowTool};
 use crate::plugins_view::PluginList;
 use crate::prompt_dialog::PromptDialog;
 use crate::restore::{self, PaneStep, RestoreStep, TabLayout};
 use crate::search::{SearchEvent, SessionSearch, human_bytes};
 use crate::settings_view::{SettingsEvent, SettingsView};
+use crate::sftp_view::FileBrowser;
 use crate::ssh_hosts::{self, HostBook, Source};
 use crate::state::{AppState, Surfaces, after_settings_change, apply_theme, update_settings};
 use crate::terminal_view::{LaunchRequest, TerminalView, TerminalViewEvent};
 use crate::update::{self, Updater};
 use crate::window_state;
 
+#[path = "files.rs"]
+mod files;
 #[path = "install_key.rs"]
 mod install_key;
 #[path = "overlays.rs"]
@@ -122,6 +125,7 @@ enum Overlay {
     Rename(Entity<TextInput>, usize),
     Plugins(Entity<PluginList>),
     HostEditor(Entity<HostEditor>),
+    Files(Entity<FileBrowser>),
 }
 
 pub struct Workspace {
@@ -139,6 +143,9 @@ pub struct Workspace {
     notice_toasts: HashMap<RequestId, u64>,
     /// The open context menu (one at a time) and its dismiss subscription.
     menu: Option<(Entity<Menu>, Subscription)>,
+    /// The file browsers that are open, or still transferring once closed,
+    /// each with the subscription to its events (see `files`).
+    files: Vec<(Entity<FileBrowser>, Subscription)>,
     preview_theme: Option<String>,
     toasts: Toasts,
     allow_close: bool,
@@ -194,6 +201,7 @@ impl Workspace {
             prompt: None,
             notice_toasts: HashMap::new(),
             menu: None,
+            files: Vec::new(),
             preview_theme: None,
             toasts: Toasts::default(),
             allow_close: false,
@@ -383,6 +391,7 @@ impl Workspace {
             Some(Overlay::Rename(input, _)) => input.focus_handle(cx),
             Some(Overlay::Plugins(p)) => p.focus_handle(cx),
             Some(Overlay::HostEditor(e)) => e.focus_handle(cx),
+            Some(Overlay::Files(f)) => f.focus_handle(cx),
             None => match self.active_view() {
                 Some(v) => v.focus_handle(cx),
                 None => return,
@@ -763,6 +772,7 @@ impl Workspace {
                     ConfirmAction::DeleteHost { name, from_editor: true } => {
                         this.open_host_editor(Some(name), window, cx)
                     }
+                    ConfirmAction::DeleteFiles { browser, .. } => this.show_files(browser.clone(), window, cx),
                     _ => {}
                 },
             }
@@ -832,6 +842,10 @@ impl Workspace {
             ConfirmAction::KillMux { target, session } => self.kill_mux_session(target, session, cx),
             ConfirmAction::DeleteHost { name, .. } => ssh_hosts::delete(cx, &name),
             ConfirmAction::CreateKey { host } => self.install_key(&host, true, window, cx),
+            ConfirmAction::DeleteFiles { browser, paths } => {
+                self.show_files(browser.clone(), window, cx);
+                browser.update(cx, |browser, cx| browser.delete(paths, cx));
+            }
         }
     }
 
@@ -1147,6 +1161,7 @@ impl Workspace {
     ) {
         self.overlay = Some(overlay);
         self.overlay_sub = sub;
+        self.prune_files(cx);
         if self.prompt.is_some() {
             self.restore_focus(window, cx);
         }
@@ -1156,6 +1171,7 @@ impl Workspace {
     fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.overlay = None;
         self.overlay_sub = None;
+        self.prune_files(cx);
         if let Some(id) = self.preview_theme.take() {
             let state = cx.global::<AppState>();
             let theme = ActiveTheme::new(state.themes.resolve(&id).clone(), &state.settings.appearance);
@@ -1196,7 +1212,8 @@ impl Workspace {
             let mut p = Picker::new(kind, title, placeholder, items, window, cx);
             match kind {
                 PickerKind::History => p = p.with_item_actions(),
-                PickerKind::SshHosts => p = p.with_edit("connect"),
+                PickerKind::SshHosts => p = p.with_tools("connect", &[RowTool::BrowseFiles, RowTool::Edit]),
+                PickerKind::FileHosts => p = p.with_confirm("browse"),
                 PickerKind::Tunnels => p = p.with_confirm("start or stop"),
                 _ => {}
             }
@@ -1229,9 +1246,16 @@ impl Workspace {
             }
             PickerEvent::Action { .. } => {}
             PickerEvent::Confirmed { kind: PickerKind::Tunnels, id, .. } => self.toggle_tunnel(&id, cx),
-            PickerEvent::Edit { id, .. } => {
+            PickerEvent::Tool { id, tool, .. } => {
                 let name = cx.global::<AppState>().find_profile(&id).map(|p| p.name);
-                self.open_host_editor(name.as_deref(), window, cx);
+                match tool {
+                    RowTool::Edit => self.open_host_editor(name.as_deref(), window, cx),
+                    RowTool::BrowseFiles => {
+                        if let Some(name) = name {
+                            self.browse_files(&name, window, cx);
+                        }
+                    }
+                }
             }
             // Closing puts back the theme from before any preview; a picked
             // theme then applies through the settings (it may be the one
@@ -1248,6 +1272,11 @@ impl Workspace {
                     PickerKind::EditHost => {
                         let name = cx.global::<AppState>().find_profile(&id).map(|p| p.name);
                         self.open_host_editor(name.as_deref(), window, cx);
+                    }
+                    PickerKind::FileHosts => {
+                        if let Some(p) = cx.global::<AppState>().find_profile(&id) {
+                            self.browse_files(&p.name, window, cx);
+                        }
                     }
                     PickerKind::Themes => update_settings(cx, |s| s.appearance.theme = id),
                     PickerKind::Snippets => {
@@ -1349,7 +1378,7 @@ impl Workspace {
                     "{} · {} · {}",
                     r.profile.name,
                     r.started().format("%b %d %H:%M"),
-                    human_bytes(r.bytes)
+                    human_bytes(u64::try_from(r.bytes).unwrap_or(0))
                 ),
                 keywords: r.cwd.clone().unwrap_or_default(),
                 ..Default::default()
@@ -1803,6 +1832,7 @@ impl CommandTarget for Workspace {
             "ssh.add_host" => self.open_host_editor(None, window, cx),
             "ssh.edit_host" => self.open_host_picker(PickerKind::EditHost, window, cx),
             "ssh.tunnels" => self.open_tunnel_picker(window, cx),
+            "ssh.files" => self.open_host_picker(PickerKind::FileHosts, window, cx),
             "theme.select" => self.open_theme_picker(window, cx),
             "theme.import_clipboard" => self.import_theme_from_clipboard(cx),
             "snippet.insert" => self.open_snippet_picker(window, cx),
@@ -1945,6 +1975,7 @@ impl Render for Workspace {
             Some(Overlay::Mux(m)) => Some(m.clone().into_any_element()),
             Some(Overlay::Plugins(p)) => Some(p.clone().into_any_element()),
             Some(Overlay::HostEditor(e)) => Some(e.clone().into_any_element()),
+            Some(Overlay::Files(f)) => Some(f.clone().into_any_element()),
             Some(Overlay::Rename(input, _)) => {
                 let this = cx.entity().downgrade();
                 Some(

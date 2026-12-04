@@ -24,10 +24,12 @@ pub enum PickerKind {
     NativeMux,
     /// Installed font families (owned by the settings panel).
     Fonts,
-    /// SSH hosts to connect to; each can be edited.
+    /// SSH hosts to connect to; each can be edited or browsed.
     SshHosts,
     /// SSH hosts to edit.
     EditHost,
+    /// SSH hosts whose files to browse.
+    FileHosts,
     /// Every port forward of every host; Enter starts or stops its tunnel.
     Tunnels,
 }
@@ -107,6 +109,52 @@ impl ItemAction {
     }
 }
 
+/// What a button on the selected row does besides Enter's action (only with
+/// [`Picker::with_tools`]); each has a key too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowTool {
+    BrowseFiles,
+    Edit,
+}
+
+impl RowTool {
+    /// Keystroke (in gpui notation) that runs the tool on the selected item.
+    fn key(self) -> &'static str {
+        match self {
+            Self::BrowseFiles => "alt-f",
+            Self::Edit => "alt-e",
+        }
+    }
+
+    /// Its name in the footer's key hints.
+    fn hint(self) -> &'static str {
+        match self {
+            Self::BrowseFiles => "browse files",
+            Self::Edit => "edit",
+        }
+    }
+
+    fn tooltip(self) -> String {
+        let label = match self {
+            Self::BrowseFiles => "Browse files",
+            Self::Edit => "Edit",
+        };
+        format!("{label} ({})", redshell_ui::pretty_keys(self.key()))
+    }
+
+    fn icon(self) -> IconName {
+        match self {
+            Self::BrowseFiles => IconName::Folder,
+            Self::Edit => IconName::Pencil,
+        }
+    }
+
+    fn pressed(self, k: &gpui::Keystroke) -> bool {
+        let m = k.modifiers;
+        m.alt && !m.control && !m.platform && self.key().strip_prefix("alt-") == Some(k.key.as_str())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum PickerEvent {
     Confirmed {
@@ -127,10 +175,11 @@ pub enum PickerEvent {
         id: String,
         action: ItemAction,
     },
-    /// Edit an item (only with [`Picker::with_edit`]).
-    Edit {
+    /// A [`RowTool`] on an item (only with [`Picker::with_tools`]).
+    Tool {
         kind: PickerKind,
         id: String,
+        tool: RowTool,
     },
 }
 
@@ -147,7 +196,7 @@ pub struct Picker {
     hints: Vec<(&'static str, &'static str)>,
     scroll: ScrollHandle,
     item_actions: bool,
-    edit: bool,
+    tools: &'static [RowTool],
     _sub: Subscription,
 }
 
@@ -184,7 +233,7 @@ impl Picker {
             hints: vec![("up down", "navigate"), ("enter", "select"), ("escape", "close")],
             scroll: ScrollHandle::new(),
             item_actions: false,
-            edit: false,
+            tools: &[],
             _sub: sub,
         }
     }
@@ -202,12 +251,15 @@ impl Picker {
         self
     }
 
-    /// Offers editing the selected item: a button on its row and
-    /// [`Self::EDIT_KEY`].
-    pub fn with_edit(mut self, confirm_label: &'static str) -> Self {
-        self.edit = true;
-        self.hints =
-            vec![("up down", "navigate"), ("enter", confirm_label), (Self::EDIT_KEY, "edit"), ("escape", "close")];
+    /// Offers `tools` on the selected item: a button each on its row, and
+    /// their keys.
+    pub fn with_tools(mut self, confirm_label: &'static str, tools: &'static [RowTool]) -> Self {
+        self.tools = tools;
+        self.hints = [("up down", "navigate"), ("enter", confirm_label)]
+            .into_iter()
+            .chain(tools.iter().map(|tool| (tool.key(), tool.hint())))
+            .chain([("escape", "close")])
+            .collect();
         self
     }
 
@@ -217,9 +269,6 @@ impl Picker {
         self
     }
 
-    /// Keystroke (in gpui notation) that edits the selected item.
-    const EDIT_KEY: &str = "alt-e";
-
     fn on_capture_key(&mut self, ev: &gpui::KeyDownEvent, _w: &mut Window, cx: &mut Context<Self>) {
         let Some(item) = self.current() else { return };
         let k = &ev.keystroke;
@@ -227,8 +276,8 @@ impl Picker {
             && let Some(action) = ItemAction::from_keystroke(k)
         {
             PickerEvent::Action { kind: self.kind, id: item.id.clone(), action }
-        } else if self.edit && k.key == "e" && k.modifiers.alt && !k.modifiers.control && !k.modifiers.platform {
-            PickerEvent::Edit { kind: self.kind, id: item.id.clone() }
+        } else if let Some(&tool) = self.tools.iter().find(|tool| tool.pressed(k)) {
+            PickerEvent::Tool { kind: self.kind, id: item.id.clone(), tool }
         } else {
             return;
         };
@@ -320,7 +369,7 @@ impl Render for Picker {
         let ui = *t.ui();
         let kind = self.kind;
         let actions = self.item_actions;
-        let edit = self.edit;
+        let tools = self.tools;
         let this = cx.entity().downgrade();
         let rows = self.filtered.iter().enumerate().map(|(pos, &i)| {
             let item = &self.items[i];
@@ -353,18 +402,21 @@ impl Render for Picker {
                     this.update(cx, |_, cx| cx.emit(PickerEvent::Action { kind, id, action })).ok();
                 }));
             }
-            if edit && pos == self.selected {
-                row = row.end(
-                    Button::new("pick-edit")
-                        .icon(IconName::Pencil)
-                        .size(ButtonSize::Xs)
-                        .variant(ButtonVariant::Ghost)
-                        .tooltip(format!("Edit ({})", redshell_ui::pretty_keys(Self::EDIT_KEY)))
-                        .on_click(move |_, _, cx| {
-                            let id = action_id.clone();
-                            this.update(cx, |_, cx| cx.emit(PickerEvent::Edit { kind, id })).ok();
-                        }),
-                );
+            if pos == self.selected {
+                for &tool in tools {
+                    let (this, id) = (this.clone(), action_id.clone());
+                    row = row.end(
+                        Button::new(SharedString::from(format!("pick-{tool:?}")))
+                            .icon(tool.icon())
+                            .size(ButtonSize::Xs)
+                            .variant(ButtonVariant::Ghost)
+                            .tooltip(tool.tooltip())
+                            .on_click(move |_, _, cx| {
+                                let id = id.clone();
+                                this.update(cx, |_, cx| cx.emit(PickerEvent::Tool { kind, id, tool })).ok();
+                            }),
+                    );
+                }
             }
             row
         });

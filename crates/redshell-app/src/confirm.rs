@@ -43,6 +43,12 @@ pub enum ConfirmAction {
     CreateKey {
         host: String,
     },
+    /// Delete `paths` (folders with their contents) on the host of the file
+    /// browser `browser`, which is shown again either way.
+    DeleteFiles {
+        browser: gpui::Entity<crate::sftp_view::FileBrowser>,
+        paths: Vec<String>,
+    },
     /// Delete a recorded session; `reopen` is the list to return to.
     DeleteSession {
         session: redshell_core::SessionId,

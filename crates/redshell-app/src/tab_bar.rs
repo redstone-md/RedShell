@@ -345,10 +345,19 @@ impl Workspace {
             )
             .disabled(scope.select(&ids, tab_id).is_empty())
         };
+        // A tab on an SSH host (directly or through its tmux) can browse its files.
+        let files = self.tab_host(tab_id, cx).map(|host| {
+            MenuEntry::new(
+                "Browse Files…",
+                on_workspace(&ws, move |this, window, cx| this.browse_files(&host, window, cx)),
+            )
+            .icon(IconName::Folder)
+        });
         let menu = Menu::build(window, cx, |menu| {
             menu.at(position)
                 .entry(command("Rename…", IconName::Pencil, "tab.rename"))
                 .entry(command("Duplicate", IconName::Copy, "tab.duplicate"))
+                .entries(files)
                 .separator()
                 .entry(command("Split Right", IconName::Columns2, "pane.split_right"))
                 .entry(command("Split Down", IconName::Rows2, "pane.split_down"))

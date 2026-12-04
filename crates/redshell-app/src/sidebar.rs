@@ -301,7 +301,7 @@ impl Workspace {
         rows
     }
 
-    /// The right-click menu of SSH host `name`: connect, edit, duplicate,
+    /// The right-click menu of SSH host `name`: connect, browse its files, edit, duplicate,
     /// start and stop its port forwards, install the user's key on it, and
     /// delete it (or reset it to its `~/.ssh/config` entry). A host only in
     /// `~/.ssh/config` can't be deleted.
@@ -343,6 +343,7 @@ impl Workspace {
             let menu = menu
                 .at(position)
                 .entry(MenuEntry::new("Connect", on(Self::connect_host)).icon(IconName::Terminal))
+                .entry(MenuEntry::new("Browse Files…", on(Self::browse_files)).icon(IconName::Folder))
                 .entry(
                     MenuEntry::new("Edit…", on(|this, name, window, cx| this.open_host_editor(Some(name), window, cx)))
                         .icon(IconName::Pencil),

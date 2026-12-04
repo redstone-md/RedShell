@@ -34,15 +34,15 @@ impl Workspace {
         self.open_picker(PickerKind::Launch, title, placeholder, items, None, window, cx);
     }
 
-    /// The SSH hosts, to connect to (`PickerKind::SshHosts`) or to edit
-    /// (`PickerKind::EditHost`).
+    /// The SSH hosts, to connect to (`PickerKind::SshHosts`), to edit
+    /// (`PickerKind::EditHost`) or to browse (`PickerKind::FileHosts`).
     pub(super) fn open_host_picker(&mut self, kind: PickerKind, window: &mut Window, cx: &mut Context<Self>) {
         let hosts = cx.global::<AppState>().profiles_of(LaunchKind::Ssh).cloned().collect();
         let items = Self::profile_items(hosts, cx);
-        let (title, placeholder) = if kind == PickerKind::EditHost {
-            ("Edit SSH host", "Host to edit…")
-        } else {
-            ("SSH hosts", "Connect to…")
+        let (title, placeholder) = match kind {
+            PickerKind::EditHost => ("Edit SSH host", "Host to edit…"),
+            PickerKind::FileHosts => ("Browse files", "Host to browse…"),
+            _ => ("SSH hosts", "Connect to…"),
         };
         self.open_picker(kind, title, placeholder, items, None, window, cx);
     }
