@@ -9,6 +9,7 @@
 
 mod edit;
 mod file;
+pub mod ssh;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;

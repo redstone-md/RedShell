@@ -10,6 +10,7 @@
 use std::path::PathBuf;
 
 use gpui::{App, AppContext as _};
+use redshell_core::settings::ssh::{self, ForwardError, Replacing};
 use redshell_core::settings::{ForwardKind, MultiplexerKind, PortForward, SshHost};
 use redshell_remote::ssh_config;
 use zeroize::Zeroizing;
@@ -81,92 +82,53 @@ pub enum Place {
     Forward(usize, ForwardField),
 }
 
-/// Why a host can't be saved, reported next to the field it concerns.
+/// Why the form can't be saved: a rule every host follows (see
+/// [`redshell_core::settings::ssh`]), or text the form can't read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostError {
-    NameMissing,
-    NameTaken,
-    NameStartsWithDash,
-    NameHasControlChars,
-    /// Hosts from `~/.ssh/config` are saved under their alias.
-    NameOfImportedHost,
-    AddressMissing,
-    AddressStartsWithDash,
-    BadPort,
+    Rule(ssh::HostError),
+    /// The extra arguments don't split like a shell command line.
     UnbalancedQuotes,
-    /// ssh would read a command starting with `-` as its own options.
-    StartupStartsWithDash,
-    StartupUnbalancedQuotes,
-    StartupHasControlChars,
-    Forward(usize, ForwardError),
-}
-
-/// Why one port forward can't be saved.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ForwardError {
-    BadBindPort,
-    /// Another forward of the host listens on the same address and port.
-    BindTaken,
-    TargetMissing,
-    BadTargetPort,
-    /// An address starting with `-`, or holding spaces, slashes or control characters.
-    BadAddress(ForwardField),
-}
-
-impl ForwardError {
-    pub fn field(self) -> ForwardField {
-        match self {
-            Self::BadBindPort | Self::BindTaken => ForwardField::BindPort,
-            Self::TargetMissing => ForwardField::TargetHost,
-            Self::BadTargetPort => ForwardField::TargetPort,
-            Self::BadAddress(field) => field,
-        }
-    }
-
-    pub fn message(self) -> &'static str {
-        match self {
-            Self::BadBindPort | Self::BadTargetPort => "Enter a port from 1 to 65535.",
-            Self::BindTaken => "Another forward of this host already listens there.",
-            Self::TargetMissing => "Enter the host connections go to.",
-            Self::BadAddress(_) => "Enter a host name or an IP address.",
-        }
-    }
 }
 
 impl HostError {
     pub fn place(self) -> Place {
+        use ssh::HostError as Rule;
         let field = match self {
-            Self::NameMissing
-            | Self::NameTaken
-            | Self::NameStartsWithDash
-            | Self::NameHasControlChars
-            | Self::NameOfImportedHost => Field::Name,
-            Self::AddressMissing | Self::AddressStartsWithDash => Field::Address,
-            Self::BadPort => Field::Port,
             Self::UnbalancedQuotes => Field::ExtraArgs,
-            Self::StartupStartsWithDash | Self::StartupUnbalancedQuotes | Self::StartupHasControlChars => {
-                Field::StartupCommand
-            }
-            Self::Forward(index, error) => return Place::Forward(index, error.field()),
+            Self::Rule(rule) => match rule {
+                Rule::NameMissing
+                | Rule::NameTaken
+                | Rule::NameStartsWithDash
+                | Rule::NameHasControlChars
+                | Rule::NameOfImportedHost => Field::Name,
+                Rule::AddressMissing | Rule::AddressStartsWithDash => Field::Address,
+                Rule::BadPort => Field::Port,
+                Rule::StartupStartsWithDash | Rule::StartupUnbalancedQuotes | Rule::StartupHasControlChars => {
+                    Field::StartupCommand
+                }
+                Rule::Forward(index, error) => return Place::Forward(index, forward_field(error)),
+            },
         };
         Place::Field(field)
     }
 
     pub fn message(self) -> &'static str {
         match self {
-            Self::NameMissing => "Give the host a name.",
-            Self::NameTaken => "Another host already has this name.",
-            Self::NameStartsWithDash => "A name can't start with “-”.",
-            Self::NameHasControlChars => "A name can't contain control characters.",
-            Self::NameOfImportedHost => "A host from ~/.ssh/config keeps its name there.",
-            Self::AddressMissing => "Enter an address, or name the host after a ~/.ssh/config alias.",
-            Self::AddressStartsWithDash => "An address can't start with “-”.",
-            Self::BadPort => "Enter a port from 1 to 65535.",
-            Self::UnbalancedQuotes | Self::StartupUnbalancedQuotes => "Close the quotes.",
-            Self::StartupStartsWithDash => "A startup command can't start with “-”.",
-            Self::StartupHasControlChars => "A startup command can't contain control characters.",
-            Self::Forward(_, error) => error.message(),
+            Self::Rule(rule) => rule.message(),
+            Self::UnbalancedQuotes => "Close the quotes.",
         }
+    }
+}
+
+/// The field of a forward an error is about.
+fn forward_field(error: ForwardError) -> ForwardField {
+    match error {
+        ForwardError::BadBindPort | ForwardError::BindTaken => ForwardField::BindPort,
+        ForwardError::TargetMissing => ForwardField::TargetHost,
+        ForwardError::BadTargetPort => ForwardField::TargetPort,
+        ForwardError::BadBindAddress => ForwardField::BindAddress,
+        ForwardError::BadTargetAddress => ForwardField::TargetHost,
     }
 }
 
@@ -201,48 +163,24 @@ impl ForwardForm {
         form
     }
 
-    /// The forward the form describes (a SOCKS proxy without a target), and
-    /// what is wrong with it.
-    pub fn parse(&self) -> (PortForward, Vec<ForwardError>) {
+    /// The forward the form describes (a SOCKS proxy without a target). A
+    /// port that doesn't read as one is left unset (0 for the listening
+    /// port), which the rules then refuse.
+    pub fn parse(&self) -> PortForward {
         let value = |field| self.get(field).trim();
         let optional = |field| Some(value(field).to_owned()).filter(|v| !v.is_empty());
-        let port = |field| value(field).parse::<u16>().ok().filter(|p| *p > 0);
+        let port = |field| value(field).parse::<u16>().ok();
         let targeted = self.kind != ForwardKind::Dynamic;
-        let mut errors = Vec::new();
-        for field in [ForwardField::BindAddress, ForwardField::TargetHost].into_iter().filter(|f| f.applies(self.kind))
-        {
-            if !value(field).is_empty() && !is_address(value(field)) {
-                errors.push(ForwardError::BadAddress(field));
-            }
-        }
-        let bind_port = port(ForwardField::BindPort);
-        if bind_port.is_none() {
-            errors.push(ForwardError::BadBindPort);
-        }
-        if targeted && value(ForwardField::TargetHost).is_empty() {
-            errors.push(ForwardError::TargetMissing);
-        }
-        let target_port = port(ForwardField::TargetPort).filter(|_| targeted);
-        if targeted && target_port.is_none() {
-            errors.push(ForwardError::BadTargetPort);
-        }
-        let forward = PortForward {
+        PortForward {
             kind: self.kind,
             bind_address: optional(ForwardField::BindAddress),
-            bind_port: bind_port.unwrap_or_default(),
+            bind_port: port(ForwardField::BindPort).unwrap_or_default(),
             target_host: optional(ForwardField::TargetHost).filter(|_| targeted),
-            target_port,
+            target_port: port(ForwardField::TargetPort).filter(|_| targeted),
             label: optional(ForwardField::Label),
             auto_start: self.auto_start,
-        };
-        (forward, errors)
+        }
     }
-}
-
-/// Whether ssh can take `address` as a host in a forwarding specification:
-/// not an option, and no spaces, slashes or control characters.
-fn is_address(address: &str) -> bool {
-    !address.starts_with('-') && !address.chars().any(|c| c.is_whitespace() || c.is_control() || c == '/')
 }
 
 /// The host form as text, one string per [`Field`], plus the choices that
@@ -286,22 +224,17 @@ impl HostForm {
         form
     }
 
-    /// The host the form describes, with what didn't parse (a port,
-    /// arguments, forwards) left unset and reported.
+    /// The host the form describes, with the text it can't read (a port,
+    /// arguments) left unset and reported.
     fn parse(&self) -> (SshHost, Vec<HostError>) {
         let value = |field| self.get(field).trim();
         let optional = |field| Some(value(field).to_owned()).filter(|v| !v.is_empty());
         let port = match value(Field::Port) {
             "" => Ok(None),
-            port => port.parse::<u16>().ok().filter(|p| *p > 0).map(Some).ok_or(HostError::BadPort),
+            port => port.parse::<u16>().map(Some).map_err(|_| HostError::Rule(ssh::HostError::BadPort)),
         };
         let extra_args = shlex::split(value(Field::ExtraArgs)).ok_or(HostError::UnbalancedQuotes);
-        let mut errors: Vec<HostError> =
-            [port.err(), extra_args.as_ref().err().copied()].into_iter().flatten().collect();
-        let startup = value(Field::StartupCommand);
-        errors.extend(startup_error(startup));
-        let (forwards, forward_errors) = parse_forwards(&self.forwards);
-        errors.extend(forward_errors);
+        let errors = [port.err(), extra_args.as_ref().err().copied()].into_iter().flatten().collect();
         let host = SshHost {
             name: value(Field::Name).to_owned(),
             host: value(Field::Address).to_owned(),
@@ -316,40 +249,17 @@ impl HostForm {
             tags: value(Field::Tags).split(',').map(str::trim).filter(|t| !t.is_empty()).map(Into::into).collect(),
             forward_agent: self.forward_agent,
             startup_command: optional(Field::StartupCommand),
-            forwards,
+            forwards: self.forwards.iter().map(ForwardForm::parse).collect(),
         };
         (host, errors)
-    }
-}
-
-/// What is wrong with a startup command: ssh must not take it for options,
-/// and the shell must see it end where RedShell appends to it.
-fn startup_error(command: &str) -> Option<HostError> {
-    if command.starts_with('-') {
-        Some(HostError::StartupStartsWithDash)
-    } else if command.chars().any(|c| c.is_control() && c != '\t') {
-        Some(HostError::StartupHasControlChars)
-    } else if shlex::split(command).is_none() {
-        Some(HostError::StartupUnbalancedQuotes)
-    } else {
-        None
     }
 }
 
 /// The forwards of `forms` and what is wrong with each, including two
 /// listening on the same address and port.
 pub fn parse_forwards(forms: &[ForwardForm]) -> (Vec<PortForward>, Vec<HostError>) {
-    let mut forwards: Vec<PortForward> = Vec::new();
-    let mut errors = Vec::new();
-    for (index, form) in forms.iter().enumerate() {
-        let (forward, problems) = form.parse();
-        let listens_where = |f: &PortForward| (f.kind == ForwardKind::Remote, f.bind_address.clone(), f.bind_port);
-        let taken = problems.is_empty() && forwards.iter().any(|f| listens_where(f) == listens_where(&forward));
-        errors.extend(
-            problems.into_iter().chain(taken.then_some(ForwardError::BindTaken)).map(|e| HostError::Forward(index, e)),
-        );
-        forwards.push(forward);
-    }
+    let forwards: Vec<PortForward> = forms.iter().map(ForwardForm::parse).collect();
+    let errors = ssh::forward_errors(&forwards).into_iter().map(HostError::Rule).collect();
     (forwards, errors)
 }
 
@@ -425,63 +335,23 @@ impl HostBook {
     /// The host `form` describes, if it can replace `source`.
     pub fn check(&self, source: &Source, form: &HostForm) -> Result<SshHost, Vec<HostError>> {
         let (host, parse_errors) = form.parse();
-        let mut errors = self.validate(source, &host);
+        let replacing = match source {
+            Source::New => Replacing::Nothing,
+            Source::Saved(name) => Replacing::Saved(name),
+            Source::Imported(base) => Replacing::Imported(base),
+        };
+        let mut errors: Vec<HostError> =
+            ssh::validate(&host, replacing, &self.saved, &self.aliases).into_iter().map(HostError::Rule).collect();
         errors.extend(parse_errors);
         if errors.is_empty() { Ok(host) } else { Err(errors) }
-    }
-
-    /// What is wrong with `host` taking the place of `source`.
-    fn validate(&self, source: &Source, host: &SshHost) -> Vec<HostError> {
-        let (name, address) = (host.name.as_str(), host.host.as_str());
-        let original = match source {
-            Source::Saved(name) => Some(name.as_str()),
-            _ => None,
-        };
-        let name_error = if name.is_empty() {
-            Some(HostError::NameMissing)
-        } else if matches!(source, Source::Imported(h) if h.name != name) {
-            Some(HostError::NameOfImportedHost)
-        } else if name.starts_with('-') {
-            Some(HostError::NameStartsWithDash)
-        } else if name.chars().any(char::is_control) {
-            Some(HostError::NameHasControlChars)
-        } else if self.saved.iter().any(|h| h.name == name && Some(name) != original) {
-            Some(HostError::NameTaken)
-        } else {
-            None
-        };
-        let address_error = if address.starts_with('-') {
-            Some(HostError::AddressStartsWithDash)
-        } else if address.is_empty() && self.alias(name).is_none() {
-            Some(HostError::AddressMissing)
-        } else {
-            None
-        };
-        name_error.into_iter().chain(address_error).collect()
     }
 
     /// What is written for `host` saved over `source`: an imported host
     /// keeps only the fields that differ from `~/.ssh/config`.
     fn entry(source: &Source, host: SshHost) -> SshHost {
-        let Source::Imported(base) = source else { return host };
-        fn changed<T: PartialEq + Default>(base: &T, value: T) -> T {
-            if *base == value { T::default() } else { value }
-        }
-        SshHost {
-            name: host.name,
-            host: changed(&base.host, host.host),
-            user: changed(&base.user, host.user),
-            port: changed(&base.port, host.port),
-            identity_file: changed(&base.identity_file, host.identity_file),
-            jump_host: changed(&base.jump_host, host.jump_host),
-            extra_args: changed(&base.extra_args, host.extra_args),
-            multiplexer: changed(&base.multiplexer, host.multiplexer),
-            attach_session: changed(&base.attach_session, host.attach_session),
-            group: changed(&base.group, host.group),
-            tags: changed(&base.tags, host.tags),
-            forward_agent: changed(&base.forward_agent, host.forward_agent),
-            startup_command: changed(&base.startup_command, host.startup_command),
-            forwards: changed(&base.forwards, host.forwards),
+        match source {
+            Source::Imported(base) => ssh::imported_entry(base, host),
+            Source::New | Source::Saved(_) => host,
         }
     }
 
@@ -675,7 +545,7 @@ mod tests {
         assert_eq!(HostForm::from_host(&host).parse(), (host, Vec::new()));
     }
 
-    /// The errors of a host with just `forward`, from the form.
+    /// The errors of a host with `forms` as its forwards, from the form.
     fn forward_errors(forms: &[ForwardForm]) -> Vec<HostError> {
         let mut f = form("a", "a.example");
         f.forwards = forms.to_vec();
@@ -691,73 +561,49 @@ mod tests {
     }
 
     #[test]
-    fn forwards_need_ports_a_target_and_plain_addresses() {
-        use ForwardError::*;
+    fn forward_errors_point_at_their_fields() {
         use ForwardField::*;
         let local = |fields: &[(ForwardField, &str)]| forward_form(ForwardKind::Local, fields);
         let good = [(BindPort, "8080"), (TargetHost, "db"), (TargetPort, "5432")];
         assert!(forward_errors(&[local(&good)]).is_empty());
-        let missing = forward_errors(&[local(&[(BindPort, "0")])]);
-        assert_eq!(missing, [BadBindPort, TargetMissing, BadTargetPort].map(|e| HostError::Forward(0, e)));
+        // Ports that don't read as ports are refused like missing ones.
+        let unreadable = forward_errors(&[local(&[(BindPort, "http"), (TargetPort, "70000")])]);
         assert_eq!(
-            missing.iter().map(|e| e.place()).collect::<Vec<_>>(),
+            unreadable.iter().map(|e| e.place()).collect::<Vec<_>>(),
             [Place::Forward(0, BindPort), Place::Forward(0, TargetHost), Place::Forward(0, TargetPort)]
         );
-        for (field, address) in [(BindAddress, "-oProxyCommand=x"), (TargetHost, "a b"), (TargetHost, "a/b")] {
+        for (field, address) in [(BindAddress, "-oProxyCommand=x"), (TargetHost, "a b")] {
             let mut bad = local(&good);
             bad.set(field, address);
-            assert_eq!(forward_errors(&[bad]), [HostError::Forward(0, BadAddress(field))], "{address}");
+            assert_eq!(
+                forward_errors(&[bad]).iter().map(|e| e.place()).collect::<Vec<_>>(),
+                [Place::Forward(0, field)]
+            );
         }
-        // A SOCKS proxy needs only its port, and keeps no target.
         let socks = forward_form(ForwardKind::Dynamic, &[(BindPort, "1080"), (TargetHost, "-x"), (TargetPort, "x")]);
         assert!(forward_errors(std::slice::from_ref(&socks)).is_empty());
-        assert_eq!(socks.parse().0.target_host, None);
+        assert_eq!(socks.parse().target_host, None, "a SOCKS proxy keeps no target");
+        let taken = forward_errors(&[socks.clone(), socks]);
+        assert_eq!(taken, [HostError::Rule(ssh::HostError::Forward(1, ForwardError::BindTaken))]);
     }
 
     #[test]
-    fn two_forwards_cant_listen_on_the_same_port() {
-        use ForwardField::*;
-        let socks = forward_form(ForwardKind::Dynamic, &[(BindPort, "1080")]);
-        let remote =
-            forward_form(ForwardKind::Remote, &[(BindPort, "1080"), (TargetHost, "localhost"), (TargetPort, "80")]);
-        assert!(forward_errors(&[socks.clone(), remote]).is_empty(), "a remote port is on the host");
-        assert_eq!(forward_errors(&[socks.clone(), socks]), [HostError::Forward(1, ForwardError::BindTaken)]);
-    }
-
-    #[test]
-    fn startup_commands_cant_pass_for_options() {
-        for (command, error) in [
-            ("-oProxyCommand=x", Some(HostError::StartupStartsWithDash)),
-            ("echo 'open", Some(HostError::StartupUnbalancedQuotes)),
-            ("ls\u{1b}", Some(HostError::StartupHasControlChars)),
-            ("cd /srv && htop  # go", None),
-        ] {
-            let mut f = form("a", "a.example");
-            f.set(Field::StartupCommand, command);
-            assert_eq!(errors(&Source::New, &f), error.into_iter().collect::<Vec<_>>(), "{command}");
-        }
-    }
-
-    #[test]
-    fn names_must_be_given_unique_and_safe() {
+    fn rule_errors_point_at_their_fields() {
         let new = Source::New;
-        assert_eq!(errors(&new, &form("", "a.example")), [HostError::NameMissing]);
-        assert_eq!(errors(&new, &form("web", "a.example")), [HostError::NameTaken]);
-        assert_eq!(errors(&new, &form("-oProxyCommand=x", "a.example")), [HostError::NameStartsWithDash]);
-        assert_eq!(errors(&new, &form("a\nb", "a.example")), [HostError::NameHasControlChars]);
-        // A host keeps its own name, and may take one nobody else has.
-        assert!(errors(&Source::Saved("web".into()), &form("web", "w.example")).is_empty());
-        assert!(errors(&Source::Saved("web".into()), &form("www", "w.example")).is_empty());
-        assert_eq!(errors(&Source::Saved("web".into()), &form("db", "w.example")), [HostError::NameTaken]);
-    }
-
-    #[test]
-    fn addresses_ports_and_arguments_are_checked() {
-        let new = Source::New;
-        assert_eq!(errors(&new, &form("a", "")), [HostError::AddressMissing]);
-        assert_eq!(errors(&new, &form("a", "-oProxyCommand=x")), [HostError::AddressStartsWithDash]);
+        assert_eq!(errors(&new, &form("web", "a.example")), [HostError::Rule(ssh::HostError::NameTaken)]);
+        let mut f = form("a", "a.example");
+        f.set(Field::StartupCommand, "-oProxyCommand=x");
+        assert_eq!(
+            errors(&new, &f).iter().map(|e| e.place()).collect::<Vec<_>>(),
+            [Place::Field(Field::StartupCommand)]
+        );
         // A config alias needs no address: ssh resolves it.
         assert!(errors(&new, &form("box", "")).is_empty());
+    }
+
+    #[test]
+    fn ports_and_arguments_are_read_from_the_form() {
+        let new = Source::New;
         for (port, ok) in [("22", true), ("65535", true), ("0", false), ("65536", false), ("ssh", false)] {
             let mut f = form("a", "a.example");
             f.set(Field::Port, port);
@@ -767,7 +613,11 @@ mod tests {
         f.set(Field::Port, "0");
         f.set(Field::ExtraArgs, "-o 'open");
         let found = errors(&new, &f);
-        assert_eq!(found, [HostError::NameMissing, HostError::BadPort, HostError::UnbalancedQuotes]);
+        let rule = HostError::Rule;
+        assert_eq!(
+            found,
+            [rule(ssh::HostError::NameMissing), rule(ssh::HostError::BadPort), HostError::UnbalancedQuotes]
+        );
         assert_eq!(
             found.iter().map(|e| e.place()).collect::<Vec<_>>(),
             [Field::Name, Field::Port, Field::ExtraArgs].map(Place::Field)
@@ -790,7 +640,7 @@ mod tests {
         f.set(Field::Address, "10.0.0.6");
         assert_eq!(HostBook::entry(&source, b.check(&source, &f).unwrap()).host, "10.0.0.6");
         f.set(Field::Name, "lab-box");
-        assert_eq!(errors(&source, &f), [HostError::NameOfImportedHost]);
+        assert_eq!(errors(&source, &f), [HostError::Rule(ssh::HostError::NameOfImportedHost)]);
     }
 
     #[test]

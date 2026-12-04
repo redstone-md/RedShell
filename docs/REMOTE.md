@@ -288,9 +288,12 @@ and the rest of the file stay as they are, and new sessions and `GET /api/profil
 at once. Each edit starts from the file as it is on disk, so changes you made to the file by
 hand since the server started apply too; a file that does not load is never written. This is
 how the desktop sends a host to the server. `SshHost` has no field for a secret, and a body with
-any field it does not have is refused. A host is checked as the desktop's host editor checks
-it: a unique name that does not start with `-`, an address that does not start with `-` (or
-none when the name is a `~/.ssh/config` alias), a port from 1 to 65535. Saving a host that is
+any field it does not have is refused. A host is checked by the same rules as in the desktop's
+host editor (`redshell_core::settings::ssh`): a unique name that does not start with `-`, an
+address that does not start with `-` (or none when the name is a `~/.ssh/config` alias), a port
+from 1 to 65535, no control characters, a startup command that does not start with `-` and
+closes its quotes, and port forwards with their ports, a target unless they are SOCKS proxies,
+plain addresses, and a listening port no other forward of the host takes. Saving a host that is
 only in the server user's `~/.ssh/config` (`PUT` under its own name) writes an entry with the
 fields that differ, which ssh layers over the file's own.
 

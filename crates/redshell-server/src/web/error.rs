@@ -3,6 +3,7 @@
 use axum::Json;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use redshell_core::settings::ssh;
 use redshell_protocol::{ApiError, ErrorCode};
 
 use crate::auth::AuthError;
@@ -93,7 +94,9 @@ impl From<AuthError> for Failure {
 impl From<EditError<HostError>> for Failure {
     fn from(err: EditError<HostError>) -> Self {
         match err {
-            EditError::Refused(err @ HostError::NameTaken(_)) => Self::new(ErrorCode::Conflict, err.to_string()),
+            EditError::Refused(err @ HostError::Invalid(ssh::HostError::NameTaken)) => {
+                Self::new(ErrorCode::Conflict, err.to_string())
+            }
             EditError::Refused(err @ HostError::NotFound(_)) => Self::new(ErrorCode::NotFound, err.to_string()),
             EditError::Refused(err) => Self::bad_request(err.to_string()),
             EditError::Failed(err) => err.into(),

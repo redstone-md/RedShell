@@ -8,7 +8,7 @@
 
 use gpui::prelude::*;
 use gpui::{AnyElement, App, Context, Entity, FocusHandle, SharedString, Subscription, Window, div, px};
-use redshell_core::settings::ForwardKind;
+use redshell_core::settings::{ForwardKind, ssh};
 use redshell_ui::{
     Button, ButtonSize, ButtonVariant, IconName, InputEvent, Segmented, Switch, TextInput, ThemeExt, alpha, space,
 };
@@ -187,8 +187,9 @@ impl ForwardList {
     fn render_row(&self, index: usize, form: &ForwardForm, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.theme();
         let ui = *t.ui();
-        let (forward, problems) = form.parse();
-        let (title, detail) = match (&forward.label, problems.is_empty()) {
+        let forward = form.parse();
+        let complete = ssh::forward_errors(std::slice::from_ref(&forward)).is_empty();
+        let (title, detail) = match (&forward.label, complete) {
             (_, false) => ("Incomplete".to_owned(), None),
             (Some(label), true) => (label.clone(), Some(forward.route())),
             (None, true) => (forward.route(), None),
