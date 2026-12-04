@@ -104,7 +104,11 @@ fn patch_array_of_tables(tables: &mut ArrayOfTables, old: &[Value], new: &[Value
         let table = match (kept, value.as_table()) {
             (Some((mut table, old)), Some(new)) => {
                 patch_table(&mut table, old, new, None)?;
-                table.set_position(positions.next());
+                let position = positions.next();
+                if position != table.position() {
+                    table.set_position(position);
+                    unpin_nested(&mut table);
+                }
                 table
             }
             _ => to_table(value)?,
@@ -112,6 +116,23 @@ fn patch_array_of_tables(tables: &mut ArrayOfTables, old: &[Value], new: &[Value
         tables.push(table);
     }
     Ok(())
+}
+
+/// Lets the tables inside `table` (`[[ssh.hosts.forwards]]`) print right
+/// after it: it moved, and their own positions would leave them under the
+/// entry that took its place.
+fn unpin_nested(table: &mut toml_edit::Table) {
+    for (_, item) in table.iter_mut() {
+        let nested: Vec<&mut toml_edit::Table> = match item {
+            Item::Table(t) => vec![t],
+            Item::ArrayOfTables(tables) => tables.iter_mut().collect(),
+            _ => continue,
+        };
+        for t in nested {
+            t.set_position(None);
+            unpin_nested(t);
+        }
+    }
 }
 
 /// For each new entry, the old entry it continues: the one with its name,
@@ -207,7 +228,9 @@ fn to_value(value: &Value) -> anyhow::Result<toml_edit::Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::settings::{ConfirmPolicy, CursorStyle, DEFAULT_CONFIG_TEMPLATE, Settings, SidebarSection, SshHost};
+    use crate::settings::{
+        ConfirmPolicy, CursorStyle, DEFAULT_CONFIG_TEMPLATE, PortForward, Settings, SidebarSection, SshHost,
+    };
 
     /// `text` after `change` was saved into it. Also checks that the result
     /// loads as exactly the changed settings.
@@ -378,6 +401,43 @@ mod tests {
         assert_eq!(out, "[[ssh.hosts]]\nname = \"box\"\nport = 2200\n");
         let out = edited(&out.replace("port", "host = \"10.0.0.5\"\nport"), |s| s.ssh.hosts[0].host.clear());
         assert_eq!(out, "[[ssh.hosts]]\nname = \"box\"\nport = 2200\n");
+    }
+
+    fn forward(port: u16) -> PortForward {
+        PortForward { bind_port: port, target_host: Some("db".into()), target_port: Some(5432), ..Default::default() }
+    }
+
+    #[test]
+    fn a_hosts_forwards_are_added_changed_and_removed() {
+        let text = "[[ssh.hosts]]\n# the box\nname = \"a\"\nhost = \"a.example\"\n\n[[ssh.hosts]]\nname = \"b\"\n";
+        let out = edited(text, |s| s.ssh.hosts[0].forwards.push(forward(8080)));
+        assert!(out.starts_with("[[ssh.hosts]]\n# the box\nname = \"a\"\n"), "{out}");
+        let out = edited(&out, |s| {
+            s.ssh.hosts[0].forwards[0].auto_start = true;
+            s.ssh.hosts[0].forwards.push(forward(8081));
+        });
+        let out = edited(&out, |s| {
+            s.ssh.hosts[0].forwards.remove(0);
+        });
+        assert!(!out.contains("8080"), "{out}");
+        let out = edited(&out, |s| s.ssh.hosts[0].forwards.clear());
+        assert!(!out.contains("forwards"), "{out}");
+    }
+
+    #[test]
+    fn hand_written_forwards_stay_with_their_host() {
+        let text = "[[ssh.hosts]]\nname = \"a\"\n\n[[ssh.hosts.forwards]]\nbind_port = 1\n\n\
+                    [[ssh.hosts]]\nname = \"b\"\n\n[[ssh.hosts.forwards]]\nbind_port = 2\n\n\
+                    [[ssh.hosts]]\nname = \"c\"\n";
+        let out = edited(text, |s| {
+            s.ssh.hosts.remove(0);
+        });
+        assert!(out.contains("bind_port = 2") && !out.contains("bind_port = 1"), "{out}");
+        edited(text, |s| s.ssh.hosts.swap(0, 2));
+        edited(text, |s| s.ssh.hosts[1].forwards.push(forward(3)));
+        edited(text, |s| {
+            s.ssh.hosts.push(SshHost { name: "d".into(), forwards: vec![forward(4)], ..Default::default() })
+        });
     }
 
     #[test]

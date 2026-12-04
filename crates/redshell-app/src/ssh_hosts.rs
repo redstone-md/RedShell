@@ -145,6 +145,7 @@ impl HostForm {
             attach_session: optional(Field::AttachSession),
             group: optional(Field::Group),
             tags: value(Field::Tags).split(',').map(str::trim).filter(|t| !t.is_empty()).map(Into::into).collect(),
+            ..Default::default()
         };
         (host, errors)
     }
@@ -276,6 +277,9 @@ impl HostBook {
             attach_session: changed(&base.attach_session, host.attach_session),
             group: changed(&base.group, host.group),
             tags: changed(&base.tags, host.tags),
+            forward_agent: changed(&base.forward_agent, host.forward_agent),
+            startup_command: changed(&base.startup_command, host.startup_command),
+            forwards: changed(&base.forwards, host.forwards),
         }
     }
 
@@ -447,6 +451,7 @@ mod tests {
             attach_session: Some("main".into()),
             group: Some("Work".into()),
             tags: vec!["eu".into(), "db".into()],
+            ..Default::default()
         };
         assert_eq!(HostForm::from_host(&host).parse(), (host, Vec::new()));
     }

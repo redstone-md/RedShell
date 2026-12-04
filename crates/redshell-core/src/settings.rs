@@ -470,6 +470,93 @@ pub struct SshHost {
     pub group: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
+    /// Forward the local ssh agent to the host in its tabs (`ssh -A`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub forward_agent: bool,
+    /// Shell command run on the host after login, before the session or
+    /// the login shell the tab would otherwise get.
+    pub startup_command: Option<String>,
+    /// Ports forwarded through the host, each by a tunnel of its own.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub forwards: Vec<PortForward>,
+}
+
+/// Which way a [`PortForward`] carries connections.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ForwardKind {
+    /// A port here reaches `target` as seen from the host (`ssh -L`).
+    #[default]
+    Local,
+    /// A port on the host reaches `target` as seen from here (`ssh -R`).
+    Remote,
+    /// A SOCKS proxy here that connects out from the host (`ssh -D`).
+    Dynamic,
+}
+
+/// One `forwards` entry of an SSH host.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct PortForward {
+    pub kind: ForwardKind,
+    /// Address the forwarded port listens on; empty: ssh's default (loopback).
+    pub bind_address: Option<String>,
+    pub bind_port: u16,
+    /// Where connections go; local and remote forwards only.
+    pub target_host: Option<String>,
+    pub target_port: Option<u16>,
+    /// Name shown instead of the ports.
+    pub label: Option<String>,
+    /// Start the tunnel when RedShell starts.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub auto_start: bool,
+}
+
+impl PortForward {
+    /// `[bind:]port`, as ssh's forwarding specifications start.
+    pub fn bind(&self) -> String {
+        match &self.bind_address {
+            Some(address) => format!("{}:{}", bracketed(address), self.bind_port),
+            None => self.bind_port.to_string(),
+        }
+    }
+
+    /// `host:port` of the target, for local and remote forwards.
+    pub fn target(&self) -> Option<String> {
+        let host = self.target_host.as_deref().filter(|_| self.kind != ForwardKind::Dynamic)?;
+        Some(format!("{}:{}", bracketed(host), self.target_port?))
+    }
+
+    /// Where connections go: `8080 → db:5432`, or the bind of a SOCKS proxy.
+    pub fn route(&self) -> String {
+        match self.target() {
+            Some(target) => format!("{} → {target}", self.bind()),
+            None => self.bind(),
+        }
+    }
+
+    /// Its label, or else its kind and route: `Remote 8080 → localhost:3000`.
+    pub fn title(&self) -> String {
+        self.label.clone().unwrap_or_else(|| format!("{} {}", self.kind.label(), self.route()))
+    }
+}
+
+impl ForwardKind {
+    pub const ALL: [Self; 3] = [Self::Local, Self::Remote, Self::Dynamic];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Local => "Local",
+            Self::Remote => "Remote",
+            Self::Dynamic => "SOCKS",
+        }
+    }
+}
+
+/// `address` as ssh reads it inside a forwarding specification: an IPv6
+/// address in brackets.
+fn bracketed(address: &str) -> String {
+    if address.contains(':') { format!("[{address}]") } else { address.to_owned() }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -719,6 +806,35 @@ mod tests {
         s.ssh.hosts.push(SshHost { name: "a".into(), host: "a.example".into(), ..Default::default() });
         let text = toml::to_string(&s).unwrap();
         assert_eq!(Settings::from_toml(&text).unwrap(), s);
+    }
+
+    #[test]
+    fn forwards_read_as_ssh_writes_them() {
+        let db = PortForward {
+            bind_port: 5433,
+            target_host: Some("db.internal".into()),
+            target_port: Some(5432),
+            ..Default::default()
+        };
+        assert_eq!(db.route(), "5433 → db.internal:5432");
+        assert_eq!(db.title(), "Local 5433 → db.internal:5432");
+        let v6 = PortForward { bind_address: Some("::1".into()), target_host: Some("fe80::1".into()), ..db.clone() };
+        assert_eq!(v6.route(), "[::1]:5433 → [fe80::1]:5432");
+        // A SOCKS proxy has no target, whatever the entry says.
+        let socks = PortForward { kind: ForwardKind::Dynamic, label: Some("Proxy".into()), ..db };
+        assert_eq!((socks.target(), socks.route(), socks.title()), (None, "5433".into(), "Proxy".into()));
+    }
+
+    #[test]
+    fn unset_host_options_stay_out_of_the_file() {
+        let host = SshHost {
+            name: "a".into(),
+            forwards: vec![PortForward { kind: ForwardKind::Dynamic, bind_port: 1080, ..Default::default() }],
+            ..Default::default()
+        };
+        let text = toml::to_string(&host).unwrap();
+        assert_eq!(text, "name = \"a\"\n\n[[forwards]]\nkind = \"dynamic\"\nbind_port = 1080\n");
+        assert_eq!(toml::from_str::<SshHost>(&text).unwrap(), host);
     }
 
     #[test]
