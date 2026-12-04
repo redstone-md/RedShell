@@ -187,7 +187,8 @@ impl Auth {
             self.limiter.failure(&key, Instant::now());
             return Err(AuthError::NotFound("no such pairing request, or it expired".into()));
         };
-        self.limiter.success(&key);
+        // Failures expire with time only: a valid poll of one's own request must not reset the
+        // backoff on guessing other requests' ids and secrets.
         match stage {
             Stage::Pending => Ok(PairStatus::Pending),
             Stage::Rejected => Ok(PairStatus::Rejected),
@@ -305,6 +306,32 @@ mod tests {
         pairings.expire_all();
         assert_eq!(pairings.find(&late.code, None), Err(PairingError::UnknownCode));
         assert_eq!(pairings.poll(&late.id, &late.poll_secret), None);
+    }
+
+    #[test]
+    fn valid_polls_do_not_reset_the_backoff_on_guesses() {
+        let auth = Auth::new(
+            std::sync::Arc::new(crate::store::Store::in_memory()),
+            crate::bus::Bus::default(),
+            "https://box.example".into(),
+            None,
+        );
+        let attacker = Client { ip: "10.0.0.66".into(), user_agent: None };
+        let own = auth.start_pairing("mine", None, &attacker).unwrap();
+        let mut limited = false;
+        for _ in 0..4 {
+            match auth.poll_pairing(&own.id, &own.poll_secret, &attacker) {
+                Ok(PairStatus::Pending) => {}
+                Err(AuthError::RateLimited(_)) => limited = true,
+                other => panic!("{other:?}"),
+            }
+            match auth.poll_pairing("guessed-id", "guessed-secret", &attacker) {
+                Err(AuthError::NotFound(_)) => {}
+                Err(AuthError::RateLimited(_)) => limited = true,
+                other => panic!("{other:?}"),
+            }
+        }
+        assert!(limited, "interleaved valid polls kept the guesses free");
     }
 
     #[test]
