@@ -6,8 +6,9 @@ and keeps them running whether or not anyone is connected. The desktop RedShell 
 tabs, and phones use RedShell Remote, the web app the server serves. The design behind it is in
 [design/remote-server.md](design/remote-server.md).
 
-A session is a terminal started from a profile: the server's default shell, an agent found on its
-`PATH` or in `[[agents.custom]]`, one of its SSH hosts, or a command line in a folder. Sessions
+A session is a terminal started from a profile: the server's default shell (`shell`), an agent
+found on its `PATH` or in `[[agents.custom]]` (`agent:claude`), one of its SSH hosts
+(`ssh:prod`), or a command line in a folder. Sessions
 run as the server's user and keep running when every client is gone; one whose program exits
 keeps its final screen until it is killed. They live as long as the server process does, so
 stopping or restarting the server ends them all.
@@ -89,7 +90,8 @@ No account exists yet. Create the first one within 30 minutes at:
 
 Open it, choose a name and a password of at least 10 characters, and that browser is signed in.
 The link starts with `public_url` when it is set and with the listening address otherwise, so
-configure how you reach the server (below) before you open it. Once a link has expired, the
+set up how you reach the server (below) and restart it before you open the link; each start logs
+a new one. Once a link has expired, the
 server logs a new one the next time RedShell Remote asks whether setup is needed. You can also
 create the account from a shell with `redshell-server user add <name>`.
 
@@ -116,7 +118,9 @@ off, so their password works again.
 The server reads `config.toml` as the desktop does: `[terminal]` (shell, environment,
 scrollback), `[ssh]` (hosts, `~/.ssh/config`) and `[agents]` (extra arguments, custom agents)
 mean the same thing (see [CONFIG.md](CONFIG.md)). Unlike the desktop, a file that does not parse
-stops the server. The `[server]` keys:
+stops the server, and the server reads the file when it starts: restart it after you edit the
+file by hand (`sudo systemctl restart redshell-server@$USER`), which ends its sessions. Changes
+made through the hosts API apply at once. The `[server]` keys:
 
 | Key | Default | Notes |
 |---|---|---|
@@ -150,7 +154,7 @@ listen = "127.0.0.1:4747"
 public_url = "https://box.tailnet.ts.net"
 ```
 
-Every client now arrives from the proxy on loopback, so the server trusts `X-Forwarded-For` from
+and restart the server. Every client now arrives from the proxy on loopback, so the server trusts `X-Forwarded-For` from
 `127.0.0.1` and `::1` and says so in its log; otherwise one client failing to sign in would slow
 down sign-ins for everyone. Set `trusted_proxies` to the proxy's address when clients can reach
 the port some other way.
@@ -187,9 +191,9 @@ ingress:
   - service: http_status:404
 ```
 
-Run `cloudflared tunnel run redshell` (or install it as a service) and set
-`public_url = "https://shell.example.com"`; as with Tailscale, the server then trusts the proxy on
-loopback. Cloudflare terminates TLS, so it sees the traffic; putting Cloudflare Access in front
+Run `cloudflared tunnel run redshell` (or install it as a service), set
+`public_url = "https://shell.example.com"` and restart the server; as with Tailscale, it then
+trusts the proxy on loopback. Cloudflare terminates TLS, so it sees the traffic; putting Cloudflare Access in front
 adds a second sign-in.
 
 ### Built-in TLS
