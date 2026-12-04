@@ -594,6 +594,12 @@ mod tests {
             assert!(args.contains(&option.to_owned()), "{option}");
         }
         assert!(!args.contains(&"-A".to_owned()));
+        assert!(args.contains(&"BatchMode=yes".to_owned()), "without askpass ssh may not prompt");
+        // With askpass its prompts go to RedShell's dialogs, as a tab's do.
+        let askpass = Askpass(std::sync::Arc::new(FakeBroker { modern: true, password: false }));
+        let spec = SshProfile { askpass: Some(askpass), ..p }.sftp();
+        assert!(!spec.args.contains(&"BatchMode=yes".to_owned()));
+        assert_eq!(spec.env["REDSHELL_ASKPASS"], "t@w.example");
     }
 
     #[test]

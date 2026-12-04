@@ -22,7 +22,7 @@ use std::time::{Duration, SystemTime};
 use redshell_core::CommandSpec;
 use russh_sftp::client::SftpSession;
 use russh_sftp::client::error::Error as ProtocolError;
-use russh_sftp::protocol::{FileType, StatusCode};
+use russh_sftp::protocol::{FileType, OpenFlags, StatusCode};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStderr};
 use tokio::sync::{oneshot, watch};
@@ -98,8 +98,13 @@ impl From<ProtocolError> for SftpError {
     }
 }
 
-/// A remote file's data as read or written through `std::io` traits.
+/// A remote file's data as read or written through `std::io` traits: the
+/// protocol's own error when it carries one (a stopped transport is a lost
+/// connection, not a refusal).
 fn remote_io(err: std::io::Error) -> SftpError {
+    if let Some(protocol) = err.get_ref().and_then(|e| e.downcast_ref::<ProtocolError>()) {
+        return protocol.clone().into();
+    }
     match err.kind() {
         std::io::ErrorKind::TimedOut => SftpError::Timeout,
         _ => SftpError::Remote(err.to_string()),
@@ -491,10 +496,10 @@ impl Sftp {
         copied
     }
 
-    /// Copies the local file or folder `local` to `remote` (which should
-    /// not exist yet), reporting each chunk to `progress`. Links are
-    /// followed. What a failed or cancelled copy left of the file it was on
-    /// is removed.
+    /// Copies the local file or folder `local` to `remote`, reporting each
+    /// chunk to `progress`. Nothing already at `remote` is replaced: the
+    /// upload fails instead. Links are followed. What a failed or cancelled
+    /// copy left of the file it was on is removed.
     pub async fn upload(&self, local: &Path, remote: &str, cancel: Cancel, progress: Progress) -> SftpResult {
         let (local, remote) = (local.to_owned(), remote.to_owned());
         self.call(|sftp| async move {
@@ -528,7 +533,15 @@ impl Sftp {
     async fn upload_file(&self, local: &Path, remote: &str, cancel: &Cancel, progress: &Progress) -> SftpResult {
         cancel.check()?;
         let from = tokio::fs::File::open(local).await.map_err(|err| SftpError::local(local, err))?;
-        let to = self.session().create(remote).await?;
+        // Never over a file that is there: only what this upload created is removed if it fails.
+        let flags = OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::WRITE | OpenFlags::TRUNCATE;
+        let to = match self.session().open_with_flags(remote, flags).await {
+            Ok(file) => file,
+            Err(_) if self.session().try_exists(remote).await.unwrap_or(false) => {
+                return Err(SftpError::Remote(format!("{} is already there", file_name(remote))));
+            }
+            Err(err) => return Err(err.into()),
+        };
         let copied = pump(from, to, cancel, progress, |err| SftpError::local(local, err), remote_io).await;
         if copied.is_err() {
             let _ = self.session().remove_file(remote).await;
@@ -564,24 +577,30 @@ async fn pump(
 }
 
 /// Watches the process until it exits or the connection is dropped, then
-/// tells `ended` what it said and publishes why it ended.
+/// tells `ended` what it said and publishes why it ended. Returning ends
+/// the runtime, so a process that died first keeps it until the connection
+/// is dropped: calls under way still clean up after themselves.
 async fn watch_process(
     mut child: Child,
     stderr: ChildStderr,
-    stop: oneshot::Receiver<()>,
+    mut stop: oneshot::Receiver<()>,
     ended: impl FnOnce(&str) -> String,
     reason: watch::Sender<Option<String>>,
 ) {
     let tail = tokio::spawn(read_tail(stderr));
-    tokio::select! {
-        _ = child.wait() => {}
-        _ = stop => {
+    let stopped = tokio::select! {
+        _ = child.wait() => false,
+        _ = &mut stop => {
             let _ = child.kill().await;
+            true
         }
-    }
+    };
     // A process ssh started (ProxyCommand) may hold stderr open: wait a little only.
     let stderr = tokio::time::timeout(Duration::from_secs(1), tail).await.ok().and_then(Result::ok);
     let _ = reason.send(Some(ended(&stderr.unwrap_or_default())));
+    if !stopped {
+        let _ = stop.await;
+    }
 }
 
 /// The last lines `stderr` says before it closes.
@@ -890,6 +909,63 @@ mod tests {
         assert_eq!(usage, Usage { files: 3, dirs: 2, bytes: 300_008 });
         sftp.remove(doomed).await.unwrap();
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    /// Deleting a link, or a folder holding a link to another folder,
+    /// leaves the folder the link leads to alone.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn deletes_never_follow_links() {
+        let Some((sftp, dir)) = fixture().await else { return };
+        let base = root(&dir);
+        sftp.remove(vec![format!("{base}/to-sub")]).await.unwrap();
+        assert!(dir.path().join("sub/b.bin").is_file());
+
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("keep.txt"), "keep").unwrap();
+        std::fs::create_dir(dir.path().join("doomed")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), dir.path().join("doomed/away")).unwrap();
+        sftp.remove(vec![format!("{base}/doomed")]).await.unwrap();
+        assert!(!dir.path().join("doomed").exists());
+        assert_eq!(std::fs::read_to_string(outside.path().join("keep.txt")).unwrap(), "keep");
+    }
+
+    #[tokio::test]
+    async fn uploads_never_replace_what_is_there() {
+        let Some((sftp, dir)) = fixture().await else { return };
+        let (_, progress) = counter();
+        let target = format!("{}/a.txt", root(&dir));
+        let err = sftp.upload(&dir.path().join("sub/b.bin"), &target, Cancel::default(), progress).await.unwrap_err();
+        assert_eq!(err, SftpError::Remote("a.txt is already there".into()));
+        assert_eq!(std::fs::read_to_string(dir.path().join("a.txt")).unwrap(), "hello");
+    }
+
+    /// The server going away during a download fails it as a lost
+    /// connection, with the process's last words, and removes the part.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_transfer_cut_off_says_the_connection_was_lost() {
+        let Some(server) = sftp_server() else { return };
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("big.bin"), vec![1u8; 8 * 1024 * 1024]).unwrap();
+        // The server is killed once the first chunk is through, as a dropped link would end ssh.
+        let script = format!(
+            "exec 3<&0; {server} <&3 & pid=$!; echo $pid > {0}/pid; wait $pid; echo 'Broken pipe' >&2",
+            dir.path().display()
+        );
+        let spec = CommandSpec::new("sh").args(["-c".to_owned(), script]);
+        let sftp = Sftp::start(&spec, |stderr| failure_reason(stderr, "ended")).await.unwrap();
+        let pid = std::fs::read_to_string(dir.path().join("pid")).unwrap().trim().to_owned();
+        let killed = std::sync::Once::new();
+        let progress: Progress = Arc::new(move |_| {
+            killed.call_once(|| _ = std::process::Command::new("kill").arg(&pid).status());
+        });
+        let local = tempfile::tempdir().unwrap();
+        let target = local.path().join("big.bin");
+        let remote = format!("{}/big.bin", dir.path().display());
+        let err = sftp.download(&remote, &target, Cancel::default(), progress).await.unwrap_err();
+        assert_eq!(err, SftpError::Disconnected("Broken pipe".into()));
+        assert!(!target.exists());
     }
 
     #[tokio::test]
