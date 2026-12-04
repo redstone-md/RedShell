@@ -6079,6 +6079,7 @@ version = "0.0.2"
 dependencies = [
  "anyhow",
  "dirs 6.0.0",
+ "redshell-protocol",
  "semver",
  "serde",
  "serde_json",

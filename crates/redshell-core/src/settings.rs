@@ -10,6 +10,7 @@
 mod edit;
 mod file;
 pub mod ssh;
+pub mod ssh_wire;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;

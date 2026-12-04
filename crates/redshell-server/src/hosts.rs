@@ -1,18 +1,19 @@
 //! The server's SSH hosts as the hosts API sees them: the `[[ssh.hosts]]`
 //! entries of its `config.toml` and the hosts of the server user's
-//! `~/.ssh/config`, the conversion from and to the wire type, and the
-//! checks a host passes before it is saved.
+//! `~/.ssh/config`, and the checks a host passes before it is saved. The
+//! conversion from and to the wire type is shared with the desktop
+//! ([`redshell_core::settings::ssh_wire`]).
 //!
 //! The checks are the ones the desktop's host editor makes, from
 //! [`redshell_core::settings::ssh`]. A host only in `~/.ssh/config` is
 //! saved under its own name, as an entry holding the fields that differ
 //! from the file, which ssh layers over it.
 
-use std::path::PathBuf;
-
 use redshell_core::settings::ssh::{self, Replacing};
-use redshell_core::settings::{ForwardKind, MultiplexerKind, PortForward, SshHost, SshSettings};
-use redshell_protocol::{self as wire, HostOrigin, Multiplexer};
+pub use redshell_core::settings::ssh_wire::from_wire;
+use redshell_core::settings::ssh_wire::to_wire;
+use redshell_core::settings::{SshHost, SshSettings};
+use redshell_protocol::{self as wire, HostOrigin};
 use redshell_remote::ssh_config;
 
 /// Why a host cannot be saved or removed; the message is for the user.
@@ -106,88 +107,10 @@ impl<'a> HostBook<'a> {
     }
 }
 
-fn to_wire(host: &SshHost, origin: HostOrigin) -> wire::SshHost {
-    wire::SshHost {
-        name: host.name.clone(),
-        host: host.host.clone(),
-        user: host.user.clone(),
-        port: host.port,
-        identity_file: host.identity_file.as_ref().map(|p| p.display().to_string()),
-        jump_host: host.jump_host.clone(),
-        extra_args: host.extra_args.clone(),
-        multiplexer: host.multiplexer.map(|m| match m {
-            MultiplexerKind::Tmux => Multiplexer::Tmux,
-            MultiplexerKind::Screen => Multiplexer::Screen,
-        }),
-        attach_session: host.attach_session.clone(),
-        group: host.group.clone(),
-        forward_agent: host.forward_agent,
-        startup_command: host.startup_command.clone(),
-        forwards: host.forwards.iter().map(forward_to_wire).collect(),
-        tags: host.tags.clone(),
-        origin,
-    }
-}
-
-fn forward_to_wire(f: &PortForward) -> wire::PortForward {
-    wire::PortForward {
-        kind: match f.kind {
-            ForwardKind::Local => wire::ForwardKind::Local,
-            ForwardKind::Remote => wire::ForwardKind::Remote,
-            ForwardKind::Dynamic => wire::ForwardKind::Dynamic,
-        },
-        bind_address: f.bind_address.clone(),
-        bind_port: f.bind_port,
-        target_host: f.target_host.clone(),
-        target_port: f.target_port,
-        label: f.label.clone(),
-        auto_start: f.auto_start,
-    }
-}
-
-fn forward_from_wire(f: wire::PortForward) -> PortForward {
-    let optional = |v: Option<String>| v.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
-    PortForward {
-        kind: match f.kind {
-            wire::ForwardKind::Local => ForwardKind::Local,
-            wire::ForwardKind::Remote => ForwardKind::Remote,
-            wire::ForwardKind::Dynamic => ForwardKind::Dynamic,
-        },
-        bind_address: optional(f.bind_address),
-        bind_port: f.bind_port,
-        target_host: optional(f.target_host),
-        target_port: f.target_port,
-        label: optional(f.label),
-        auto_start: f.auto_start,
-    }
-}
-
-/// A host from the wire, trimmed, with empty optional fields left unset.
-pub fn from_wire(host: wire::SshHost) -> SshHost {
-    let optional = |v: Option<String>| v.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
-    SshHost {
-        name: host.name.trim().to_owned(),
-        host: host.host.trim().to_owned(),
-        user: optional(host.user),
-        port: host.port,
-        identity_file: optional(host.identity_file).map(PathBuf::from),
-        jump_host: optional(host.jump_host),
-        extra_args: host.extra_args,
-        multiplexer: host.multiplexer.map(|m| match m {
-            Multiplexer::Tmux => MultiplexerKind::Tmux,
-            Multiplexer::Screen => MultiplexerKind::Screen,
-        }),
-        attach_session: optional(host.attach_session),
-        group: optional(host.group),
-        forward_agent: host.forward_agent,
-        startup_command: optional(host.startup_command),
-        forwards: host.forwards.into_iter().map(forward_from_wire).collect(),
-        tags: host.tags.into_iter().map(|t| t.trim().to_owned()).filter(|t| !t.is_empty()).collect(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use redshell_core::settings::{ForwardKind, PortForward};
+
     use super::*;
 
     fn host(name: &str, address: &str) -> SshHost {
@@ -249,22 +172,5 @@ mod tests {
         good.startup_command = Some("cd /srv && ls".into());
         good.forwards = vec![PortForward { kind: ForwardKind::Dynamic, bind_port: 1080, ..Default::default() }];
         assert!(book.save(None, good).is_ok());
-    }
-
-    #[test]
-    fn wire_hosts_are_trimmed() {
-        let wire = wire::SshHost {
-            name: " box ".into(),
-            host: "box.lan".into(),
-            user: Some(" ".into()),
-            identity_file: Some("~/.ssh/id_ed25519".into()),
-            multiplexer: Some(Multiplexer::Tmux),
-            tags: vec![" pi ".into(), "".into()],
-            ..Default::default()
-        };
-        let host = from_wire(wire);
-        assert_eq!((host.name.as_str(), host.user.as_deref()), ("box", None));
-        assert_eq!((host.tags.as_slice(), host.multiplexer), (&["pi".to_owned()][..], Some(MultiplexerKind::Tmux)));
-        assert_eq!(to_wire(&host, HostOrigin::Redshell).identity_file.as_deref(), Some("~/.ssh/id_ed25519"));
     }
 }
