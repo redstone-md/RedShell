@@ -94,6 +94,13 @@ older clients keep prompting in the terminal (see `ssh.askpass` in [docs/CONFIG.
 lacks: it adds your public key to the host's `authorized_keys`, creating a key first if you have
 none.
 
+Each host can carry port forwards (local, remote or a SOCKS proxy) that run as background tunnels.
+You start and stop them from the host's *Port Forwarding* menu or the *SSH Tunnels…* picker, those
+marked to start with RedShell open on launch, and a host with a tunnel up shows a small mark in the
+sidebar. A tunnel that fails tells you why and stays down until you start it again, and quitting
+RedShell closes them all. The host editor also turns on agent forwarding and sets a startup command
+that runs after login, before the shell or tmux session.
+
 *Open tmux Session as Tabs…*, or *Open as tabs* in the manager, drives tmux through control
 mode (`tmux -C`) the way iTerm2 does: every tmux window becomes a RedShell tab and every pane a
 native pane with its own scrollback, search and history. Splits follow tmux's layout, splitting a

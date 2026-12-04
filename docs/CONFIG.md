@@ -183,11 +183,30 @@ user = "deploy"
 port = 22
 identity_file = "~/.ssh/id_ed25519"
 jump_host = "bastion"
-extra_args = ["-A"]
+extra_args = ["-o", "ServerAliveCountMax=3"]
+forward_agent = true       # ssh -A in the host's tabs
+startup_command = "cd /srv/app"   # runs after login, before the shell or the session
 multiplexer = "tmux"       # used by the tmux/screen manager for this host
 attach_session = "main"    # connect straight into `tmux new -A -s main`
 group = "Work"             # the folder the host is listed under in the sidebar
 tags = ["work"]
+
+[[ssh.hosts.forwards]]     # localhost:5433 reaches db.internal:5432 as prod sees it
+label = "Postgres"
+bind_port = 5433
+target_host = "db.internal"
+target_port = 5432
+auto_start = true          # opened when RedShell starts
+
+[[ssh.hosts.forwards]]     # port 9000 on prod reaches port 3000 here
+kind = "remote"
+bind_port = 9000
+target_host = "localhost"
+target_port = 3000
+
+[[ssh.hosts.forwards]]     # a SOCKS proxy on localhost:1080
+kind = "dynamic"
+bind_port = 1080
 ```
 
 You rarely need to write these entries by hand: *Add SSH Host…* (the "+" next to the sidebar's
@@ -200,6 +219,40 @@ file's options apply, and the fields set here are passed on top of them (`port`,
 only in `~/.ssh/config` saves such an entry with just the fields you changed and leaves the file
 alone; *Reset to ~/.ssh/config* in its menu deletes the entry again.
 
+`startup_command` is shell code run on the host right after login, in the tab's terminal, and the
+tab then carries on with what it would get without one: the `attach_session` multiplexer session
+if the host has one, otherwise a login shell. So with both set, the command runs on every connect
+and the session is joined once it is done; leave `attach_session` empty to stay in a shell. The
+command may not start with `-`. `forward_agent` passes your local ssh agent to the host's tabs
+only, never to background connections or tunnels.
+
+### Port forwards
+
+Each `[[ssh.hosts.forwards]]` entry is a tunnel RedShell keeps open with a background `ssh -N`:
+
+| Key | Default | Notes |
+|---|---|---|
+| `kind` | `"local"` | `local` (`-L`): a port here reaches `target` as the host sees it. `remote` (`-R`): a port on the host reaches `target` as this computer sees it. `dynamic` (`-D`): a SOCKS proxy here. |
+| `bind_address` | ssh's default (loopback) | Where the port listens; `0.0.0.0` or `*` opens it to the network (for `remote`, only if the server's `GatewayPorts` allows it). |
+| `bind_port` | — | 1–65535. |
+| `target_host`, `target_port` | — | Where connections go; `local` and `remote` only. |
+| `label` | — | The name the menus show instead of the ports. |
+| `auto_start` | `false` | Open the tunnel when RedShell starts. |
+
+Start and stop tunnels from a host's right-click menu (*Port Forwarding*) or the *SSH Tunnels…*
+command, which lists every forward of every host with its state; Enter starts or stops the
+selected one and the list stays open. A `local` or `dynamic` tunnel is up once its port takes
+connections, which ssh opens after logging in. A `remote` tunnel's port is on the host, so it counts
+as up once ssh has run for a moment and fails later if the host refuses the forward (or, after a
+password dialog, the login). A host with a tunnel up has a small mark in the sidebar. The
+first time a tunnel comes up, and whenever one fails, a notification says so, with ssh's reason for
+a failure. A tunnel is never restarted on its own: start it again once the cause is fixed. Editing
+or removing a forward, or its host, stops its tunnel, and quitting RedShell stops them all.
+
+Tunnels ask for passwords in the active window like tabs do (with `askpass` on), use `keep_alive_secs`
+(30 seconds when it is 0), exit as soon as their forward can't be set up (`ExitOnForwardFailure`),
+and never share a connection through `ControlMaster`, so stopping one really closes it.
+
 ### Passwords and passphrases
 
 With `askpass` on, RedShell is the program ssh asks for passwords, key passphrases and new host
@@ -210,7 +263,7 @@ Keyring, KWallet) on Linux. Each is an item of service `RedShell` named `ssh-pas
 or `ssh-passphrase:<key path>`. Without a keychain (no Secret Service running) nothing is remembered.
 
 Each question appears in the window of the tab whose ssh asks (questions no tab owns, such as a
-key install, go to the active window), one at a time and on top of any dialog already open, which
+key install or a tunnel, go to the active window), one at a time and on top of any dialog already open, which
 stays as it was. Enter answers and Escape cancels; a new host key is trusted only with a click or
 Ctrl/⌘+Enter. A notice such as "touch your security key" stays in a corner until ssh is done, and
 closing a tab cancels what its ssh was asking. The host editor's *Password* row shows whether a

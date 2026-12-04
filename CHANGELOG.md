@@ -22,6 +22,12 @@ All notable changes to this project are documented here. The format follows
   removes it; renaming or deleting a host takes its password along.
 - *Install Key on Server…* adds your public key to a host's `authorized_keys`, as `ssh-copy-id`
   does, and creates an ed25519 key first if you have none.
+- SSH hosts carry port forwards (local, remote and SOCKS) that run as background tunnels: start
+  and stop them from a host's *Port Forwarding* menu or *SSH Tunnels…*, open them with RedShell
+  (`auto_start`), and see which hosts have one up in the sidebar. A failed tunnel says why and
+  stays down until you start it again; quitting closes them all.
+- The host editor has a *Port forwarding* section, a *Forward agent* switch (`forward_agent`) and
+  a *Startup command* run after login, before the shell or the `attach_session` session.
 
 ## [0.0.2] - 2026-12-01
 
