@@ -92,6 +92,13 @@ async fn messages_arrive_encrypted_for_the_browser_and_signed() {
     assert_eq!((payload.title.as_str(), payload.url.as_str()), ("RedShell", "/"));
 }
 
+#[test]
+fn the_vapid_key_is_kept_across_starts() {
+    let store = Arc::new(Store::in_memory());
+    let first = Push::new(store.clone(), Some("https://box.example")).unwrap().public_key();
+    assert_eq!(Push::new(store, None).unwrap().public_key(), first);
+}
+
 #[tokio::test]
 async fn a_subscription_its_service_forgot_is_dropped() {
     let (base, _received) = push_service().await;

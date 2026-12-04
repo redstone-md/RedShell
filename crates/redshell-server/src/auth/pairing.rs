@@ -187,6 +187,7 @@ impl Auth {
             self.limiter.failure(&key, Instant::now());
             return Err(AuthError::NotFound("no such pairing request, or it expired".into()));
         };
+        self.limiter.success(&key);
         match stage {
             Stage::Pending => Ok(PairStatus::Pending),
             Stage::Rejected => Ok(PairStatus::Rejected),
@@ -217,12 +218,13 @@ impl Auth {
         let key = format!("pair-code:{}", user.id);
         self.limiter.check(&key, Instant::now()).map_err(AuthError::RateLimited)?;
         let decision = answer.map(|approve| approve.then(|| user.clone()));
+        // Wrong codes slow the user down; a right one does not undo that, or one
+        // known code would let them guess on.
         let info = self.pairings.find(code, decision).inspect_err(|err| {
             if *err == PairingError::UnknownCode {
                 self.limiter.failure(&key, Instant::now());
             }
         })?;
-        self.limiter.success(&key);
         if let Some(approve) = answer {
             let event = if approve { AuditEvent::PairingApproved } else { AuditEvent::PairingRejected };
             let detail = format!("device {} from {}", info.device_name, info.ip);

@@ -155,6 +155,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_older_database_keeps_its_accounts() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(MIGRATIONS[0]).unwrap();
+        conn.pragma_update(None, "user_version", 1).unwrap();
+        conn.execute_batch(
+            "INSERT INTO users (username, password_hash, created_at, password_changed_at) VALUES ('old', 'h', 1, 1);
+             INSERT INTO browser_sessions (user_id, token_hash, created_at, last_seen_at, expires_at)
+                VALUES (1, x'01', 1, 1, 9999999999999);",
+        )
+        .unwrap();
+        let store = Store::init(conn).unwrap();
+        let old = store.find_user("old").unwrap().unwrap();
+        assert!(!old.passkey_only);
+        assert_eq!(store.webauthn_id(old.user.id).unwrap().len(), 16, "given a WebAuthn id");
+        assert_eq!(store.browser_sessions(old.user.id).unwrap()[0].name, "Browser");
+        let new = store.create_user("new", "h").unwrap().unwrap();
+        assert_ne!(store.webauthn_id(new.id).unwrap(), store.webauthn_id(old.user.id).unwrap());
+    }
+
+    #[test]
     fn migrations_run_once() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("db");

@@ -164,8 +164,10 @@ impl Store {
     /// many there were.
     pub fn reset_passkeys(&self, user_id: i64) -> anyhow::Result<usize> {
         self.with(|c| {
-            let removed = c.execute("DELETE FROM passkeys WHERE user_id = ?1", [user_id])?;
-            c.execute("UPDATE users SET passkey_only = 0 WHERE id = ?1", [user_id])?;
+            let tx = c.unchecked_transaction()?;
+            tx.execute("UPDATE users SET passkey_only = 0 WHERE id = ?1", [user_id])?;
+            let removed = tx.execute("DELETE FROM passkeys WHERE user_id = ?1", [user_id])?;
+            tx.commit()?;
             Ok(removed)
         })
     }
