@@ -1,0 +1,24 @@
+# RedShell Server for one user: sessions run as that user, with their home,
+# shells, SSH keys and agent sign-ins. Enable it for a user with
+#   sudo systemctl enable --now redshell-server@pi
+# State lives in ~/.config/redshell-server of that user.
+[Unit]
+Description=RedShell Server for %i
+Documentation=https://github.com/redstone-md/RedShell/blob/main/docs/REMOTE.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=%i
+WorkingDirectory=~
+ExecStart=/usr/bin/redshell-server serve
+Restart=on-failure
+RestartSec=3
+# Sessions are the user's own shells and agents, so the service is not
+# sandboxed further: it must see the user's files like a login would.
+KillMode=mixed
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target
