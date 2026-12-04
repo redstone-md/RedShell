@@ -5,6 +5,7 @@ import { execFile, spawn } from "node:child_process";
 import { chmod, mkdir, open, readdir, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { createHttp, type Http } from "../../src/api/http.ts";
@@ -113,6 +114,8 @@ export interface TestServer {
   as: (token?: string) => Http;
   /** The API as a desktop signed in as the test user. */
   device: Http;
+  /** Lets every browser's last re-authentication lapse, as five minutes would. */
+  expireReauth: () => void;
 }
 
 /** The server embeds an older PWA than web/dist (see crates/redshell-server/build.rs). */
@@ -179,7 +182,15 @@ export async function startServer(binary: string, dir: string, cleanup: Cleanup)
 
   const { device_token: token } = await as().post<SignInResponse>("/api/auth/sign-in", { ...USER, device_name: "e2e" });
   if (!token) throw new Error("no device token");
-  return { url, config, project, as, device: as(token) };
+  const expireReauth = () => {
+    const db = new DatabaseSync(join(config, "server.sqlite3"));
+    try {
+      db.exec("UPDATE browser_sessions SET reauth_at = NULL");
+    } finally {
+      db.close();
+    }
+  };
+  return { url, config, project, as, device: as(token), expireReauth };
 }
 
 export async function serverBinary(): Promise<string> {

@@ -4,7 +4,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Locator, Page } from "playwright-core";
-import type { PairStarted, PairStatus, Passkey, SessionInfo, User } from "../../src/protocol/index.ts";
+import type { BrowserSession, PairStarted, PairStatus, Passkey, SessionInfo, User } from "../../src/protocol/index.ts";
 import { type TestServer, USER } from "./server.ts";
 
 export interface Test {
@@ -22,6 +22,9 @@ export interface Step {
 }
 
 const visible = (locator: Locator) => locator.first().waitFor({ state: "visible" });
+
+/** The dialog that asks for the password or a passkey before a change that needs it. */
+const confirmIdentity = (page: Page) => page.getByRole("dialog", { name: "Confirm it's you" });
 
 /** The terminal's rows as xterm's screen-reader mode puts them in the DOM. */
 const terminal = (page: Page) => page.locator(".xterm-accessibility-tree");
@@ -144,9 +147,11 @@ export const STEPS: Step[] = [
           automaticPresenceSimulation: true,
         },
       });
+      // Signing in with the password counts as a re-authentication: no "Confirm it's you".
       await page.goto(`${server.url}/settings/passkeys`);
       await page.getByRole("button", { name: "Add a passkey" }).click();
       await visible(page.getByText(/^Added /));
+      if (await confirmIdentity(page).isVisible()) throw new Error("adding a passkey right after signing in asked to confirm it's the user");
       const passkeys = await server.device.get<Passkey[]>("/api/account/passkeys");
       if (passkeys.length !== 1) throw new Error(`expected one passkey, the server has ${passkeys.length}`);
       await shoot("passkeys-dark");
@@ -180,6 +185,10 @@ export const STEPS: Step[] = [
       await page.goto(`${server.url}/pair`);
       await page.getByLabel("Pairing code").fill(started.code);
       await visible(page.getByText("Workstation"));
+      await visible(page.getByText(/^Approving signs this device in as andy/));
+      await visible(page.getByText(/from 127\.0\.0\.1$/));
+      // The browser and curl share an address, so the request isn't from another network.
+      if (await page.getByText(/different network/).isVisible()) throw new Error("a pairing from this address is flagged as from elsewhere");
       await shoot("pair-dark");
       await page.getByRole("button", { name: "Approve" }).click();
       await visible(page.getByText("Workstation is paired"));
@@ -188,6 +197,26 @@ export const STEPS: Step[] = [
       if (status.state !== "approved") throw new Error(`the pairing is ${status.state}`);
       const me = await server.as(status.device_token).get<User>("/api/auth/me");
       if (me.username !== USER.username) throw new Error("the device token is not the user's");
+    },
+  },
+  {
+    name: "signing out another browser asks to confirm it's you once the last time has lapsed",
+    run: async ({ page, server, shoot }) => {
+      await server.as().post("/api/auth/sign-in", USER);
+      const browsers = await server.device.get<BrowserSession[]>("/api/account/sessions");
+      const other = browsers.reduce((newest, b) => (b.created_at > newest.created_at ? b : newest));
+      server.expireReauth();
+
+      await page.goto(`${server.url}/settings/devices/browser/${other.id}`);
+      await page.getByRole("button", { name: "Revoke" }).click();
+      await page.getByRole("dialog").getByRole("button", { name: "Revoke" }).click();
+      const dialog = confirmIdentity(page);
+      await dialog.getByLabel("Password", { exact: true }).fill(USER.password);
+      await shoot("confirm-identity-dark");
+      await dialog.getByRole("button", { name: "Continue" }).click();
+      await page.waitForURL(`${server.url}/settings/devices`);
+      const left = await server.device.get<BrowserSession[]>("/api/account/sessions");
+      if (left.some((b) => b.id === other.id)) throw new Error("the other browser is still signed in");
     },
   },
   {

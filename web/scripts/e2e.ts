@@ -5,7 +5,8 @@
 // Builds the PWA and the server that embeds it (unless --no-build), starts the server with a
 // throwaway config directory and home on a free port, and walks through the app: password
 // sign-in, a shell session, an agent's approval, passkeys with Chromium's virtual authenticator,
-// pairing a device, and an SSH host with a port forward (e2e/steps.ts). The agent is a fake
+// pairing a device, "Confirm it's you" before signing out another browser, and an SSH host with
+// a port forward (e2e/steps.ts). The agent is a fake
 // `claude`, so no real agent runs. Every process it starts is stopped and its folder removed,
 // however it ends. With --shots, it saves screenshots of the real screens into <dir>.
 // Needs cargo, curl and Chromium at /usr/bin/chromium (CHROMIUM=/path to override).

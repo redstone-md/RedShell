@@ -25,9 +25,12 @@ redshell-protocol`); don't edit them. Every call the app makes to the server is 
 the server that embeds it, starts the server on a free port with a throwaway config directory and
 home under the system temp folder, and walks through: password sign-in, a shell session that
 runs what the composer sends, renaming and ending it, an agent's permission request allowed from
-the sheet, adding a passkey and signing in with it from the button and from autofill (Chromium's
-virtual authenticator), pairing a device by its code (the device side with curl), and an SSH host
-with a port forward written to the server's `config.toml`. The agent is a fake `claude` put first
+the sheet, adding a passkey right after signing in (which counts as a re-authentication) and
+signing in with it from the button and from autofill (Chromium's virtual authenticator), pairing
+a device by its code (the device side with curl) under the page's warning, signing out another
+browser through "Confirm it's you" once the last re-authentication has lapsed (the test clears it
+in the server's database), and an SSH host with a port forward written to the server's
+`config.toml`. The agent is a fake `claude` put first
 on the server's `PATH`, so no real agent runs. Every process it started is stopped and its folder
 removed, also when a step fails.
 
