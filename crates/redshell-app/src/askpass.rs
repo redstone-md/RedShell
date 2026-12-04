@@ -13,7 +13,9 @@
 //! [`AskpassEvent::Request`] and finish it with [`AskpassRequest::answer`],
 //! [`AskpassRequest::confirm`] or [`AskpassRequest::cancel`] (dropping it
 //! cancels). [`AskpassEvent::Closed`] withdraws a request still on screen:
-//! ssh went away or it waited too long.
+//! ssh went away or it waited too long. A request names the pane whose ssh
+//! asks ([`AskpassRequest::pane`], bound to the token when the pane spawned
+//! ssh), so it can be shown in that pane's window.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -25,6 +27,7 @@ use std::time::{Duration, Instant};
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use parking_lot::Mutex;
+use redshell_core::SessionId;
 use redshell_remote::askpass::{CHANNEL_ENV, Channel, HelperReply, HelperRequest, OpenSshVersion};
 use redshell_remote::{AskpassBroker, AskpassGrant, AskpassMode, AskpassTarget, Prompt};
 use std::sync::mpsc::{SyncSender, sync_channel};
@@ -71,6 +74,8 @@ struct Grant {
 pub struct Question {
     pub token: String,
     pub host: String,
+    /// The pane whose ssh asks, if a pane started it.
+    pub pane: Option<SessionId>,
     pub prompt: Prompt,
     /// The account a typed secret may be remembered under.
     pub account: Option<String>,
@@ -148,9 +153,10 @@ impl Policy {
         }
         match grant.mode {
             AskpassMode::Background => Decision::Refuse,
-            AskpassMode::Interactive => Decision::Ask(Question {
+            AskpassMode::Interactive { pane } => Decision::Ask(Question {
                 token: request.token.clone(),
                 host: grant.target.host.clone(),
+                pane,
                 prompt,
                 account,
                 rejected: previous.is_some(),
@@ -231,6 +237,9 @@ pub struct AskpassRequest {
     /// The RedShell host the ssh process was started for (a ProxyJump hop
     /// may be asking about another host: see the prompt).
     pub host: String,
+    /// The session of the pane whose ssh asks; `None` for processes no pane
+    /// owns (a tmux control attach, a key install).
+    pub pane: Option<SessionId>,
     pub prompt: Prompt,
     /// A "remember" checkbox applies: the answer can be kept in the keychain.
     pub remember: bool,
@@ -372,7 +381,7 @@ impl AskpassBroker for Broker {
             return None;
         }
         let password = match mode {
-            AskpassMode::Interactive => true,
+            AskpassMode::Interactive { .. } => true,
             AskpassMode::Background => self.shared.secrets.usable(&password_account(&target.host)).is_some(),
         };
         Some(AskpassGrant { env: self.issue(target.clone(), mode), password })
@@ -445,6 +454,7 @@ impl Shared {
         let request = AskpassRequest {
             id,
             host: question.host.clone(),
+            pane: question.pane,
             prompt: question.prompt.clone(),
             remember: question.account.is_some() && self.secrets.persistent(),
             rejected: question.rejected,
@@ -532,7 +542,7 @@ mod tests {
         assert!(matches!(ask(&mut policy, &secrets, "root@prod.example.com's password: ", 1), Decision::Refuse));
         assert_eq!(answer(ask(&mut policy, &secrets, "(deploy@PROD.example.com) Password: ", 1)), TARGET_PASSWORD);
 
-        let mut interactive = issued(AskpassMode::Interactive);
+        let mut interactive = issued(AskpassMode::Interactive { pane: None });
         let Decision::Ask(question) = ask(&mut interactive, &secrets, "me@jump's password: ", 1) else { panic!() };
         assert_eq!(question.account, None, "a jump host's password is not remembered under the target");
     }
@@ -549,7 +559,7 @@ mod tests {
 
     #[test]
     fn asked_twice_means_the_stored_password_was_refused() {
-        let (secrets, mut policy) = (secrets(), issued(AskpassMode::Interactive));
+        let (secrets, mut policy) = (secrets(), issued(AskpassMode::Interactive { pane: None }));
         assert_eq!(answer(ask(&mut policy, &secrets, PASSWORD, 7)), TARGET_PASSWORD);
         let Decision::Ask(question) = ask(&mut policy, &secrets, PASSWORD, 7) else { panic!("the user is asked") };
         assert!(question.rejected);
@@ -604,7 +614,7 @@ mod tests {
 
     #[test]
     fn interactive_asks_and_a_cancel_sticks() {
-        let (secrets, mut policy) = (secrets(), issued(AskpassMode::Interactive));
+        let (secrets, mut policy) = (secrets(), issued(AskpassMode::Interactive { pane: None }));
         let code = "(deploy@prod.example.com) Verification code: ";
         let Decision::Ask(question) = ask(&mut policy, &secrets, code, 1) else { panic!("asked") };
         assert!(matches!(question.prompt, Prompt::Other { .. }) && !question.rejected && question.account.is_none());
@@ -613,9 +623,23 @@ mod tests {
     }
 
     #[test]
+    fn a_question_names_the_pane_whose_ssh_asks() {
+        let pane = redshell_core::new_session_id();
+        let (secrets, mut policy) = (secrets(), Policy::default());
+        policy.issue(
+            "t".into(),
+            AskpassTarget::default(),
+            AskpassMode::Interactive { pane: Some(pane) },
+            Instant::now(),
+        );
+        let Decision::Ask(question) = ask(&mut policy, &secrets, "Verification code: ", 1) else { panic!() };
+        assert_eq!(question.pane, Some(pane));
+    }
+
+    #[test]
     fn a_typed_answer_refused_is_flagged_without_staling_the_store() {
         let secrets = Secrets::new(MemoryStore::default());
-        let mut policy = issued(AskpassMode::Interactive);
+        let mut policy = issued(AskpassMode::Interactive { pane: None });
         let Decision::Ask(first) = ask(&mut policy, &secrets, PASSWORD, 1) else { panic!() };
         policy.answered(&first);
         let Decision::Ask(second) = ask(&mut policy, &secrets, PASSWORD, 1) else { panic!() };

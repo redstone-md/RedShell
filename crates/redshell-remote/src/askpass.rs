@@ -22,6 +22,7 @@ use std::net::{SocketAddr, TcpStream};
 use std::sync::Arc;
 use std::time::Duration;
 
+use redshell_core::SessionId;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -32,8 +33,11 @@ pub const CHANNEL_ENV: &str = "REDSHELL_ASKPASS";
 /// What the broker may do for one ssh process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AskpassMode {
-    /// Started by the user (a tab, a tmux control attach): the user may be asked.
-    Interactive,
+    /// Started by the user (a tab, a tmux control attach, a key install): the
+    /// user may be asked. `pane` is the session of the tab that runs ssh, so
+    /// its questions appear in that tab's window; `None` for processes no
+    /// pane owns.
+    Interactive { pane: Option<SessionId> },
     /// Started on RedShell's own account (listings, uploads): only stored
     /// secrets answer, nothing is ever asked.
     Background,

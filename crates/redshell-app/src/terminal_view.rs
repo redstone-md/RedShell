@@ -249,7 +249,7 @@ impl TerminalView {
             {
                 log::warn!("shell integration not loaded: {err}");
             }
-            spec.env.extend(askpass_env(&request.profile, &spec.program, state).unwrap_or_default());
+            spec.env.extend(askpass_env(&request.profile, &spec.program, session, state).unwrap_or_default());
             match Terminal::spawn(&spec, opts) {
                 Ok(t) => (Some(Rc::new(t)), None),
                 Err(err) => (None, Some(format!("{err:#}"))),
@@ -952,18 +952,24 @@ const WHEEL_NOTCH_LINES: f32 = if cfg!(target_os = "macos") { 3.0 } else { 1.0 }
 /// Lines one wheel event scrolls (positive: into the history), at most a
 /// page, which also caps Windows' "one screen at a time" setting. GPUI turns
 /// Shift+wheel into a horizontal delta, so with Shift that delta counts.
-/// The askpass environment for a tab whose `program` is `ssh` to a
-/// configured host: an SSH tab, or a multiplexer session on one. Added at
-/// spawn time, so restored tabs never carry a stale token. Never for local
-/// shells: their own `ssh` and `git` keep prompting in the terminal.
-fn askpass_env(profile: &LaunchProfile, program: &str, state: &AppState) -> Option<BTreeMap<String, String>> {
+/// The askpass environment for the pane `session` whose `program` is `ssh`
+/// to a configured host: an SSH tab, or a multiplexer session on one. Added
+/// at spawn time, so restored tabs never carry a stale token; its questions
+/// show in the pane's window. Never for local shells: their own `ssh` and
+/// `git` keep prompting in the terminal.
+fn askpass_env(
+    profile: &LaunchProfile,
+    program: &str,
+    session: SessionId,
+    state: &AppState,
+) -> Option<BTreeMap<String, String>> {
     if !matches!(profile.kind, LaunchKind::Ssh | LaunchKind::Multiplexer) {
         return None;
     }
     let MuxTarget::Remote(host) = MuxTarget::of_profile(profile, &state.settings.multiplexer, &state.ssh)? else {
         return None;
     };
-    (program == host.program).then(|| host.askpass_env()).flatten()
+    (program == host.program).then(|| host.askpass_env(session)).flatten()
 }
 
 fn wheel_lines(delta: ScrollDelta, shift: bool, line_height: Pixels, rows: usize) -> f32 {

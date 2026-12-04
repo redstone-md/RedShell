@@ -619,7 +619,7 @@ impl ControlClient {
     /// Starts `tmux -C` on `target` and attaches to `session`. The user
     /// started it, so ssh may ask them for a password through RedShell.
     pub fn connect(target: &MuxTarget, session: &str, mode: AttachMode) -> anyhow::Result<Self> {
-        let spec = target.piped(Self::argv(session, mode), AskpassMode::Interactive);
+        let spec = target.piped(Self::argv(session, mode), AskpassMode::Interactive { pane: None });
         let sign_in_grace = if spec.env.contains_key(CHANNEL_ENV) { SIGN_IN_GRACE } else { Duration::ZERO };
         let mut cmd = batch_command(&spec);
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());

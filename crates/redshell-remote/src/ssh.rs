@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 
 use redshell_core::settings::{MultiplexerKind, SshHost, SshSettings};
-use redshell_core::{CommandSpec, LaunchKind, LaunchProfile, LaunchProvider, Launchable};
+use redshell_core::{CommandSpec, LaunchKind, LaunchProfile, LaunchProvider, Launchable, SessionId};
 
 use crate::askpass::{Askpass, AskpassMode, AskpassTarget};
 use crate::mux::{Multiplexer, mux_for};
@@ -104,7 +104,7 @@ impl SshProfile {
         let grant = self.askpass.as_ref().and_then(|a| a.0.grant(&self.program, &self.askpass_target(), mode));
         let options: &[&str] = match (&grant, mode) {
             (None, _) => &["BatchMode=yes", "ConnectTimeout=6"],
-            (Some(_), AskpassMode::Interactive) => &["ConnectTimeout=6"],
+            (Some(_), AskpassMode::Interactive { .. }) => &["ConnectTimeout=6"],
             (Some(g), AskpassMode::Background) if g.password => {
                 &["KbdInteractiveAuthentication=no", "NumberOfPasswordPrompts=1", "ConnectTimeout=6"]
             }
@@ -122,11 +122,12 @@ impl SshProfile {
         spec
     }
 
-    /// The askpass environment for an interactive tab running this host's
-    /// `ssh` (added at spawn time, never saved with the tab).
-    pub fn askpass_env(&self) -> Option<BTreeMap<String, String>> {
+    /// The askpass environment for the tab `pane` running this host's `ssh`
+    /// (added at spawn time, never saved with the tab).
+    pub fn askpass_env(&self, pane: SessionId) -> Option<BTreeMap<String, String>> {
         let askpass = self.askpass.as_ref()?;
-        Some(askpass.0.grant(&self.program, &self.askpass_target(), AskpassMode::Interactive)?.env)
+        let mode = AskpassMode::Interactive { pane: Some(pane) };
+        Some(askpass.0.grant(&self.program, &self.askpass_target(), mode)?.env)
     }
 
     /// Reports how a process built by [`Self::piped`] ended; `denied` when
@@ -369,7 +370,7 @@ mod tests {
         let keys_only = piped(true, false, AskpassMode::Background);
         assert_eq!(options(&keys_only)[..2], ["PasswordAuthentication=no", "KbdInteractiveAuthentication=no"]);
 
-        let attach = piped(true, false, AskpassMode::Interactive);
+        let attach = piped(true, false, AskpassMode::Interactive { pane: None });
         assert_eq!(attach.args, ["-o", "ConnectTimeout=6", "b.example", "ls"]);
     }
 
