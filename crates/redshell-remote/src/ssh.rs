@@ -39,6 +39,9 @@ pub struct SshProfile {
     pub origin: HostOrigin,
     /// The HostName `~/.ssh/config` gives an alias host without an address.
     pub config_hostname: Option<String>,
+    /// `ssh.ssh_config_path`: the config file ssh reads instead of
+    /// `~/.ssh/config` (`-F`), so the aliases listed from it also resolve.
+    pub config_file: Option<std::path::PathBuf>,
     /// Answers ssh's prompts when `ssh.askpass` is on.
     pub askpass: Option<Askpass>,
 }
@@ -54,6 +57,9 @@ impl SshProfile {
     fn base_args(&self, options: &[&str]) -> Vec<String> {
         let h = &self.host;
         let mut args = Vec::new();
+        if let Some(file) = &self.config_file {
+            args.extend(["-F".into(), file.display().to_string()]);
+        }
         let explicit = self.origin != HostOrigin::Imported;
         if let Some(port) = h.port.filter(|_| explicit) {
             args.extend(["-p".into(), port.to_string()]);
@@ -340,6 +346,7 @@ impl SshProvider {
             program: settings.program.clone(),
             keep_alive_secs: settings.keep_alive_secs,
             origin,
+            config_file: settings.ssh_config_path.clone(),
             ..Default::default()
         };
         let mut profiles: Vec<SshProfile> = settings
@@ -446,6 +453,8 @@ mod tests {
         assert_eq!(origin("box"), HostOrigin::Alias);
         assert_eq!(origin("web"), HostOrigin::Settings);
         assert_eq!(origin("other"), HostOrigin::Imported);
+        let config_file = settings.ssh_config_path.as_ref().unwrap().display().to_string();
+        assert_eq!(provider.find("other").unwrap().base_args(&[])[..2], ["-F".to_owned(), config_file]);
         assert_eq!(provider.hosts().len(), 3);
         assert_eq!(provider.find("box").unwrap().askpass_target().address, "10.0.0.5");
     }

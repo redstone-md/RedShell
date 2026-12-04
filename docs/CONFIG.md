@@ -211,8 +211,9 @@ bind_port = 1080
 
 You rarely need to write these entries by hand: *Add SSH Host…* (the "+" next to the sidebar's
 SSH hosts) and *Edit…* in a host's right-click menu open a dialog with every field, and it saves
-the entry here, keeping your comments. `ssh_config_path` lists the `Host` entries of another file
-than `~/.ssh/config` (an absolute path); ssh itself still reads its usual configuration.
+the entry here, keeping your comments. `ssh_config_path` uses another file than `~/.ssh/config`
+(an absolute path): RedShell lists its `Host` entries, and every ssh it starts reads it instead of
+`~/.ssh/config` and the system-wide file (`ssh -F`).
 
 A host whose `name` is a `Host` alias in `~/.ssh/config` connects through that alias, so the
 file's options apply, and the fields set here are passed on top of them (`port`, `user`, an
