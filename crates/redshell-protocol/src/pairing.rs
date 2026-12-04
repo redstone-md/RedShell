@@ -60,15 +60,25 @@ pub enum PairStatus {
 }
 
 /// `GET /api/pair/{code}`: the waiting request a typed code names, for the
-/// user to check before approving.
+/// user to check before approving. Someone may have sent the user a code
+/// of a request they started themselves: the page warns that approving
+/// signs that device in as the user, shows where the request came from
+/// and whether that is where the user is, and says the device's name is
+/// what the device calls itself.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct PairingInfo {
     pub code: String,
+    /// Named by the device itself: anyone can call a device anything.
     pub device_name: String,
     pub platform: Option<String>,
     /// The address the request came from.
     pub ip: String,
+    /// The request came from the address of the browser asking (for IPv6,
+    /// the same /64). When it did not, the device is somewhere else.
+    #[serde(default)]
+    #[cfg_attr(test, ts(as = "Option<bool>", optional))]
+    pub same_address: bool,
     pub created_at: i64,
     pub expires_at: i64,
 }

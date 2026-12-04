@@ -91,6 +91,7 @@ impl Request {
             device_name: self.device_name.clone(),
             platform: self.platform.clone(),
             ip: self.ip.clone(),
+            same_address: false,
             created_at: self.created_at,
             expires_at: self.created_at + PAIRING_TTL.as_millis() as i64,
         }
@@ -261,8 +262,9 @@ impl Auth {
         }
     }
 
-    /// The pending request with the `code` the user typed; with `answer`,
-    /// approves (`true`) or rejects it.
+    /// The pending request with the `code` the user typed, and whether it
+    /// came from the user's address; with `answer`, approves (`true`) or
+    /// rejects it.
     pub fn pairing_by_code(
         &self,
         principal: &Principal,
@@ -284,9 +286,11 @@ impl Auth {
                 self.user_limiter.failure(&key, Instant::now());
             }
         })?;
+        let info = PairingInfo { same_address: address_key(&info.ip) == address_key(&client.ip), ..info };
         if let Some(approve) = answer {
             let event = if approve { AuditEvent::PairingApproved } else { AuditEvent::PairingRejected };
-            let detail = format!("device {} from {}", info.device_name, info.ip);
+            let place = if info.same_address { "this address" } else { "elsewhere" };
+            let detail = format!("device {} from {} ({place})", info.device_name, info.ip);
             self.store.audit(event, Some(user.id), Some(&user.username), Some(&client.ip), &detail);
         }
         Ok(info)
@@ -373,6 +377,32 @@ mod tests {
         pairings.expire_all();
         assert_eq!(pairings.find(&late.code, None), Err(PairingError::UnknownCode));
         assert_eq!(pairings.poll(&late.id, &late.poll_secret), None);
+    }
+
+    #[test]
+    fn the_approver_learns_whether_the_device_is_where_they_are() {
+        let auth = Auth::new(
+            std::sync::Arc::new(crate::store::Store::in_memory()),
+            crate::bus::Bus::default(),
+            "https://box.example".into(),
+            None,
+        );
+        let at = |ip: &str| Client { ip: ip.into(), user_agent: None };
+        let started = auth.start_pairing("desk", None, &at("2001:db8:0:1::5")).unwrap();
+        let principal = Principal {
+            user: approver().user,
+            credential: Credential::Browser(1),
+            label: "Safari".into(),
+            renewed: false,
+            seen_at: 0,
+            token_hash: [0; 32],
+            reauth_at: None,
+            signed_in_with: SignInMethod::Password,
+        };
+        let same = |ip: &str| auth.pairing_by_code(&principal, &started.code, None, &at(ip)).unwrap().same_address;
+        assert!(same("2001:db8:0:1::9"), "the same /64");
+        assert!(!same("2001:db8:0:2::5"));
+        assert!(!same("10.0.0.1"));
     }
 
     #[test]

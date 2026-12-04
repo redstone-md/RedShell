@@ -2,10 +2,23 @@
 
 /**
  * `GET /api/pair/{code}`: the waiting request a typed code names, for the
- * user to check before approving.
+ * user to check before approving. Someone may have sent the user a code
+ * of a request they started themselves: the page warns that approving
+ * signs that device in as the user, shows where the request came from
+ * and whether that is where the user is, and says the device's name is
+ * what the device calls itself.
  */
-export type PairingInfo = { code: string, device_name: string, platform: string | null, 
+export type PairingInfo = { code: string, 
+/**
+ * Named by the device itself: anyone can call a device anything.
+ */
+device_name: string, platform: string | null, 
 /**
  * The address the request came from.
  */
-ip: string, created_at: number, expires_at: number, };
+ip: string, 
+/**
+ * The request came from the address of the browser asking (for IPv6,
+ * the same /64). When it did not, the device is somewhere else.
+ */
+same_address?: boolean, created_at: number, expires_at: number, };

@@ -746,6 +746,7 @@ async fn desktops_pair_with_a_code_typed_in_a_signed_in_browser() {
         .await
         .unwrap();
     assert_eq!((info["device_name"].as_str(), info["platform"].as_str()), (Some("Work laptop"), Some("Linux")));
+    assert_eq!(info["same_address"], true, "both on this machine");
     let from_link =
         browser(reqwest::Method::POST, &format!("/api/pair/{code}/approve?code={code}")).send().await.unwrap();
     assert_eq!(from_link.status(), StatusCode::BAD_REQUEST, "a code in a link is not accepted");
