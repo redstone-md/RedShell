@@ -209,6 +209,21 @@ terminal. Secrets you choose to remember are kept in the operating system's keyc
 Keyring, KWallet) on Linux. Each is an item of service `RedShell` named `ssh-password:<host name>`
 or `ssh-passphrase:<key path>`. Without a keychain (no Secret Service running) nothing is remembered.
 
+Each question appears in the window of the tab whose ssh asks (questions no tab owns, such as a
+key install, go to the active window), one at a time and on top of any dialog already open, which
+stays as it was. Enter answers and Escape cancels; a new host key is trusted only with a click or
+Ctrl/⌘+Enter. A notice such as "touch your security key" stays in a corner until ssh is done, and
+closing a tab cancels what its ssh was asking. The host editor's *Password* row shows whether a
+password is saved and changes or removes it on Save; renaming a host moves its password, deleting
+it removes it, and *Reset to ~/.ssh/config* keeps it.
+
+*Install Key on Server…* (a host's right-click menu, or *Save & Install Key…* in the editor) adds
+your public key to the host's `~/.ssh/authorized_keys`, like `ssh-copy-id`: the host's
+`identity_file`, else the first of `~/.ssh/id_ed25519`, `id_ecdsa` and `id_rsa`, else, once you
+agree, a new `~/.ssh/id_ed25519` without a passphrase (an existing key is never replaced). The
+key is added once and the file is created private to you; a host without an `identity_file` then
+gets the installed key as its own.
+
 A saved password is only given to the host it was saved for, never to a ProxyJump host on the
 way, and one the host refuses is not used again until you enter a new one. Background connections
 (the tmux listings in the sidebar, Paste Image uploads) use saved passwords and passphrases but

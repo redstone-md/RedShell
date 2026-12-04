@@ -15,7 +15,13 @@ All notable changes to this project are documented here. The format follows
 - Editing a host from `~/.ssh/config` keeps the changes in RedShell and leaves the file alone;
   *Reset to ~/.ssh/config* drops them again.
 - RedShell asks for SSH passwords, key passphrases and new host keys itself and can remember
-  passwords and passphrases in the system keychain (`ssh.askpass`, OpenSSH 8.4 or newer).
+  passwords and passphrases in the system keychain (`ssh.askpass`, OpenSSH 8.4 or newer). Each
+  question shows in the window of the tab that asks, one at a time over any open dialog, and
+  security key prompts show as a notice until they are done.
+- The host editor shows whether a host's password is saved in the keychain and changes or
+  removes it; renaming or deleting a host takes its password along.
+- *Install Key on Server…* adds your public key to a host's `authorized_keys`, as `ssh-copy-id`
+  does, and creates an ed25519 key first if you have none.
 
 ## [0.0.2] - 2026-12-01
 

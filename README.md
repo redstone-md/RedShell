@@ -86,9 +86,13 @@ sessions on this computer, on any SSH host and, on Windows, through a native tmu
 lists a host in one connection and shows what it found last time while it asks again, and the
 sidebar's tmux section also lists the sessions on the SSH hosts you have tabs open on, checking each
 about once a minute. RedShell asks for passwords, key passphrases and new host keys in its
-own dialog and can remember them in the system keychain (Windows Credential Manager, the macOS
-keychain or the Secret Service on Linux); this needs OpenSSH 8.4 or newer, and older clients keep
-prompting in the terminal (see `ssh.askpass` in [docs/CONFIG.md](docs/CONFIG.md)).
+own dialog, in the window of the tab that connects, and can remember them in the system keychain
+(Windows Credential Manager, the macOS keychain or the Secret Service on Linux), where the host
+editor also saves, changes or removes a host's password; this needs OpenSSH 8.4 or newer, and
+older clients keep prompting in the terminal (see `ssh.askpass` in [docs/CONFIG.md](docs/CONFIG.md)).
+*Install Key on Server…* in a host's menu or editor does what `ssh-copy-id` does, which Windows
+lacks: it adds your public key to the host's `authorized_keys`, creating a key first if you have
+none.
 
 *Open tmux Session as Tabs…*, or *Open as tabs* in the manager, drives tmux through control
 mode (`tmux -C`) the way iTerm2 does: every tmux window becomes a RedShell tab and every pane a
