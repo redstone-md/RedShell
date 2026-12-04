@@ -45,9 +45,13 @@ function AccountSection() {
 
   const setPasskeyOnly = useMutation({
     mutationFn: (enabled: boolean) => api.account.setPasskeyOnly(enabled),
-    onSuccess: (next) => {
+    onSuccess: async (next) => {
       client.setQueryData(keys.account, next);
       setConfirming(false);
+      // Turning it on signed out the password's other sign-ins.
+      if (next.passkey_only) {
+        await Promise.all([client.invalidateQueries({ queryKey: keys.devices }), client.invalidateQueries({ queryKey: keys.browsers })]);
+      }
     },
   });
 
@@ -72,7 +76,7 @@ function AccountSection() {
       {confirming && (
         <Confirm
           title="Turn off password sign-in?"
-          body="You'll sign in only with your passkeys. Keep at least two in case you lose a device."
+          body="You'll sign in only with your passkeys, and other browsers and devices that signed in with your password are signed out. Keep at least two passkeys in case you lose a device."
           confirmLabel="Turn off"
           confirmVariant="primary"
           pending={setPasskeyOnly.isPending}

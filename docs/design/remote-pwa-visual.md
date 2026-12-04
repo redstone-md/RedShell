@@ -908,7 +908,7 @@ Reached from Settings → SSH hosts.
 - The switch is disabled while the account has no passkey. Its footnote then reads "Add a passkey to turn this on."
 - When off with passkeys present, the footnote reads "Turn this on to sign in only with passkeys."
 - When on, the footnote reads "Password sign-in is turned off for this account."
-- Turning it on asks for confirmation in a centred alert: "Turn off password sign-in?" with "You'll sign in only with your passkeys. Keep at least two in case you lose a device.", plus Cancel and Turn off (primary).
+- Turning it on asks for confirmation in a centred alert: "Turn off password sign-in?" with "You'll sign in only with your passkeys, and other browsers and devices that signed in with your password are signed out. Keep at least two passkeys in case you lose a device.", plus Cancel and Turn off (primary). Once it is on, the device and browser lists are fetched again, since the server ended those sign-ins.
 
 **Passkeys:**
 - Two-line rows: the name, then "Added 3 Mar · last used today".
