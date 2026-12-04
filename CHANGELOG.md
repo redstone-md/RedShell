@@ -64,6 +64,16 @@ All notable changes to this project are documented here. The format follows
   server without an https address it leaves passkeys out and says why.
 - Browser sessions are named after the browser and system they signed in from ("Safari on
   iPhone"), which also says who answered an approval.
+- The desktop connects to RedShell servers: add them under *Settings → Servers* (`[remote]` in
+  `config.toml`) and sign in with a password or by pairing from the browser, with the device
+  token kept in the system keychain. A *Servers* section in the sidebar lists their sessions
+  with what their agents are doing, starts new ones from the server's profiles, and renames or
+  kills them.
+- Server sessions open as tabs fed by the server: closing one only detaches, they come back on
+  the next start, and an agent's pending approval shows above its terminal with *Allow*, *Deny*
+  and *Answer in terminal*. A session in another tab that asks for approval or input raises a
+  notice.
+- *Send to Server* in an SSH host's menu sends the host to a server, without its identity file.
 
 ### Fixed
 - A client that joined a server session while a full-screen program was up gets the screen back

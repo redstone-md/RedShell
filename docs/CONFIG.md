@@ -50,7 +50,7 @@ options on that page. The *Keybindings* page lists every command with its curren
 | `tab_bar` | `"top"` | `top` (in the title bar), `bottom` or `hidden`. The title bar with the sidebar toggle and window controls always stays at the top. |
 | `show_sidebar` | `true` | |
 | `sidebar_width` | `264` | In px, 160 to 640. Drag the sidebar's right edge to change it; double-click the edge to reset it. |
-| `sidebar_sections` | `["sessions", "hosts"]` | Sidebar sections, shown in this order: `sessions` (open tabs), `shells`, `agents`, `hosts` (SSH), `multiplexer` (tmux/screen sessions on this computer and on the SSH hosts you have tabs on or that set `attach_session`) and `recent` (closed recorded sessions). Unknown names are ignored. |
+| `sidebar_sections` | `["sessions", "hosts"]` | Sidebar sections, shown in this order: `sessions` (open tabs), `shells`, `agents`, `hosts` (SSH), `servers` (sessions on RedShell servers, turned on with the first server), `multiplexer` (tmux/screen sessions on this computer and on the SSH hosts you have tabs on or that set `attach_session`) and `recent` (closed recorded sessions). Unknown names are ignored. |
 | `show_status_bar` | `true` | |
 | `inactive_pane_dim` | `0.35` | How much unfocused split panes are dimmed. |
 
@@ -335,6 +335,24 @@ whatever this setting says, and also reports when you are up to date or the chec
 
 Releases are compared by version (`v0.0.10` is newer than `v0.0.9`). A pre-release tag such as
 `v0.1.0-beta.1` is only offered to builds that are pre-releases themselves.
+
+## `[remote]`
+
+The RedShell servers this computer opens sessions of. *Settings → Servers* adds and removes
+them; see [REMOTE.md](REMOTE.md#the-desktop).
+
+```toml
+[[remote.servers]]
+name = "Pi"
+url = "https://box.tailnet.ts.net"
+```
+
+| Key | Notes |
+|---|---|
+| `name` | What the sidebar and the tabs call it. |
+| `url` | The address you open its web app at. Plain `http://` works only for a server on this computer. |
+
+The device token of each server is kept in the system keychain, not here.
 
 ## `[server]`
 

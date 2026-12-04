@@ -129,6 +129,15 @@ agent repaints its screen, and mouse drags reach agents that track the mouse the
 agent runs on an SSH host, *Paste Image* uploads a screenshot from your clipboard and types its
 path into the prompt, [as described below](#pasting-images-into-remote-agents).
 
+### Sessions that keep running elsewhere
+
+`redshell-server` keeps shells and agents running on an always-on machine such as a Raspberry Pi,
+and RedShell opens them as ordinary tabs once you add the server under *Settings → Servers* and
+sign in, with a password or by approving a short code from a browser. The sidebar lists each
+server's sessions with what their agents are doing, an agent's permission request shows above its
+terminal with *Allow* and *Deny*, and closing a tab only detaches, so the session is still there
+from your phone or tomorrow morning. [REMOTE.md](docs/REMOTE.md) explains setting the server up.
+
 ### Asks before you lose work
 
 Closing a tab asks while a program is running in it, and closing a window or quitting asks when

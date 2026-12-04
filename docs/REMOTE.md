@@ -110,8 +110,8 @@ host (`box.tailnet.ts.net`) becomes the passkeys' relying party. A complete setu
 4. Turn on passkey-only sign-in if you like; the password then stops working until you turn it
    off or run `redshell-server user reset-passkeys <name>` on the server.
 5. Add the PWA to the home screen (on iPhone push needs that) and allow notifications.
-6. On the desktop, add the server and choose to pair it: type the code it shows into the
-   browser where you are signed in.
+6. On the desktop, add the server under *Settings → Servers* and choose *Sign in with the browser
+   instead*: type the code it shows into the browser where you are signed in.
 
 Keep `public_url` once passkeys exist: they belong to that host name, and a new one needs new
 passkeys.
@@ -281,13 +281,55 @@ approved by clicking a link. A request expires after 10 minutes. Requests are ra
 address, at most 64 wait at once, and wrong codes slow down further attempts of that user;
 requests, approvals, rejections and collected tokens are in the audit log.
 
+## The desktop
+
+The desktop RedShell lists its servers in `config.toml` under `[remote]` (see
+[CONFIG.md](CONFIG.md#remote)) and manages them under *Settings → Servers*: add one by the
+address you open its web app at, sign in, sign out and remove it. Each server shows where it is:
+connected (and as whom), signed out, unreachable, or running another protocol version, which
+means one of the two needs an update. An address is `https://` unless it is on this computer:
+plain `http://` is refused for any other host, since the password and the device token would
+cross the network in the clear.
+
+Signing in gives this computer its own device token, which it keeps in the system keychain
+(macOS Keychain, Windows Credential Manager, the Secret Service on Linux), never in
+`config.toml`. Without a working keychain the token lasts until RedShell quits. The token
+shows under the account as *RedShell on* the computer's name and can be revoked there; a
+revoked device is signed out at once. *Sign out* revokes the token on the server too, and says
+so when the server could not be told.
+
+A connected server has a section in the sidebar (the first server added turns it on; it is
+`servers` in `appearance.sidebar_sections`) listing its sessions with what their agents are
+doing: *needs approval*, *needs input*, *working*, *finished* or *exited*. "+" starts a session
+from the server's profiles (its shells, agents and SSH hosts), and a session's menu opens,
+renames or kills it. A session opens as a tab of its own, once in the whole app:
+
+- Its screen comes from the server, so it looks the same on every device attached to it. The
+  server sizes it: the device that typed last owns the size, so the terminal fits whoever is
+  using it, and the others show it at that size.
+- Closing the tab only detaches; the session keeps running on the server. *Kill* stops it, for
+  every device.
+- An agent's pending approval stands above its terminal with *Allow*, *Deny* and *Answer in
+  terminal*, and a session in another tab that asks for an approval or for input raises a
+  notice with *Open*. A server that cannot be reached shows above its tabs while RedShell
+  reconnects; the tabs come back with their screens as soon as it is reachable again.
+- Tabs of server sessions come back on the next start like any other (with
+  `history.restore_tabs`) and attach to their session again; one whose session is gone closes
+  and says so.
+
+The connection is one WebSocket per server, which reconnects on its own with a growing, jittered
+delay of up to ten seconds.
+
 ## SSH hosts
 
 The hosts API reads and writes the server's `[[ssh.hosts]]` in `config.toml`, in place: comments
 and the rest of the file stay as they are, and new sessions and `GET /api/profiles` use a change
 at once. Each edit starts from the file as it is on disk, so changes you made to the file by
 hand since the server started apply too; a file that does not load is never written. This is
-how the desktop sends a host to the server. `SshHost` has no field for a secret, and a body with
+how the desktop sends a host to the server: *Send to Server* in a host's menu sends it as the
+desktop connects to it, without its identity file (a path on the desktop; the server connects
+with its own keys), and asks before replacing a host of that name. `SshHost` has no field for a
+secret, and a body with
 any field it does not have is refused. A host is checked by the same rules as in the desktop's
 host editor (`redshell_core::settings::ssh`): a unique name that does not start with `-`, an
 address that does not start with `-` (or none when the name is a `~/.ssh/config` alias), a port
