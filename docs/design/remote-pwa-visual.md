@@ -1063,7 +1063,7 @@ These shaped the direction and were studied, not copied. Links are to the origin
 - **AI Coding Agent Panel / Dark Mode** (Dribbble, [shots/27936755](https://dribbble.com/shots/27936755-AI-Coding-Agent-Panel-Dark-Mode)). Taken: a compact in-flow diff block with a file header row, and the circular send button at the end of the composer. Not taken: the purple and the tool-call card stack.
 - **1Code, "A calm, visual client for parallel work"** (Are.na, [block/44658161](https://www.are.na/block/44658161)). Taken: the confirmation that a monochrome, almost colourless dark UI reads as calm for parallel agents, with mono used for headings of data only.
 - **Opal technical specifications** (Cosmos, image by barth?, [cdn.cosmos.so/5135c4c2…](https://cdn.cosmos.so/5135c4c2-f834-4366-af5b-5c86ae7ce467?format=jpeg&w=1600)). Taken: the layout rhythm of hairline-separated rows on near-black, with generous vertical spacing and one high-contrast pill action.
-- **Patterns taken from products in daily use** (from hands-on familiarity, not from this search):
+- **Patterns taken from products in daily use** (from hands-on familiarity rather than the references above):
   - **Claude app Remote Control:** one session per screen; permission prompts as sheets with the tool and input verbatim.
   - **Linear mobile:** an inbox ordered by what needs you; sentence-case section headers; long-press menus instead of swipe actions.
   - **Blink Shell and Termius:** a key row docked to the keyboard; a sticky Ctrl; long-press arrow repeat.
