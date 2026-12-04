@@ -45,6 +45,7 @@ icons! {
     ExternalLink => "external-link",
     ArrowDown => "arrow-down",
     ArrowUp => "arrow-up",
+    ArrowRightLeft => "arrow-right-left",
     CaseSensitive => "case-sensitive",
     Check => "check",
     ChevronDown => "chevron-down",

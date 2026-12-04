@@ -6,13 +6,18 @@
 //! elsewhere dismiss it, handing focus back to where it was. Whoever opens
 //! one keeps the entity, renders it (it paints above everything else) and
 //! drops it on [`DismissEvent`].
+//!
+//! An entry may hold a submenu ([`MenuEntry::submenu`]), shown beside the
+//! menu while the entry is hovered or opened with → or Enter; ← and Esc
+//! close it again. Both panels belong to the one entity, so the menu keeps
+//! the focus and a click in either is a click inside.
 
 use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent, MouseButton, Pixels, Point,
-    ScrollHandle, SharedString, Subscription, Window, anchored, deferred, div, px,
+    AnyElement, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent, MouseButton,
+    Pixels, Point, ScrollHandle, SharedString, Stateful, Subscription, Window, anchored, deferred, div, px,
 };
 
 use crate::components::icon::{Icon, IconName, IconSize};
@@ -31,6 +36,7 @@ pub struct MenuEntry {
     checked: bool,
     disabled: bool,
     handler: Handler,
+    submenu: Vec<MenuItem>,
 }
 
 impl MenuEntry {
@@ -44,7 +50,14 @@ impl MenuEntry {
             checked: false,
             disabled: false,
             handler: Rc::new(handler),
+            submenu: Vec::new(),
         }
+    }
+    /// An entry that opens `entries` beside the menu; empty, it is disabled.
+    pub fn submenu(label: impl Into<SharedString>, entries: impl IntoIterator<Item = MenuEntry>) -> Self {
+        let submenu: Vec<MenuItem> = entries.into_iter().map(MenuItem::Entry).collect();
+        let disabled = submenu.is_empty();
+        Self { submenu, disabled, ..Self::new(label, |_, _| {}) }
     }
     /// Muted text under the label, such as a path.
     pub fn detail(mut self, detail: Option<impl Into<SharedString>>) -> Self {
@@ -81,6 +94,20 @@ impl MenuItem {
     fn enabled(&self) -> bool {
         matches!(self, Self::Entry(e) if !e.disabled)
     }
+
+    fn submenu(&self) -> Option<&[MenuItem]> {
+        match self {
+            Self::Entry(e) if !e.submenu.is_empty() => Some(&e.submenu),
+            _ => None,
+        }
+    }
+}
+
+/// Which panel an entry is in.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Panel {
+    Main,
+    Sub,
 }
 
 pub struct Menu {
@@ -91,6 +118,10 @@ pub struct Menu {
     items: Vec<MenuItem>,
     /// Highlighted item: follows the pointer and the arrow keys.
     selected: Option<usize>,
+    /// The item whose submenu is shown.
+    open: Option<usize>,
+    /// Highlighted item of the open submenu; set while the keyboard is in it.
+    sub_selected: Option<usize>,
     focus: FocusHandle,
     /// Focused when the menu opened; gets the focus back.
     previous_focus: Option<FocusHandle>,
@@ -119,6 +150,8 @@ impl Menu {
                 offset: Point::default(),
                 items: Vec::new(),
                 selected: None,
+                open: None,
+                sub_selected: None,
                 focus,
                 previous_focus,
                 scroll: ScrollHandle::new(),
@@ -145,6 +178,12 @@ impl Menu {
         self
     }
 
+    /// Adds `entries` (possibly none, from an `Option`).
+    pub fn entries(mut self, entries: impl IntoIterator<Item = MenuEntry>) -> Self {
+        self.items.extend(entries.into_iter().map(MenuItem::Entry));
+        self
+    }
+
     pub fn separator(mut self) -> Self {
         self.items.push(MenuItem::Separator);
         self
@@ -160,6 +199,11 @@ impl Menu {
         self
     }
 
+    /// The open submenu's items.
+    fn sub_items(&self) -> &[MenuItem] {
+        self.open.and_then(|ix| self.items.get(ix)?.submenu()).unwrap_or_default()
+    }
+
     /// Closes the menu, returning the focus if it still has it.
     fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.focus.is_focused(window)
@@ -170,9 +214,19 @@ impl Menu {
         cx.emit(DismissEvent);
     }
 
-    /// Closes the menu, then runs entry `ix` (if it is enabled).
-    fn confirm(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(MenuItem::Entry(entry)) = self.items.get(ix).filter(|item| item.enabled()) else { return };
+    /// Runs entry `ix` of `panel` (if it is enabled): opens its submenu with
+    /// the keyboard in it, or closes the menu and runs its handler.
+    fn confirm(&mut self, panel: Panel, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let items = match panel {
+            Panel::Main => &self.items[..],
+            Panel::Sub => self.sub_items(),
+        };
+        let Some(MenuItem::Entry(entry)) = items.get(ix).filter(|item| item.enabled()) else { return };
+        if !entry.submenu.is_empty() {
+            let enabled: Vec<bool> = entry.submenu.iter().map(MenuItem::enabled).collect();
+            (self.selected, self.open, self.sub_selected) = (Some(ix), Some(ix), step(&enabled, None, true));
+            return cx.notify();
+        }
         let handler = entry.handler.clone();
         self.dismiss(window, cx);
         // Deferred so the owner has dropped the menu before the entry opens
@@ -181,14 +235,27 @@ impl Menu {
     }
 
     fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let enabled: Vec<bool> = self.items.iter().map(MenuItem::enabled).collect();
+        let in_sub = self.sub_selected.is_some();
         let forward = match ev.keystroke.key.as_str() {
             "down" => true,
             "up" => false,
             "enter" | "space" => {
-                if let Some(ix) = self.selected {
-                    self.confirm(ix, window, cx);
+                match (self.sub_selected, self.selected) {
+                    (Some(ix), _) => self.confirm(Panel::Sub, ix, window, cx),
+                    (None, Some(ix)) => self.confirm(Panel::Main, ix, window, cx),
+                    (None, None) => {}
                 }
+                return cx.stop_propagation();
+            }
+            "right" if !in_sub => {
+                if let Some(ix) = self.selected.filter(|&ix| self.items[ix].submenu().is_some()) {
+                    self.confirm(Panel::Main, ix, window, cx);
+                }
+                return cx.stop_propagation();
+            }
+            "left" | "escape" if in_sub => {
+                (self.open, self.sub_selected) = (None, None);
+                cx.notify();
                 return cx.stop_propagation();
             }
             "escape" => {
@@ -197,25 +264,52 @@ impl Menu {
             }
             _ => return,
         };
-        self.selected = step(&enabled, self.selected, forward);
-        if let Some(ix) = self.selected {
-            self.scroll.scroll_to_item(ix);
+        if in_sub {
+            let enabled: Vec<bool> = self.sub_items().iter().map(MenuItem::enabled).collect();
+            self.sub_selected = step(&enabled, self.sub_selected, forward);
+        } else {
+            let enabled: Vec<bool> = self.items.iter().map(MenuItem::enabled).collect();
+            self.selected = step(&enabled, self.selected, forward);
+            self.open = None;
+            if let Some(ix) = self.selected {
+                self.scroll.scroll_to_item(ix);
+            }
         }
         cx.stop_propagation();
         cx.notify();
     }
 
+    /// The pointer moved onto entry `ix` of `panel`: it is highlighted, and
+    /// in the main panel its submenu (if any) opens and any other closes.
+    fn hover(&mut self, panel: Panel, ix: usize, cx: &mut Context<Self>) {
+        match panel {
+            Panel::Main => {
+                self.selected = Some(ix);
+                if self.open != Some(ix) {
+                    (self.open, self.sub_selected) = (self.items[ix].submenu().map(|_| ix), None);
+                }
+            }
+            Panel::Sub => self.sub_selected = Some(ix),
+        }
+        cx.notify();
+    }
+
     fn render_entry(
         &self,
+        panel: Panel,
         ix: usize,
         entry: &MenuEntry,
-        icons: bool,
-        checks: bool,
+        columns: (bool, bool),
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let (icons, checks) = columns;
         let t = cx.theme();
         let ui = *t.ui();
-        let selected = self.selected == Some(ix) && !entry.disabled;
+        let highlighted = match panel {
+            Panel::Main => self.selected == Some(ix) || self.open == Some(ix),
+            Panel::Sub => self.sub_selected == Some(ix),
+        };
+        let selected = highlighted && !entry.disabled;
         let color = if entry.disabled {
             ui.muted_foreground
         } else if selected {
@@ -224,8 +318,12 @@ impl Menu {
             ui.popover_foreground
         };
         let muted = if selected { color } else { ui.muted_foreground };
+        let id = match panel {
+            Panel::Main => ("menu-entry", ix),
+            Panel::Sub => ("menu-sub-entry", ix),
+        };
         div()
-            .id(("menu-entry", ix))
+            .id(id)
             .flex()
             .flex_none()
             .items_center()
@@ -241,11 +339,10 @@ impl Menu {
                 d.cursor_pointer()
                     .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                         if *hovered {
-                            this.selected = Some(ix);
-                            cx.notify();
+                            this.hover(panel, ix, cx);
                         }
                     }))
-                    .on_click(cx.listener(move |this, _, window, cx| this.confirm(ix, window, cx)))
+                    .on_click(cx.listener(move |this, _, window, cx| this.confirm(panel, ix, window, cx)))
             })
             // Entries line up whether or not they have an icon.
             .when(icons, |d| {
@@ -279,6 +376,42 @@ impl Menu {
                         .when(entry.checked, |d| d.child(Icon::new(IconName::Check).color(color))),
                 )
             })
+            .when(!entry.submenu.is_empty(), |d| {
+                d.child(Icon::new(IconName::ChevronRight).size(IconSize::Small).color(muted))
+            })
+    }
+
+    /// One panel of `items`: the menu, or the submenu beside it.
+    fn render_panel(&self, panel: Panel, items: &[MenuItem], cx: &mut Context<Self>) -> Stateful<gpui::Div> {
+        let t = cx.theme().clone();
+        let ui = *t.ui();
+        let entries = || items.iter().filter_map(|item| if let MenuItem::Entry(e) = item { Some(e) } else { None });
+        let columns = (entries().any(|e| e.icon.is_some()), entries().any(|e| e.checked));
+        let rows: Vec<AnyElement> = items
+            .iter()
+            .enumerate()
+            .map(|(ix, item)| match item {
+                MenuItem::Entry(entry) => self.render_entry(panel, ix, entry, columns, cx).into_any_element(),
+                MenuItem::Separator => {
+                    div().flex_none().h(px(1.)).my(space::S1).mx(-space::S1).bg(ui.border).into_any_element()
+                }
+            })
+            .collect();
+        div()
+            .id(if panel == Panel::Main { "menu-panel" } else { "menu-sub-panel" })
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .min_w(px(220.))
+            .max_w(px(420.))
+            .max_h(px(420.))
+            .p(space::S1)
+            .rounded(t.radius_lg())
+            .border_1()
+            .border_color(ui.border)
+            .bg(ui.popover)
+            .shadow_lg()
+            .children(rows)
     }
 }
 
@@ -297,22 +430,12 @@ fn step(enabled: &[bool], from: Option<usize>, forward: bool) -> Option<usize> {
 impl Render for Menu {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.theme().clone();
-        let ui = *t.ui();
-        let entries =
-            || self.items.iter().filter_map(|item| if let MenuItem::Entry(e) = item { Some(e) } else { None });
-        let icons = entries().any(|e| e.icon.is_some());
-        let checks = entries().any(|e| e.checked);
-        let rows: Vec<_> = self
-            .items
-            .iter()
-            .enumerate()
-            .map(|(ix, item)| match item {
-                MenuItem::Entry(entry) => self.render_entry(ix, entry, icons, checks, cx).into_any_element(),
-                MenuItem::Separator => {
-                    div().flex_none().h(px(1.)).my(space::S1).mx(-space::S1).bg(ui.border).into_any_element()
-                }
-            })
-            .collect();
+        let main = self.render_panel(Panel::Main, &self.items, cx).track_scroll(&self.scroll);
+        // The submenu starts level with its entry.
+        let sub = self.open.filter(|_| !self.sub_items().is_empty()).map(|ix| {
+            let top = self.scroll.bounds_for_item(ix).map_or(px(0.), |b| b.top() - self.scroll.bounds().top());
+            self.render_panel(Panel::Sub, self.sub_items(), cx).mt(top - space::S1 - px(1.))
+        });
         let anchor = anchored().snap_to_window_with_margin(space::S2);
         let anchor = match self.position {
             Some(position) => anchor.position(position),
@@ -327,22 +450,13 @@ impl Render for Menu {
                     .on_key_down(cx.listener(Self::on_key))
                     .on_mouse_down_out(cx.listener(|this, _, window, cx| this.dismiss(window, cx)))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .track_scroll(&self.scroll)
-                    .overflow_y_scroll()
                     .flex()
-                    .flex_col()
-                    .min_w(px(220.))
-                    .max_w(px(420.))
-                    .max_h(px(420.))
-                    .p(space::S1)
-                    .rounded(t.radius_lg())
-                    .border_1()
-                    .border_color(ui.border)
-                    .bg(ui.popover)
-                    .shadow_lg()
+                    .items_start()
+                    .gap(space::HALF)
                     .font_family(t.ui_font.clone())
                     .text_size(t.text_sm())
-                    .children(rows),
+                    .child(main)
+                    .children(sub),
             ),
         )
         .with_priority(1)
