@@ -1,9 +1,10 @@
-//! SSH passwords and key passphrases kept in the OS keychain: Windows
-//! Credential Manager, the macOS login keychain, or the Secret Service on
-//! Linux and the BSDs.
+//! SSH passwords, key passphrases and RedShell servers' device tokens kept
+//! in the OS keychain: Windows Credential Manager, the macOS login
+//! keychain, or the Secret Service on Linux and the BSDs.
 //!
 //! Each secret is an item of service [`SERVICE`] whose account is
-//! [`password_account`] or [`passphrase_account`]. Without a reachable
+//! [`password_account`], [`passphrase_account`] or
+//! [`server_token_account`]. Without a reachable
 //! keychain (no Secret Service running) nothing is remembered and
 //! everything else keeps working.
 //!
@@ -29,6 +30,12 @@ pub fn password_account(host: &str) -> String {
 /// The account of a key's passphrase (`key` is its absolute path).
 pub fn passphrase_account(key: &str) -> String {
     format!("ssh-passphrase:{}", normalize_key_path(key))
+}
+
+/// The account of the device token a RedShell server gave this computer
+/// (`url` is the server's address).
+pub fn server_token_account(url: &str) -> String {
+    format!("server-token:{url}")
 }
 
 /// `key` with the platform's separators: Windows accepts and prints both
@@ -253,12 +260,27 @@ impl Secrets {
     /// Deletes a host's stored password: the host is deleted, or the user
     /// removed it in the host editor.
     pub fn forget_host(&self, name: &str) {
-        let account = password_account(name);
-        if let Err(err) = self.store.delete(&account) {
+        self.forget(&password_account(name));
+    }
+
+    /// The device token stored for the server at `url`.
+    pub fn server_token(&self, url: &str) -> Option<Zeroizing<String>> {
+        self.stored(&server_token_account(url))
+    }
+
+    /// Keeps the device token of the server at `url`; an error when the
+    /// keychain can't, and the token lasts only as long as RedShell runs.
+    pub fn set_server_token(&self, url: &str, token: &str) -> anyhow::Result<()> {
+        self.store_secret(&server_token_account(url), token)
+    }
+
+    /// Deletes what is stored for `account`.
+    pub fn forget(&self, account: &str) {
+        if let Err(err) = self.store.delete(account) {
             log::warn!("couldn't delete {account} from the keychain: {err:#}");
         }
-        self.cache.lock().remove(&account);
-        self.stale.lock().remove(&account);
+        self.cache.lock().remove(account);
+        self.stale.lock().remove(account);
     }
 }
 
@@ -284,6 +306,18 @@ mod tests {
         secrets.set_password("box", "new").unwrap();
         assert_eq!(secrets.usable(&password_account("box")).as_deref().map(String::as_str), Some("new"));
         assert!(!secrets.has_password("other"));
+    }
+
+    #[test]
+    fn server_tokens_are_kept_by_address() {
+        let secrets = Secrets::new(MemoryStore::default());
+        let url = "https://box.example.ts.net";
+        assert!(secrets.server_token(url).is_none());
+        secrets.set_server_token(url, "tok").unwrap();
+        assert_eq!(secrets.server_token(url).as_deref().map(String::as_str), Some("tok"));
+        assert!(secrets.store.get("server-token:https://box.example.ts.net").unwrap().is_some());
+        secrets.forget(&server_token_account(url));
+        assert!(secrets.server_token(url).is_none());
     }
 
     #[test]

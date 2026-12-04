@@ -20,6 +20,7 @@ redshell-remote.workspace = true
 redshell-agents.workspace = true
 redshell-plugin.workspace = true
 redshell-ui.workspace = true
+redshell-protocol.workspace = true
 gpui.workspace = true
 anyhow.workspace = true
 log.workspace = true
@@ -40,7 +41,12 @@ shlex = "1.3"
 # The HTTP client gpui already builds (through gpui_http_client), with features it already
 # enables, so the update check compiles nothing new. Keep the version in step with gpui's.
 reqwest = { package = "zed-reqwest", version = "0.12.15-zed", default-features = false, features = ["rustls-tls-native-roots"] }
-tokio = { version = "1", default-features = false, features = ["rt"] }
+tokio = { version = "1", default-features = false, features = ["rt", "net", "time", "macros"] }
+# The WebSocket to RedShell servers (src/remote/), over the rustls with ring that
+# the HTTP client already builds: no OpenSSL.
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect", "rustls-tls-native-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-native-certs = "0.8"
 # The OS keychain that keeps SSH passwords and passphrases (src/secrets.rs), with one
 # store per platform below.
 keyring-core = "1"
@@ -71,6 +77,9 @@ embed-resource = "3"
 
 [dev-dependencies]
 tempfile.workspace = true
+# The client tests run a real server in-process.
+redshell-server = { path = "../redshell-server" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time"] }
 
 # Installers built by cargo-packager (pinned in .github/workflows/release.yml): NSIS setup
 # on Windows, .deb and AppImage on Linux, a .dmg holding RedShell.app on macOS. The version
