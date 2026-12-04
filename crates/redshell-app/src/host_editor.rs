@@ -4,7 +4,7 @@
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent,
-    PathPromptOptions, SharedString, Subscription, Window, div, point, px,
+    PathPromptOptions, ScrollHandle, SharedString, Subscription, Window, div, point, px,
 };
 use redshell_core::settings::{MultiplexerKind, SshHost};
 use redshell_ui::{
@@ -30,6 +30,32 @@ pub enum HostEditorEvent {
     },
 }
 
+/// One row of the form.
+enum Row {
+    Section(&'static str),
+    Input(Field),
+    Multiplexer,
+}
+
+/// The form, top to bottom. Secrets (a password) belong in Authentication.
+const LAYOUT: [Row; 15] = [
+    Row::Section("Connection"),
+    Row::Input(Field::Name),
+    Row::Input(Field::Address),
+    Row::Input(Field::Port),
+    Row::Input(Field::User),
+    Row::Input(Field::JumpHost),
+    Row::Section("Authentication"),
+    Row::Input(Field::KeyFile),
+    Row::Section("Organize"),
+    Row::Input(Field::Group),
+    Row::Input(Field::Tags),
+    Row::Section("Session"),
+    Row::Multiplexer,
+    Row::Input(Field::AttachSession),
+    Row::Input(Field::ExtraArgs),
+];
+
 pub struct HostEditor {
     book: HostBook,
     source: Source,
@@ -41,6 +67,8 @@ pub struct HostEditor {
     checked: bool,
     focus: FocusHandle,
     group_menu: Option<(Entity<Menu>, Subscription)>,
+    /// Scrolls the form, which is taller than small windows.
+    scroll: ScrollHandle,
     _subs: Vec<Subscription>,
 }
 
@@ -83,12 +111,21 @@ impl HostEditor {
             checked: false,
             focus: cx.focus_handle(),
             group_menu: None,
+            scroll: ScrollHandle::new(),
             _subs: subs,
         }
     }
 
     fn input(&self, field: Field) -> &Entity<TextInput> {
         &self.inputs[field as usize].1
+    }
+
+    /// Focuses the input of `field` and scrolls it into view.
+    fn focus_field(&self, field: Field, window: &mut Window, cx: &App) {
+        self.input(field).read(cx).focus(window);
+        if let Some(row) = LAYOUT.iter().position(|row| matches!(row, Row::Input(f) if *f == field)) {
+            self.scroll.scroll_to_item(row);
+        }
     }
 
     fn form(&self, cx: &App) -> HostForm {
@@ -109,7 +146,7 @@ impl HostEditor {
                 let at = self.inputs.iter().position(|(_, i)| i == input).unwrap_or_default();
                 let len = self.inputs.len();
                 let next = if *ev == InputEvent::Tab { (at + 1) % len } else { (at + len - 1) % len };
-                self.inputs[next].1.read(cx).focus(window);
+                self.focus_field(self.inputs[next].0, window, cx);
             }
             InputEvent::Changed(_) if self.checked => {
                 self.errors = self.book.check(&self.source, &self.form(cx)).err().unwrap_or_default();
@@ -136,7 +173,7 @@ impl HostEditor {
             Ok(name) => cx.emit(HostEditorEvent::Saved { name, connect }),
             Err(errors) => {
                 if let Some(first) = errors.first() {
-                    self.input(first.field()).read(cx).focus(window);
+                    self.focus_field(first.field(), window, cx);
                 }
                 self.errors = errors;
                 self.checked = true;
@@ -188,9 +225,28 @@ impl HostEditor {
         cx.notify();
     }
 
-    /// A labelled input with its error (if any) underneath, and the group
-    /// menu below the group input while it is open.
-    fn field_row(&self, field: Field, trailing: Option<AnyElement>, cx: &mut Context<Self>) -> AnyElement {
+    fn render_row(&self, row: &Row, cx: &mut Context<Self>) -> AnyElement {
+        match row {
+            Row::Section(label) => section_label(*label, cx).into_any_element(),
+            Row::Input(field) => self.field_row(*field, cx),
+            Row::Multiplexer => self.multiplexer_row(cx),
+        }
+    }
+
+    /// A labelled input with its error (if any) underneath. The key file
+    /// has a Browse button, and the group a menu of the existing groups.
+    fn field_row(&self, field: Field, cx: &mut Context<Self>) -> AnyElement {
+        let trailing = match field {
+            Field::KeyFile => Some(
+                Button::new("host-browse")
+                    .label("Browse…")
+                    .variant(ButtonVariant::Outline)
+                    .on_click(cx.listener(|this, _, _, cx| this.browse_key_file(cx)))
+                    .into_any_element(),
+            ),
+            Field::Group => self.groups_button(cx),
+            _ => None,
+        };
         let t = cx.theme();
         let error = self.errors.iter().find(|e| e.field() == field).map(|e| e.message());
         let menu = self.group_menu.as_ref().filter(|_| field == Field::Group).map(|(menu, _)| menu.clone());
@@ -208,6 +264,23 @@ impl HostEditor {
             .children(error.map(|e| div().text_size(t.text_xs()).text_color(t.ui().destructive).child(e)));
         let (label, description) = label(field);
         setting_row(label, description, control, cx)
+    }
+
+    /// Opens the menu of existing groups, when there are any. While the
+    /// menu is open, a click on the button only closes it.
+    fn groups_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let open = self.group_menu.is_some();
+        (!self.book.groups().is_empty()).then(|| {
+            Button::new("host-groups")
+                .icon(IconName::ChevronDown)
+                .variant(ButtonVariant::Ghost)
+                .selected(open)
+                .when(!open, |b| {
+                    b.tooltip("Existing groups")
+                        .on_click(cx.listener(|this, _, window, cx| this.open_group_menu(window, cx)))
+                })
+                .into_any_element()
+        })
     }
 
     fn multiplexer_row(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -271,40 +344,7 @@ impl HostEditor {
 impl Render for HostEditor {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let title = if self.source == Source::New { "New SSH host" } else { "Edit SSH host" };
-        let browse = Button::new("host-browse")
-            .label("Browse…")
-            .variant(ButtonVariant::Outline)
-            .on_click(cx.listener(|this, _, _, cx| this.browse_key_file(cx)));
-        // While the menu is open, a click on the button only closes it.
-        let menu_open = self.group_menu.is_some();
-        let groups = (!self.book.groups().is_empty()).then(|| {
-            Button::new("host-groups")
-                .icon(IconName::ChevronDown)
-                .variant(ButtonVariant::Ghost)
-                .selected(menu_open)
-                .when(!menu_open, |b| {
-                    b.tooltip("Existing groups")
-                        .on_click(cx.listener(|this, _, window, cx| this.open_group_menu(window, cx)))
-                })
-                .into_any_element()
-        });
-        let rows = [
-            section_label("Connection", cx).into_any_element(),
-            self.field_row(Field::Name, None, cx),
-            self.field_row(Field::Address, None, cx),
-            self.field_row(Field::Port, None, cx),
-            self.field_row(Field::User, None, cx),
-            self.field_row(Field::JumpHost, None, cx),
-            section_label("Authentication", cx).into_any_element(),
-            self.field_row(Field::KeyFile, Some(browse.into_any_element()), cx),
-            section_label("Organize", cx).into_any_element(),
-            self.field_row(Field::Group, groups, cx),
-            self.field_row(Field::Tags, None, cx),
-            section_label("Session", cx).into_any_element(),
-            self.multiplexer_row(cx),
-            self.field_row(Field::AttachSession, None, cx),
-            self.field_row(Field::ExtraArgs, None, cx),
-        ];
+        let rows: Vec<_> = LAYOUT.iter().map(|row| self.render_row(row, cx)).collect();
         let save = |id: &'static str, label: &'static str, variant, connect| {
             Button::new(id)
                 .label(label)
@@ -340,7 +380,14 @@ impl Render for HostEditor {
                     .min_h_0()
                     .child(modal_header(title, self.description(), cx))
                     .child(
-                        div().id("host-editor-body").flex_1().min_h_0().overflow_y_scroll().px(px(24.)).children(rows),
+                        div()
+                            .id("host-editor-body")
+                            .track_scroll(&self.scroll)
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .px(px(24.))
+                            .children(rows),
                     )
                     .child(modal_footer(buttons, Some(hint), cx)),
             )
