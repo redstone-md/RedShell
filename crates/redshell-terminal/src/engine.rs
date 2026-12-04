@@ -1213,9 +1213,11 @@ mod tests {
         assert!(t.plain_text().contains("hi-from-pty"));
     }
 
+    #[cfg(unix)]
     #[derive(Clone, Default)]
     struct Alerts(Arc<Mutex<Vec<String>>>);
 
+    #[cfg(unix)]
     impl SessionObserver for Alerts {
         fn on_output(&mut self, _bytes: &[u8]) {}
         fn on_bell(&mut self) {
