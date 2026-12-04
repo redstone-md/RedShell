@@ -1,21 +1,27 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { Plus } from "lucide-react";
 import { type SubmitEvent, useState } from "react";
 import { useParams } from "react-router";
 import { ApiRequestError } from "../../api/http";
 import { keys, useApi, useHosts } from "../../api/queries";
-import type { SshHost } from "../../api/types";
+import type { PortForward, SshHost } from "../../api/types";
 import { Button } from "../../components/Button";
 import { Confirm } from "../../components/Dialog";
 import { Field } from "../../components/Field";
 import { ButtonRow, Group, Row, Section } from "../../components/List";
 import { Screen } from "../../components/Screen";
-import { optionalText, parsePort } from "../../lib/hosts";
+import { Switch } from "../../components/Switch";
+import { describeForward, optionalText, parsePort } from "../../lib/hosts";
 import { useNav } from "../../lib/nav";
 import { toast } from "../../state/ui";
+import { ForwardDialog } from "./ForwardDialog";
 
-type TextKey = "name" | "host" | "user" | "port" | "identity_file" | "jump_host" | "group";
+type TextKey = "name" | "host" | "user" | "port" | "identity_file" | "jump_host" | "group" | "startup_command";
 
-type Draft = Record<TextKey, string>;
+interface Draft extends Record<TextKey, string> {
+  forward_agent: boolean;
+  forwards: PortForward[];
+}
 
 const FIELDS: { key: TextKey; label: string; mono?: boolean; inputMode?: "numeric" }[] = [
   { key: "name", label: "Name" },
@@ -27,6 +33,8 @@ const FIELDS: { key: TextKey; label: string; mono?: boolean; inputMode?: "numeri
   { key: "group", label: "Group" },
 ];
 
+const STARTUP: (typeof FIELDS)[number] = { key: "startup_command", label: "Startup command", mono: true };
+
 const toDraft = (host: SshHost | undefined): Draft => ({
   name: host?.name ?? "",
   host: host?.host ?? "",
@@ -35,11 +43,14 @@ const toDraft = (host: SshHost | undefined): Draft => ({
   identity_file: host?.identity_file ?? "",
   jump_host: host?.jump_host ?? "",
   group: host?.group ?? "",
+  startup_command: host?.startup_command ?? "",
+  forward_agent: host?.forward_agent ?? false,
+  forwards: host?.forwards ?? [],
 });
 
 /**
  * The host to send: the saved one with the form's fields over it, so what the form does not show
- * (port forwards, extra arguments, multiplexer, tags) survives an edit. Empty fields are left out.
+ * (extra arguments, multiplexer, tags) survives an edit. Empty fields are left out.
  */
 const fromDraft = (draft: Draft, saved: SshHost | undefined): SshHost => ({
   ...saved,
@@ -50,8 +61,58 @@ const fromDraft = (draft: Draft, saved: SshHost | undefined): SshHost => ({
   identity_file: optionalText(draft.identity_file),
   jump_host: optionalText(draft.jump_host),
   group: optionalText(draft.group),
+  startup_command: optionalText(draft.startup_command),
+  forward_agent: draft.forward_agent || undefined,
+  forwards: draft.forwards.length ? draft.forwards : undefined,
   origin: undefined,
 });
+
+/** Which forward the dialog edits: an index into the draft's, or a new one. */
+type Editing = { index: number } | "new" | null;
+
+/** Port forwards: kept by the server, run as tunnels by RedShell on the computer that connects. */
+function Forwards({ forwards, onChange }: { forwards: PortForward[]; onChange: (forwards: PortForward[]) => void }) {
+  const [editing, setEditing] = useState<Editing>(null);
+  const current = editing !== null && editing !== "new" ? forwards[editing.index] : undefined;
+  return (
+    <Section
+      title="Port forwards"
+      footnote="RedShell on your computer runs these as tunnels while it is connected to this host. The server only keeps them."
+    >
+      <Group>
+        {forwards.map((forward, index) => (
+          <ButtonRow
+            // Forwards have no id; their place in the list is what the dialog edits.
+            key={index}
+            label={forward.label ?? describeForward(forward)}
+            subtitle={forward.label ? describeForward(forward) : forward.auto_start ? "Starts on connect" : undefined}
+            monoSubtitle={Boolean(forward.label)}
+            chevron
+            onClick={() => setEditing({ index })}
+          />
+        ))}
+        <ButtonRow icon={<Plus size={20} />} label="Add port forward" onClick={() => setEditing("new")} />
+      </Group>
+      {editing !== null && (
+        <ForwardDialog
+          forward={current ?? null}
+          onSave={(forward) => {
+            onChange(current ? forwards.map((f) => (f === current ? forward : f)) : [...forwards, forward]);
+            setEditing(null);
+          }}
+          onRemove={
+            current &&
+            (() => {
+              onChange(forwards.filter((f) => f !== current));
+              setEditing(null);
+            })
+          }
+          onClose={() => setEditing(null)}
+        />
+      )}
+    </Section>
+  );
+}
 
 function HostForm({ host }: { host?: SshHost }) {
   const api = useApi();
@@ -115,6 +176,17 @@ function HostForm({ host }: { host?: SshHost }) {
       <form id="host-form" className="flex flex-col gap-3 px-4 pt-2" onSubmit={onSubmit}>
         {FIELDS.map(field)}
       </form>
+      <Section className="mt-6" title="On connect">
+        <Group>
+          <Row
+            as="label"
+            label="Forward SSH agent"
+            trailing={<Switch checked={draft.forward_agent} onCheckedChange={(on) => setDraft({ ...draft, forward_agent: on })} />}
+          />
+        </Group>
+        <div className="mt-3 px-4">{field(STARTUP)}</div>
+      </Section>
+      <Forwards forwards={draft.forwards} onChange={(forwards) => setDraft({ ...draft, forwards })} />
       {save.isError && (
         <p role="alert" className="mt-4 px-5 text-footnote text-destructive">
           {save.error instanceof ApiRequestError ? save.error.message : "Couldn't save the host. Try again."}
@@ -167,9 +239,10 @@ function ImportedHost({ host }: { host: SshHost }) {
       <Connect host={host} />
       <Section footnote="This host comes from ~/.ssh/config on the server.">
         <Group>
-          {FIELDS.map(({ key, label, mono }) =>
+          {[...FIELDS, STARTUP].map(({ key, label, mono }) =>
             values[key] ? <Row key={key} label={label} value={mono ? <span className="font-mono text-mono-body">{values[key]}</span> : values[key]} /> : null,
           )}
+          {values.forward_agent && <Row label="Forward SSH agent" value="On" />}
         </Group>
       </Section>
     </Screen>
