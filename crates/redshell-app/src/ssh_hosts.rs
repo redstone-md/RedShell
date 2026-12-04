@@ -276,6 +276,15 @@ impl HostBook {
             tags: changed(&base.tags, host.tags),
         }
     }
+
+    /// The name of a copy of `name` no other host has: "X copy", "X copy 2"…
+    fn copy_name(&self, name: &str) -> String {
+        let taken = |candidate: &str| self.saved.iter().chain(&self.aliases).any(|h| h.name == candidate);
+        (1..)
+            .map(|n| if n == 1 { format!("{name} copy") } else { format!("{name} copy {n}") })
+            .find(|candidate| !taken(candidate))
+            .unwrap_or_default()
+    }
 }
 
 /// Saves `form` over `source` and returns the name it was saved under.
@@ -303,10 +312,42 @@ pub fn delete(cx: &mut App, name: &str) {
     update_settings(cx, |s| s.ssh.hosts.retain(|h| h.name != name));
 }
 
+/// Saves a copy of host `name` right after it and returns the copy's name.
+/// A copy of a host that ssh resolves by alias gets the alias as its address.
+pub fn duplicate(cx: &mut App, name: &str) -> Option<String> {
+    let book = HostBook::load(cx);
+    let source = book.source(name)?;
+    let mut copy = book.host(&source);
+    copy.name = book.copy_name(name);
+    if copy.host.is_empty() {
+        copy.host = name.to_owned();
+    }
+    let copied = copy.name.clone();
+    update_settings(cx, |s| {
+        let at = s.ssh.hosts.iter().position(|h| h.name == name).map_or(s.ssh.hosts.len(), |i| i + 1);
+        s.ssh.hosts.insert(at, copy);
+    });
+    Some(copied)
+}
+
 fn replace(hosts: &mut [SshHost], name: &str, entry: SshHost) {
     if let Some(host) = hosts.iter_mut().find(|h| h.name == name) {
         *host = entry;
     }
+}
+
+/// `items` (each with its group) under their groups: those without one
+/// first, then each group in the order it first appears.
+pub fn grouped<T>(items: impl IntoIterator<Item = (Option<String>, T)>) -> Vec<(Option<String>, Vec<T>)> {
+    let mut groups: Vec<(Option<String>, Vec<T>)> = vec![(None, Vec::new())];
+    for (group, item) in items {
+        match groups.iter_mut().find(|(g, _)| *g == group) {
+            Some((_, list)) => list.push(item),
+            None => groups.push((group, vec![item])),
+        }
+    }
+    groups.retain(|(_, list)| !list.is_empty());
+    groups
 }
 
 #[cfg(test)]
@@ -400,5 +441,22 @@ mod tests {
         assert_eq!(HostBook::entry(&source, b.check(&source, &f).unwrap()).host, "10.0.0.6");
         f.set(Field::Name, "lab-box");
         assert_eq!(errors(&source, &f), [HostError::NameOfImportedHost]);
+    }
+
+    #[test]
+    fn copies_get_the_next_free_name() {
+        let mut b = book();
+        assert_eq!(b.copy_name("web"), "web copy");
+        b.saved.push(host("web copy", "w.example"));
+        b.saved.push(host("web copy 2", "w.example"));
+        assert_eq!(b.copy_name("web"), "web copy 3");
+    }
+
+    #[test]
+    fn ungrouped_items_come_first_then_groups_in_order() {
+        let items = [(Some("b"), 1), (None, 2), (Some("a"), 3), (Some("b"), 4)].map(|(g, i)| (g.map(String::from), i));
+        let groups = grouped(items);
+        assert_eq!(groups, [(None, vec![2]), (Some("b".into()), vec![1, 4]), (Some("a".into()), vec![3])]);
+        assert!(grouped(Vec::<(Option<String>, u8)>::new()).is_empty());
     }
 }

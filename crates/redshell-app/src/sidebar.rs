@@ -6,19 +6,21 @@ use std::collections::HashSet;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, DragMoveEvent, FontWeight, MouseButton, MouseUpEvent, SharedString, Window,
-    div, px,
+    AnyElement, App, ClickEvent, Context, DragMoveEvent, FontWeight, MouseButton, MouseUpEvent, Pixels, Point,
+    SharedString, Window, div, px,
 };
 use redshell_core::display_path::PathDisplay;
 use redshell_core::settings::{AppearanceSettings, SidebarSection};
 use redshell_core::{LaunchKind, LaunchProfile, SessionId};
 use redshell_history::SessionRecord;
 use redshell_remote::{MuxSession, MuxTarget};
-use redshell_ui::{Button, ButtonSize, ButtonVariant, IconName, ListItem, StyledExt, ThemeExt, alpha};
+use redshell_ui::{Button, ButtonSize, ButtonVariant, IconName, ListItem, Menu, MenuEntry, StyledExt, ThemeExt, alpha};
 
+use super::tab_bar::on_workspace;
 use super::{DragGhost, PATH_LABEL_MAX_CHARS, Tab, Workspace};
 use crate::commands::CommandTarget;
 use crate::mux_listings::{self, ListingError, SidebarHost, sidebar_hosts};
+use crate::ssh_hosts::{self, HostBook, Source};
 use crate::state::{AppState, Surfaces, update_settings};
 
 /// Drag payload of the sidebar's resize handle.
@@ -137,10 +139,7 @@ impl Workspace {
                     cx.global::<AppState>().profiles_of(LaunchKind::Agent).filter(|p| p.available).cloned().collect();
                 profile_rows(agents, cx)
             }
-            SidebarSection::Hosts => {
-                let hosts: Vec<_> = cx.global::<AppState>().profiles_of(LaunchKind::Ssh).cloned().collect();
-                profile_rows(hosts, cx)
-            }
+            SidebarSection::Hosts => self.host_rows(cx),
             SidebarSection::Multiplexer => self.mux_rows(cx),
             SidebarSection::Recent => self.recent_rows(cx),
         };
@@ -270,6 +269,72 @@ impl Workspace {
         rows
     }
 
+    /// The SSH hosts under their groups, those without one first. A right
+    /// click opens the host's menu.
+    fn host_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let state = cx.global::<AppState>();
+        let hosts: Vec<_> = state
+            .profiles_of(LaunchKind::Ssh)
+            .map(|p| (state.ssh.find(&p.name).and_then(|h| h.host.group.clone()), p.clone()))
+            .collect();
+        let mut rows = Vec::new();
+        for (group, hosts) in ssh_hosts::grouped(hosts) {
+            rows.extend(group.map(|group| group_label(group, cx)));
+            rows.extend(hosts.into_iter().map(|p| {
+                let name = p.name.clone();
+                profile_row(p, cx)
+                    .on_right_click(cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
+                        // Keep the root from taking focus away from the menu.
+                        window.prevent_default();
+                        this.open_host_menu(&name, ev.position, window, cx);
+                    }))
+                    .into_any_element()
+            }));
+        }
+        rows
+    }
+
+    /// The right-click menu of SSH host `name`: connect, edit, duplicate,
+    /// and delete it (or reset it to its `~/.ssh/config` entry). A host only
+    /// in `~/.ssh/config` can't be deleted.
+    fn open_host_menu(&mut self, name: &str, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let book = HostBook::load(cx);
+        let Some(source) = book.source(name) else { return };
+        let ws = cx.entity().downgrade();
+        let on = |f: fn(&mut Workspace, &str, &mut Window, &mut Context<Workspace>)| {
+            let name = name.to_owned();
+            on_workspace(&ws, move |this, window, cx| f(this, &name, window, cx))
+        };
+        let remove = matches!(source, Source::Saved(_)).then(|| {
+            let reset = book.alias(name).is_some();
+            let (label, icon) =
+                if reset { ("Reset to ~/.ssh/config", IconName::Reset) } else { ("Delete…", IconName::Trash) };
+            let name = name.to_owned();
+            let confirm = on_workspace(&ws, move |this, window, cx| {
+                this.confirm_remove_host(name.clone(), reset, false, window, cx)
+            });
+            MenuEntry::new(label, confirm).icon(icon)
+        });
+        let menu = Menu::build(window, cx, |menu| {
+            let menu = menu
+                .at(position)
+                .entry(MenuEntry::new("Connect", on(Self::connect_host)).icon(IconName::Terminal))
+                .entry(
+                    MenuEntry::new("Edit…", on(|this, name, window, cx| this.open_host_editor(Some(name), window, cx)))
+                        .icon(IconName::Pencil),
+                )
+                .entry(
+                    MenuEntry::new("Duplicate", on(|_, name, _, cx| _ = ssh_hosts::duplicate(cx, name)))
+                        .icon(IconName::Copy),
+                );
+            match remove {
+                Some(remove) => menu.separator().entry(remove),
+                None => menu,
+            }
+        });
+        self.open_menu(menu, cx);
+    }
+
     fn recent_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let open_now = self.open_sessions(cx);
         recent_entries(self.recent.clone(), &open_now)
@@ -289,18 +354,17 @@ impl Workspace {
 
 /// Rows that open a launch profile when clicked.
 fn profile_rows(profiles: impl IntoIterator<Item = LaunchProfile>, cx: &mut Context<Workspace>) -> Vec<AnyElement> {
-    profiles
-        .into_iter()
-        .map(|p| {
-            ListItem::new(SharedString::from(format!("side-{}", p.id)), p.name.clone())
-                .icon(p.kind.into())
-                .subtitle(p.description.clone())
-                .dense(true)
-                .dimmed(!p.available)
-                .on_click(cx.listener(move |this, _, w, cx| this.open_profile(p.clone(), w, cx)))
-                .into_any_element()
-        })
-        .collect()
+    profiles.into_iter().map(|p| profile_row(p, cx).into_any_element()).collect()
+}
+
+/// A row that opens `p` when clicked.
+fn profile_row(p: LaunchProfile, cx: &mut Context<Workspace>) -> ListItem {
+    ListItem::new(SharedString::from(format!("side-{}", p.id)), p.name.clone())
+        .icon(p.kind.into())
+        .subtitle(p.description.clone())
+        .dense(true)
+        .dimmed(!p.available)
+        .on_click(cx.listener(move |this, _, w, cx| this.open_profile(p.clone(), w, cx)))
 }
 
 /// A multiplexer session on target `key`; clicking attaches it in a new
@@ -324,7 +388,7 @@ fn mux_row(key: &str, s: &MuxSession, cx: &mut Context<Workspace>) -> AnyElement
         .into_any_element()
 }
 
-/// The name of a machine above its sessions.
+/// A muted heading: a machine above its sessions, a group above its hosts.
 fn group_label(text: String, cx: &App) -> AnyElement {
     let t = cx.theme();
     div()

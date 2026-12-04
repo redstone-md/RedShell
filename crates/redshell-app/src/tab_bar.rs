@@ -419,7 +419,7 @@ impl CloseScope {
 }
 
 /// A menu callback that runs `f` on the workspace, if it is still open.
-fn on_workspace(
+pub(super) fn on_workspace(
     ws: &WeakEntity<Workspace>,
     f: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
 ) -> impl Fn(&mut Window, &mut App) + 'static {
