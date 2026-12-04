@@ -18,7 +18,7 @@ pub mod hooks;
 use std::path::Path;
 
 pub use approvals::{Answer, Approvals};
-pub use codex::{URL_ENV as HOOK_URL_ENV, post_notify};
+pub use codex::{URL_ENV as HOOK_URL_ENV, hook as codex_hook};
 
 use crate::auth::secret;
 use crate::sessions::launch::Launch;

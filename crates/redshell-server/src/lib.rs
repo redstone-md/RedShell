@@ -38,7 +38,7 @@ use crate::sessions::{Ctx, Sessions};
 use crate::store::Store;
 use crate::web::AppState;
 
-pub use agents::{HOOK_URL_ENV, post_notify};
+pub use agents::{HOOK_URL_ENV, codex_hook};
 pub use web::CSP;
 
 /// Unix time in milliseconds.

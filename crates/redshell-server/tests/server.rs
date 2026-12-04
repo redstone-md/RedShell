@@ -619,18 +619,26 @@ async fn codex_turns_finish_through_notify() {
     assert!(url.starts_with(&format!("http://{}/codex/{}/", h.server.hook_addr, session.id)));
 
     let payload = json!({"type": "agent-turn-complete", "last-assistant-message": "Patched it.", "thread-id": "t"});
+    // The user's own notify program, which ours replaces on Codex's command line and runs in turn.
+    let codex_home = tempfile::tempdir().unwrap();
+    let ran = codex_home.path().join("ran");
+    let notify = format!("notify = [\"sh\", \"-c\", \"printf %s \\\"$1\\\" > '{}'\", \"notify\"]\n", ran.display());
+    std::fs::write(codex_home.path().join("config.toml"), notify).unwrap();
     // As Codex runs it: the notify program with the payload appended.
-    let (url, payload) = (url.to_owned(), payload.to_string());
+    let (url, payload, home) = (url.to_owned(), payload.to_string(), codex_home.path().to_owned());
+    let sent = payload.clone();
     let status = tokio::task::spawn_blocking(move || {
         std::process::Command::new(env!("CARGO_BIN_EXE_redshell-server"))
-            .args(["hook", "codex", &payload])
+            .args(["hook", "codex", &sent])
             .env(redshell_server::HOOK_URL_ENV, url)
+            .env("CODEX_HOME", home)
             .status()
             .unwrap()
     })
     .await
     .unwrap();
     assert!(status.success());
+    assert_eq!(std::fs::read_to_string(&ran).unwrap(), payload, "the user's notify ran with the payload");
     let list: Vec<SessionInfo> =
         h.http.get(h.url("/api/sessions")).bearer_auth(&token).send().await.unwrap().json().await.unwrap();
     assert_eq!(list[0].agent_state, Some(redshell_protocol::AgentState::Finished));

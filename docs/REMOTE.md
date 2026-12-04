@@ -171,7 +171,9 @@ sessions stay the real terminal programs the desktop shows.
   for PermissionRequest, PostToolUse, PostToolUseFailure, Notification, Stop and
   UserPromptSubmit. The user's own settings and hooks still apply; ours are added to them.
 - **Codex** starts with `-c notify=["<redshell-server>", "hook", "codex"]`. After each turn
-  Codex runs it with a JSON payload, which it posts to the server.
+  Codex runs it with a JSON payload, which it posts to the server. That override replaces a
+  `notify` set in your own `~/.codex/config.toml` (or `$CODEX_HOME/config.toml`), so the hook
+  runs your program afterwards with the same payload.
 - **Any program** can raise a notification with OSC 9 (`ESC ] 9 ; text BEL`), OSC 777
   (`ESC ] 777 ; notify ; title ; body BEL`) or the bell.
 

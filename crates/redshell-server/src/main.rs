@@ -2,7 +2,6 @@
 
 use std::path::PathBuf;
 
-use anyhow::Context as _;
 use clap::{Parser, Subcommand};
 use redshell_server::cli::{self, PasswordSource};
 use redshell_server::{RunningServer, ServerConfig};
@@ -57,7 +56,7 @@ enum UserCommand {
 
 #[derive(Subcommand)]
 enum HookCommand {
-    /// Codex's `notify` program: posts its JSON payload to the session's hook URL
+    /// Codex's `notify` program: posts its JSON payload to the session's hook URL, then runs the user's own
     Codex {
         /// The JSON payload Codex appends
         payload: String,
@@ -81,10 +80,8 @@ fn main() -> anyhow::Result<()> {
         Command::User(UserCommand::Remove { name }) => cli::remove_user(&dir, &name),
         Command::User(UserCommand::List) => cli::list_users(&dir),
         Command::Hook(HookCommand::Codex { payload }) => {
-            let url = std::env::var(redshell_server::HOOK_URL_ENV).with_context(|| {
-                format!("{} is not set: run by Codex inside a server session", redshell_server::HOOK_URL_ENV)
-            })?;
-            runtime(1)?.block_on(redshell_server::post_notify(&url, payload))
+            let url = std::env::var(redshell_server::HOOK_URL_ENV).ok();
+            runtime(1)?.block_on(redshell_server::codex_hook(url, payload))
         }
     }
 }
