@@ -12,7 +12,7 @@ use redshell_ui::{
     section_label, space,
 };
 
-use crate::server_dialogs::{DialogEvent, SignInDialog};
+use crate::server_dialogs::{DialogEvent, PairDialog, SignInDialog};
 use crate::servers::{Server, ServerState, Servers};
 
 /// A toast the page asks the window for.
@@ -24,11 +24,18 @@ pub struct ServersPage {
     url: Entity<TextInput>,
     name: Entity<TextInput>,
     error: Option<SharedString>,
-    dialog: Option<(Entity<SignInDialog>, Subscription)>,
+    /// The open dialog and the server it signs in to.
+    dialog: Option<(Dialog, String, Subscription)>,
     _subs: [Subscription; 2],
 }
 
 impl EventEmitter<Notice> for ServersPage {}
+
+/// The sign-in dialog open over the page.
+enum Dialog {
+    Password(Entity<SignInDialog>),
+    Browser(Entity<PairDialog>),
+}
 
 impl ServersPage {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -58,12 +65,18 @@ impl ServersPage {
 
     /// The open dialog, drawn over the whole panel.
     pub fn dialog(&self) -> Option<AnyElement> {
-        self.dialog.as_ref().map(|(dialog, _)| dialog.clone().into_any_element())
+        self.dialog.as_ref().map(|(dialog, ..)| match dialog {
+            Dialog::Password(d) => d.clone().into_any_element(),
+            Dialog::Browser(d) => d.clone().into_any_element(),
+        })
     }
 
     /// Where the keyboard goes while a dialog is open.
     pub fn dialog_focus(&self, cx: &App) -> Option<FocusHandle> {
-        self.dialog.as_ref().map(|(dialog, _)| dialog.read(cx).focus_handle(cx))
+        self.dialog.as_ref().map(|(dialog, ..)| match dialog {
+            Dialog::Password(d) => d.read(cx).focus_handle(cx),
+            Dialog::Browser(d) => d.read(cx).focus_handle(cx),
+        })
     }
 
     fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -83,11 +96,27 @@ impl ServersPage {
 
     pub fn sign_in(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         let dialog = cx.new(|cx| SignInDialog::new(key, window, cx));
-        let sub = cx.subscribe_in(&dialog, window, |this, _, ev: &DialogEvent, window, cx| match ev {
-            DialogEvent::Done | DialogEvent::Cancel => this.close_dialog(window, cx),
-        });
-        self.dialog = Some((dialog, sub));
+        let sub = cx.subscribe_in(&dialog, window, Self::on_dialog);
+        self.dialog = Some((Dialog::Password(dialog), key.to_owned(), sub));
         cx.notify();
+    }
+
+    /// Pairs with server `key` from the browser.
+    fn pair(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let dialog = cx.new(|cx| PairDialog::new(key, window, cx));
+        let sub = cx.subscribe_in(&dialog, window, Self::on_dialog);
+        self.dialog = Some((Dialog::Browser(dialog), key.to_owned(), sub));
+        cx.notify();
+    }
+
+    fn on_dialog<D>(&mut self, _: &Entity<D>, ev: &DialogEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match ev {
+            DialogEvent::Done | DialogEvent::Cancel => self.close_dialog(window, cx),
+            DialogEvent::Pair => {
+                let Some((_, key, _)) = self.dialog.take() else { return };
+                self.pair(&key, window, cx);
+            }
+        }
     }
 
     fn close_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {

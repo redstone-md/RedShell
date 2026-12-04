@@ -108,6 +108,11 @@ pub struct Server {
 }
 
 impl Server {
+    /// Its address, unless it was refused.
+    pub fn url(&self) -> Option<&ServerUrl> {
+        self.url.as_ref()
+    }
+
     /// Whether this device has a token for it.
     pub fn signed_in(&self) -> bool {
         self.token.is_some()
