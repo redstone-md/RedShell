@@ -1,0 +1,392 @@
+//! The dialog that adds or edits an SSH host. It only collects the form:
+//! checking and saving go through [`ssh_hosts`](crate::ssh_hosts).
+
+use gpui::prelude::*;
+use gpui::{
+    AnyElement, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent,
+    PathPromptOptions, SharedString, Subscription, Window, div, point, px,
+};
+use redshell_core::settings::{MultiplexerKind, SshHost};
+use redshell_ui::{
+    Button, ButtonSize, ButtonVariant, IconName, InputEvent, Menu, MenuEntry, Modal, Select, SelectOption, TextInput,
+    ThemeExt, key_hints, modal_footer, modal_header, section_label, setting_row, space,
+};
+
+use crate::ssh_hosts::{self, Field, HostBook, HostError, HostForm, Source};
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum HostEditorEvent {
+    Close,
+    /// The host was saved under `name`; `connect` asks to open it too.
+    Saved {
+        name: String,
+        connect: bool,
+    },
+    /// Asks to delete the saved host `name`; `reset` when that hands it
+    /// back to its `~/.ssh/config` entry.
+    Remove {
+        name: String,
+        reset: bool,
+    },
+}
+
+pub struct HostEditor {
+    book: HostBook,
+    source: Source,
+    /// One input per text field, in [`Field::ALL`] order.
+    inputs: Vec<(Field, Entity<TextInput>)>,
+    multiplexer: Option<MultiplexerKind>,
+    errors: Vec<HostError>,
+    /// Set by the first save attempt; the errors then follow every edit.
+    checked: bool,
+    focus: FocusHandle,
+    group_menu: Option<(Entity<Menu>, Subscription)>,
+    _subs: Vec<Subscription>,
+}
+
+impl EventEmitter<HostEditorEvent> for HostEditor {}
+
+impl Focusable for HostEditor {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.input(Field::Name).focus_handle(cx)
+    }
+}
+
+/// Width of the column of inputs.
+const CONTROL_WIDTH: f32 = 300.;
+
+impl HostEditor {
+    pub fn new(book: HostBook, source: Source, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let host = book.host(&source);
+        let form = HostForm::from_host(&host);
+        let alias = book.alias(&host.name).cloned().unwrap_or_default();
+        let mut subs = Vec::new();
+        let inputs: Vec<_> = Field::ALL
+            .into_iter()
+            .map(|field| {
+                let input = cx.new(|cx| {
+                    let mut input = TextInput::new(cx).placeholder(placeholder(field, &alias));
+                    input.set_value(form.get(field), cx);
+                    input
+                });
+                subs.push(cx.subscribe_in(&input, window, Self::on_input));
+                (field, input)
+            })
+            .collect();
+        inputs[0].1.read(cx).focus(window);
+        Self {
+            book,
+            source,
+            inputs,
+            multiplexer: form.multiplexer,
+            errors: Vec::new(),
+            checked: false,
+            focus: cx.focus_handle(),
+            group_menu: None,
+            _subs: subs,
+        }
+    }
+
+    fn input(&self, field: Field) -> &Entity<TextInput> {
+        &self.inputs[field as usize].1
+    }
+
+    fn form(&self, cx: &App) -> HostForm {
+        let mut form = HostForm::default();
+        form.multiplexer = self.multiplexer;
+        for (field, input) in &self.inputs {
+            form.set(*field, input.read(cx).value());
+        }
+        form
+    }
+
+    fn on_input(&mut self, input: &Entity<TextInput>, ev: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match ev {
+            InputEvent::Submit => self.save(false, window, cx),
+            InputEvent::SubmitStrong => self.save(true, window, cx),
+            InputEvent::Cancel => cx.emit(HostEditorEvent::Close),
+            InputEvent::Tab | InputEvent::BackTab => {
+                let at = self.inputs.iter().position(|(_, i)| i == input).unwrap_or_default();
+                let len = self.inputs.len();
+                let next = if *ev == InputEvent::Tab { (at + 1) % len } else { (at + len - 1) % len };
+                self.inputs[next].1.read(cx).focus(window);
+            }
+            InputEvent::Changed(_) if self.checked => {
+                self.errors = self.book.check(&self.source, &self.form(cx)).err().unwrap_or_default();
+                cx.notify();
+            }
+            InputEvent::Changed(_) | InputEvent::Up | InputEvent::Down => {}
+        }
+    }
+
+    /// Escape and Enter when no input has the keyboard.
+    fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match ev.keystroke.key.as_str() {
+            "escape" => cx.emit(HostEditorEvent::Close),
+            "enter" => self.save(false, window, cx),
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    /// Saves the host, or shows what is wrong and focuses the first such field.
+    fn save(&mut self, connect: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let form = self.form(cx);
+        match ssh_hosts::save(cx, &self.book, &self.source, &form) {
+            Ok(name) => cx.emit(HostEditorEvent::Saved { name, connect }),
+            Err(errors) => {
+                if let Some(first) = errors.first() {
+                    self.input(first.field()).read(cx).focus(window);
+                }
+                self.errors = errors;
+                self.checked = true;
+                cx.notify();
+            }
+        }
+    }
+
+    fn browse_key_file(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Use key".into()),
+        });
+        let input = self.input(Field::KeyFile).clone();
+        cx.spawn(async move |_, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(path) = paths.into_iter().next()
+            {
+                input.update(cx, |input, cx| input.set_value(path.display().to_string(), cx)).ok();
+            }
+        })
+        .detach();
+    }
+
+    /// The menu of the groups other hosts are in, below the group input.
+    fn open_group_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let input = self.input(Field::Group).clone();
+        let current = input.read(cx).value().trim().to_owned();
+        let groups = self.book.groups();
+        let menu = Menu::build(window, cx, |menu| {
+            groups.into_iter().fold(menu.offset(point(px(0.), px(40.))), |menu, group| {
+                let (input, checked) = (input.clone(), group == current);
+                menu.entry(
+                    MenuEntry::new(group.clone(), move |window, cx| {
+                        input.update(cx, |input, cx| input.set_value(group.clone(), cx));
+                        input.read(cx).focus(window);
+                    })
+                    .checked(checked),
+                )
+            })
+        });
+        let sub = cx.subscribe(&menu, |this, _, _: &DismissEvent, cx| {
+            this.group_menu = None;
+            cx.notify();
+        });
+        self.group_menu = Some((menu, sub));
+        cx.notify();
+    }
+
+    /// A labelled input with its error (if any) underneath, and the group
+    /// menu below the group input while it is open.
+    fn field_row(&self, field: Field, trailing: Option<AnyElement>, cx: &mut Context<Self>) -> AnyElement {
+        let t = cx.theme();
+        let error = self.errors.iter().find(|e| e.field() == field).map(|e| e.message());
+        let menu = self.group_menu.as_ref().filter(|_| field == Field::Group).map(|(menu, _)| menu.clone());
+        let input = div()
+            .flex()
+            .gap(space::S1_5)
+            .children(menu)
+            .child(div().flex_1().min_w_0().child(self.input(field).clone()));
+        let control = div()
+            .flex()
+            .flex_col()
+            .gap(space::S1)
+            .w(px(CONTROL_WIDTH))
+            .child(input.children(trailing))
+            .children(error.map(|e| div().text_size(t.text_xs()).text_color(t.ui().destructive).child(e)));
+        let (label, description) = label(field);
+        setting_row(label, description, control, cx)
+    }
+
+    fn multiplexer_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let options = vec![
+            SelectOption::new("default", "Default"),
+            SelectOption::new("tmux", "tmux"),
+            SelectOption::new("screen", "GNU screen"),
+        ];
+        let selected = match self.multiplexer {
+            None => "default",
+            Some(MultiplexerKind::Tmux) => "tmux",
+            Some(MultiplexerKind::Screen) => "screen",
+        };
+        let this = cx.entity().downgrade();
+        let select = Select::new("host-mux", options, selected).on_select(move |value, _, cx| {
+            let kind = match value.as_ref() {
+                "tmux" => Some(MultiplexerKind::Tmux),
+                "screen" => Some(MultiplexerKind::Screen),
+                _ => None,
+            };
+            this.update(cx, |this, cx| {
+                this.multiplexer = kind;
+                cx.notify();
+            })
+            .ok();
+        });
+        setting_row("Multiplexer", Some("Whose sessions the session manager lists here"), select, cx)
+    }
+
+    /// What the dialog is about, under its title.
+    fn description(&self) -> Option<SharedString> {
+        match &self.source {
+            Source::Imported(_) => {
+                Some("From ~/.ssh/config. Your changes are kept in RedShell, the file stays as it is.".into())
+            }
+            Source::Saved(name) if self.book.alias(name).is_some() => {
+                Some("Named after a ~/.ssh/config alias: empty fields come from the file.".into())
+            }
+            Source::Saved(_) | Source::New => None,
+        }
+    }
+
+    /// Delete…, or Reset for a host that overrides a `~/.ssh/config` alias;
+    /// nothing for a new host or one only in the file.
+    fn remove_button(&self, cx: &mut Context<Self>) -> Option<Button> {
+        let Source::Saved(name) = &self.source else { return None };
+        let reset = self.book.alias(name).is_some();
+        let name = name.clone();
+        Some(
+            Button::new("host-remove")
+                .label(if reset { "Reset to ~/.ssh/config" } else { "Delete…" })
+                .variant(ButtonVariant::GhostDestructive)
+                .size(ButtonSize::Sm)
+                .on_click(
+                    cx.listener(move |_, _, _, cx| cx.emit(HostEditorEvent::Remove { name: name.clone(), reset })),
+                ),
+        )
+    }
+}
+
+impl Render for HostEditor {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let title = if self.source == Source::New { "New SSH host" } else { "Edit SSH host" };
+        let browse = Button::new("host-browse")
+            .label("Browse…")
+            .variant(ButtonVariant::Outline)
+            .on_click(cx.listener(|this, _, _, cx| this.browse_key_file(cx)));
+        // While the menu is open, a click on the button only closes it.
+        let menu_open = self.group_menu.is_some();
+        let groups = (!self.book.groups().is_empty()).then(|| {
+            Button::new("host-groups")
+                .icon(IconName::ChevronDown)
+                .variant(ButtonVariant::Ghost)
+                .selected(menu_open)
+                .when(!menu_open, |b| {
+                    b.tooltip("Existing groups")
+                        .on_click(cx.listener(|this, _, window, cx| this.open_group_menu(window, cx)))
+                })
+                .into_any_element()
+        });
+        let rows = [
+            section_label("Connection", cx).into_any_element(),
+            self.field_row(Field::Name, None, cx),
+            self.field_row(Field::Address, None, cx),
+            self.field_row(Field::Port, None, cx),
+            self.field_row(Field::User, None, cx),
+            self.field_row(Field::JumpHost, None, cx),
+            section_label("Authentication", cx).into_any_element(),
+            self.field_row(Field::KeyFile, Some(browse.into_any_element()), cx),
+            section_label("Organize", cx).into_any_element(),
+            self.field_row(Field::Group, groups, cx),
+            self.field_row(Field::Tags, None, cx),
+            section_label("Session", cx).into_any_element(),
+            self.multiplexer_row(cx),
+            self.field_row(Field::AttachSession, None, cx),
+            self.field_row(Field::ExtraArgs, None, cx),
+        ];
+        let save = |id: &'static str, label: &'static str, variant, connect| {
+            Button::new(id)
+                .label(label)
+                .variant(variant)
+                .on_click(cx.listener(move |this, _, window, cx| this.save(connect, window, cx)))
+                .into_any_element()
+        };
+        let buttons = vec![
+            Button::new("host-cancel")
+                .label("Cancel")
+                .variant(ButtonVariant::Ghost)
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(HostEditorEvent::Close)))
+                .into_any_element(),
+            save("host-save-connect", "Save & Connect", ButtonVariant::Outline, true),
+            save("host-save", "Save", ButtonVariant::Primary, false),
+        ];
+        let hint = match self.remove_button(cx) {
+            Some(button) => div().flex().child(button).into_any_element(),
+            None => key_hints([("enter", "save"), ("tab", "next field")], cx).into_any_element(),
+        };
+        let close = cx.entity().downgrade();
+        Modal::new("host-editor")
+            .width(px(640.))
+            .on_backdrop_click(move |_, cx| {
+                close.update(cx, |_, cx| cx.emit(HostEditorEvent::Close)).ok();
+            })
+            .child(
+                div()
+                    .track_focus(&self.focus)
+                    .on_key_down(cx.listener(Self::on_key))
+                    .flex()
+                    .flex_col()
+                    .min_h_0()
+                    .child(modal_header(title, self.description(), cx))
+                    .child(
+                        div().id("host-editor-body").flex_1().min_h_0().overflow_y_scroll().px(px(24.)).children(rows),
+                    )
+                    .child(modal_footer(buttons, Some(hint), cx)),
+            )
+    }
+}
+
+/// A field's label and, where the field needs one, a short description.
+fn label(field: Field) -> (&'static str, Option<&'static str>) {
+    match field {
+        Field::Name => ("Name", None),
+        Field::Address => ("Address", None),
+        Field::Port => ("Port", None),
+        Field::User => ("User", None),
+        Field::JumpHost => ("Jump host", Some("Connect through this host first")),
+        Field::KeyFile => ("Key file", None),
+        Field::Group => ("Group", Some("The folder it is listed under")),
+        Field::Tags => ("Tags", Some("Separated by commas")),
+        Field::AttachSession => ("Attach session", Some("Joined, or started, on connect")),
+        Field::ExtraArgs => ("Extra ssh arguments", None),
+    }
+}
+
+/// Example text of an empty field; a host named after a `~/.ssh/config`
+/// alias shows the values it gets from the file instead.
+fn placeholder(field: Field, alias: &SshHost) -> String {
+    let from_file = match field {
+        Field::Address => Some(alias.host.clone()).filter(|h| !h.is_empty()),
+        Field::Port => alias.port.map(|p| p.to_string()),
+        Field::User => alias.user.clone(),
+        _ => None,
+    };
+    if let Some(value) = from_file {
+        return value;
+    }
+    let example = match field {
+        Field::Name => "web-1",
+        Field::Address => "example.com or 10.0.0.5",
+        Field::Port => "22",
+        // ssh's default: the user name on this computer.
+        Field::User => return std::env::var(if cfg!(windows) { "USERNAME" } else { "USER" }).unwrap_or_default(),
+        Field::JumpHost => "user@bastion",
+        Field::KeyFile => "~/.ssh/id_ed25519",
+        Field::Group => "Production",
+        Field::Tags => "eu, database",
+        Field::AttachSession => "main",
+        Field::ExtraArgs => "-o ForwardAgent=yes",
+    };
+    example.to_owned()
+}

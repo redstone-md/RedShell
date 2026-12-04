@@ -31,6 +31,69 @@ impl Workspace {
         self.open_picker(PickerKind::Launch, title, placeholder, items, None, window, cx);
     }
 
+    /// The SSH hosts, to connect to (`PickerKind::SshHosts`) or to edit
+    /// (`PickerKind::EditHost`).
+    pub(super) fn open_host_picker(&mut self, kind: PickerKind, window: &mut Window, cx: &mut Context<Self>) {
+        let hosts = cx.global::<AppState>().profiles_of(LaunchKind::Ssh).cloned().collect();
+        let items = Self::profile_items(hosts);
+        let (title, placeholder) = if kind == PickerKind::EditHost {
+            ("Edit SSH host", "Host to edit…")
+        } else {
+            ("SSH hosts", "Connect to…")
+        };
+        self.open_picker(kind, title, placeholder, items, None, window, cx);
+    }
+
+    /// The SSH host editor, for the host `name` or a new one.
+    pub(super) fn open_host_editor(&mut self, name: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        let book = HostBook::load(cx);
+        let source = name.and_then(|name| book.source(name)).unwrap_or(Source::New);
+        let view = cx.new(|cx| HostEditor::new(book, source, window, cx));
+        let sub = cx.subscribe_in(&view, window, |this, _, ev: &HostEditorEvent, window, cx| {
+            this.close_overlay(window, cx);
+            match ev {
+                HostEditorEvent::Close => {}
+                HostEditorEvent::Saved { name, connect: true } => this.connect_host(name, window, cx),
+                HostEditorEvent::Saved { .. } => {}
+                HostEditorEvent::Remove { name, reset } => {
+                    this.confirm_remove_host(name.clone(), *reset, true, window, cx)
+                }
+            }
+        });
+        self.set_overlay(Overlay::HostEditor(view), Some(sub), cx);
+    }
+
+    /// Opens a tab connected to SSH host `name`.
+    pub(super) fn connect_host(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let profile = cx.global::<AppState>().profiles_of(LaunchKind::Ssh).find(|p| p.name == name).cloned();
+        if let Some(profile) = profile {
+            self.open_profile(profile, window, cx);
+        }
+    }
+
+    /// Asks before deleting the saved host `name` (`reset`: handing it back
+    /// to its `~/.ssh/config` entry); cancelling goes back to its editor
+    /// when it was asked from there.
+    pub(super) fn confirm_remove_host(
+        &mut self,
+        name: String,
+        reset: bool,
+        from_editor: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (title, body, label) = if reset {
+            (
+                format!("Reset “{name}” to ~/.ssh/config?"),
+                "The changes kept in RedShell are dropped and the host connects as the file says.",
+                "Reset",
+            )
+        } else {
+            (format!("Delete “{name}”?"), "The host is removed from your RedShell settings.", "Delete host")
+        };
+        self.confirm(title, body, label, ConfirmAction::DeleteHost { name, from_editor }, None, window, cx);
+    }
+
     /// The theme picker; highlighting a theme previews it.
     pub(super) fn open_theme_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let items = cx

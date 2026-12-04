@@ -33,6 +33,12 @@ pub enum ConfirmAction {
     DetachNative(usize),
     /// Close a native tmux tab and kill its tmux window.
     KillNative(usize),
+    /// Delete the saved SSH host `name`; `from_editor` when asked from its
+    /// editor, which is reopened on cancel.
+    DeleteHost {
+        name: String,
+        from_editor: bool,
+    },
     /// Delete a recorded session; `reopen` is the list to return to.
     DeleteSession {
         session: redshell_core::SessionId,

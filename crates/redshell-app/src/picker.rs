@@ -24,6 +24,8 @@ pub enum PickerKind {
     NativeMux,
     /// Installed font families (owned by the settings panel).
     Fonts,
+    /// SSH hosts to edit.
+    EditHost,
 }
 
 #[derive(Debug, Clone, Default)]

@@ -357,7 +357,7 @@ fn section_action(section: SidebarSection, cx: &mut Context<Workspace>) -> Optio
     let (id, icon, tooltip, command) = match section {
         SidebarSection::Sessions | SidebarSection::Shells => return None,
         SidebarSection::Agents => ("side-agent", IconName::Plus, "Launch an agent", "agent.launch"),
-        SidebarSection::Hosts => ("side-ssh", IconName::Plus, "Connect to a host", "ssh.connect"),
+        SidebarSection::Hosts => ("side-ssh", IconName::Plus, "Add a host", "ssh.add_host"),
         SidebarSection::Multiplexer => ("side-mux", IconName::Ellipsis, "Manage sessions", "mux.manage"),
         SidebarSection::Recent => ("side-hist", IconName::Ellipsis, "Browse history", "session.history"),
     };
@@ -372,9 +372,7 @@ fn empty_hint(section: SidebarSection, cx: &mut Context<Workspace>) -> Option<An
         SidebarSection::Agents => {
             ("No agents installed.", Some(hint_button("hint-agents", "Install an agent", "agent.launch", cx)))
         }
-        SidebarSection::Hosts => {
-            ("No SSH hosts yet.", Some(hint_button("hint-ssh", "Add a host", "settings.edit_file", cx)))
-        }
+        SidebarSection::Hosts => ("No SSH hosts yet.", Some(hint_button("hint-ssh", "Add a host", "ssh.add_host", cx))),
         // WSL is not polled; its sessions are listed when the manager opens.
         SidebarSection::Multiplexer if cx.global::<AppState>().local_mux().target.poll_interval(true).is_none() => (
             "Sessions are listed when you open the manager.",

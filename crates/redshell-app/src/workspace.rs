@@ -23,6 +23,7 @@ use crate::closing::{KILL_STOPS_PROGRAMS, Kept, Work};
 use crate::commands::{COMMANDS, CommandTarget, key_for, keymap, register_actions};
 use crate::confirm::{ConfirmAction, ConfirmDialog, ConfirmEvent, HistoryList};
 use crate::editor::{self, is_shell};
+use crate::host_editor::{HostEditor, HostEditorEvent};
 use crate::mux_listings;
 use crate::mux_view::{MuxEvent, MuxManager};
 use crate::panes::{Axis, PaneNode, divider_positions};
@@ -31,6 +32,7 @@ use crate::plugins_view::PluginList;
 use crate::restore::{self, PaneStep, RestoreStep, TabLayout};
 use crate::search::{SearchEvent, SessionSearch, human_bytes};
 use crate::settings_view::{SettingsEvent, SettingsView};
+use crate::ssh_hosts::{self, HostBook, Source};
 use crate::state::{AppState, Surfaces, after_settings_change, apply_theme, update_settings};
 use crate::terminal_view::{LaunchRequest, TerminalView, TerminalViewEvent};
 use crate::update::{self, Updater};
@@ -110,6 +112,7 @@ enum Overlay {
     Mux(Entity<MuxManager>),
     Rename(Entity<TextInput>, usize),
     Plugins(Entity<PluginList>),
+    HostEditor(Entity<HostEditor>),
 }
 
 pub struct Workspace {
@@ -352,6 +355,7 @@ impl Workspace {
             Some(Overlay::Mux(m)) => m.focus_handle(cx),
             Some(Overlay::Rename(input, _)) => input.focus_handle(cx),
             Some(Overlay::Plugins(p)) => p.focus_handle(cx),
+            Some(Overlay::HostEditor(e)) => e.focus_handle(cx),
             None => match self.active_view() {
                 Some(v) => v.focus_handle(cx),
                 None => return,
@@ -721,11 +725,15 @@ impl Workspace {
             this.close_overlay(window, cx);
             match ev {
                 ConfirmEvent::Confirmed(action) => this.on_confirmed(action.clone(), window, cx),
-                ConfirmEvent::Cancelled => {
-                    if let ConfirmAction::DeleteSession { reopen, session } = &action {
-                        this.reopen_history(reopen.clone(), Some(*session), window, cx);
+                ConfirmEvent::Cancelled => match &action {
+                    ConfirmAction::DeleteSession { reopen, session } => {
+                        this.reopen_history(reopen.clone(), Some(*session), window, cx)
                     }
-                }
+                    ConfirmAction::DeleteHost { name, from_editor: true } => {
+                        this.open_host_editor(Some(name), window, cx)
+                    }
+                    _ => {}
+                },
             }
         });
         self.set_overlay(Overlay::Confirm(dialog), Some(sub), cx);
@@ -791,6 +799,7 @@ impl Workspace {
                 }
             }
             ConfirmAction::KillMux { target, session } => self.kill_mux_session(target, session, cx),
+            ConfirmAction::DeleteHost { name, .. } => ssh_hosts::delete(cx, &name),
         }
     }
 
@@ -1181,6 +1190,10 @@ impl Workspace {
                         if let Some(p) = cx.global::<AppState>().find_profile(&id) {
                             self.open_profile(p, window, cx);
                         }
+                    }
+                    PickerKind::EditHost => {
+                        let name = cx.global::<AppState>().find_profile(&id).map(|p| p.name);
+                        self.open_host_editor(name.as_deref(), window, cx);
                     }
                     PickerKind::Themes => update_settings(cx, |s| s.appearance.theme = id),
                     PickerKind::Snippets => {
@@ -1727,6 +1740,8 @@ impl CommandTarget for Workspace {
                 cx,
             ),
             "ssh.connect" => self.open_profile_picker(Some(LaunchKind::Ssh), "SSH hosts", "Connect to…", window, cx),
+            "ssh.add_host" => self.open_host_editor(None, window, cx),
+            "ssh.edit_host" => self.open_host_picker(PickerKind::EditHost, window, cx),
             "theme.select" => self.open_theme_picker(window, cx),
             "theme.import_clipboard" => self.import_theme_from_clipboard(cx),
             "snippet.insert" => self.open_snippet_picker(window, cx),
@@ -1868,6 +1883,7 @@ impl Render for Workspace {
             Some(Overlay::Settings(s)) => Some(s.clone().into_any_element()),
             Some(Overlay::Mux(m)) => Some(m.clone().into_any_element()),
             Some(Overlay::Plugins(p)) => Some(p.clone().into_any_element()),
+            Some(Overlay::HostEditor(e)) => Some(e.clone().into_any_element()),
             Some(Overlay::Rename(input, _)) => {
                 let this = cx.entity().downgrade();
                 Some(
