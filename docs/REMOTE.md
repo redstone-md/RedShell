@@ -15,7 +15,9 @@ cargo build --release -p redshell-server
 
 The PWA is embedded in the binary at build time from `web/dist`. Build it first with
 `npm ci && npm run build` in `web/`; without it the server serves a page that says so, and the
-API works as usual.
+API works as usual. When `web/dist` appears after the server was built, run
+`cargo clean -p redshell-server` once so the next build embeds it; later PWA builds are picked
+up by themselves.
 
 On the first start there is no account, and the server logs a one-time setup link that is valid
 for 30 minutes:
@@ -286,4 +288,8 @@ The server pings every 30 seconds; a revoked credential's socket is closed with 
 
 An idle server does no work: there are no timers while nothing happens, besides a WebSocket
 ping every 30 seconds per connected client. Each session costs a PTY reader thread and a small
-event thread. Output to a client is queued at most 32 chunks deep on each side of the socket.
+event thread, plus its scrollback. Output to a client is queued at most 32 chunks deep on each
+side of the socket. Measured on Linux x86_64 (release build): 8.8 MB resident at start, most of
+it the binary's own pages, 11.5 MB with five idle shell sessions, and no CPU time at all over
+15 idle seconds. Each password check briefly takes 19 MiB for Argon2, which goes back to the OS
+afterwards.
