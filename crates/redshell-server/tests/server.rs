@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use futures_util::{SinkExt as _, StreamExt as _};
 use redshell_protocol::{ClientMessage, ServerMessage, SessionInfo, frame, unframe};
+use redshell_server::connections::Limits;
 use redshell_server::{RunningServer, ServerConfig};
 use reqwest::StatusCode;
 use reqwest::header::{HeaderMap, HeaderValue};
@@ -40,6 +41,11 @@ impl Harness {
     }
 
     async fn start_with(server: &str, extra: &str) -> Self {
+        Self::start_tuned(server, extra, |_| {}).await
+    }
+
+    /// Like [`Self::start_with`], with the loaded configuration changed by `tune`.
+    async fn start_tuned(server: &str, extra: &str, tune: impl FnOnce(&mut ServerConfig)) -> Self {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let dir = tempfile::tempdir().unwrap();
         let config = format!(
@@ -47,7 +53,9 @@ impl Harness {
              [terminal]\nshell = \"/bin/sh\"\nshell_integration = false\n{extra}"
         );
         std::fs::write(dir.path().join("config.toml"), config).unwrap();
-        let server = RunningServer::start(ServerConfig::load(dir.path()).unwrap()).await.unwrap();
+        let mut config = ServerConfig::load(dir.path()).unwrap();
+        tune(&mut config);
+        let server = RunningServer::start(config).await.unwrap();
         Self { dir, server, http: client() }
     }
 
@@ -344,6 +352,51 @@ async fn static_pages_carry_security_headers() {
     let api = h.http.get(h.url("/api/nope")).send().await.unwrap();
     assert_eq!(api.status(), StatusCode::NOT_FOUND);
     assert_eq!(api.json::<Value>().await.unwrap()["code"], "not_found");
+}
+
+#[tokio::test]
+async fn slow_idle_and_surplus_connections_are_closed() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::net::TcpStream;
+
+    let limits = Limits { max_connections: 3, request_timeout: Duration::from_secs(1), ..Limits::default() };
+    let h = Harness::start_tuned("listen = \"127.0.0.1:0\"", "", |c| c.limits = limits).await;
+    let addr = h.server.addr;
+    /// How long until the server closes `stream`, reading whatever it sends.
+    async fn closed_after(stream: &mut TcpStream) -> Duration {
+        let start = std::time::Instant::now();
+        let mut buf = [0u8; 4096];
+        loop {
+            match tokio::time::timeout(Duration::from_secs(5), stream.read(&mut buf)).await {
+                Ok(Ok(0) | Err(_)) => return start.elapsed(),
+                Ok(Ok(_)) => {}
+                Err(_) => panic!("still open after 5 s"),
+            }
+        }
+    }
+
+    // Headers that never end (slowloris).
+    let mut slow = TcpStream::connect(addr).await.unwrap();
+    slow.write_all(b"GET /api/auth/info HTTP/1.1\r\nHost: x\r\nX-Slow: ").await.unwrap();
+    assert!(closed_after(&mut slow).await < Duration::from_secs(3));
+    // A kept-alive connection that goes quiet after its request.
+    let mut idle = TcpStream::connect(addr).await.unwrap();
+    idle.write_all(b"GET /api/auth/info HTTP/1.1\r\nHost: x\r\n\r\n").await.unwrap();
+    assert!(closed_after(&mut idle).await < Duration::from_secs(3));
+
+    // Three silent connections take every place: a fourth is closed at once.
+    let mut silent = Vec::new();
+    for _ in 0..3 {
+        silent.push(TcpStream::connect(addr).await.unwrap());
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let mut surplus = TcpStream::connect(addr).await.unwrap();
+    assert!(closed_after(&mut surplus).await < Duration::from_millis(500));
+    for mut stream in silent {
+        closed_after(&mut stream).await;
+    }
+    let info = h.http.get(h.url("/api/auth/info")).send().await.unwrap();
+    assert_eq!(info.status(), StatusCode::OK, "their places are free again");
 }
 
 /// A browser with a software passkey, standing in for the user's phone.

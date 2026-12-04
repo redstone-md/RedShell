@@ -22,6 +22,7 @@ mod auth;
 mod bus;
 pub mod cli;
 pub mod config;
+pub mod connections;
 mod hosts;
 mod push;
 mod sessions;
@@ -33,12 +34,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context as _;
+use axum_server::tls_rustls::{RustlsAcceptor, RustlsConfig};
 
 use crate::agents::Approvals;
 use crate::auth::Auth;
 use crate::bus::Bus;
 use crate::config::LiveSettings;
 pub use crate::config::ServerConfig;
+use crate::connections::{ConnectionLimit, Limits};
 use crate::push::Push;
 use crate::sessions::{Ctx, Sessions};
 use crate::store::Store;
@@ -58,6 +61,14 @@ pub(crate) fn truncate(text: &str, chars: usize) -> String {
         Some((at, _)) => format!("{}…", &text[..at]),
         None => text.to_owned(),
     }
+}
+
+/// `server` with the request timeouts of `limits`: hyper's own header
+/// timeout (axum-server turns it off), and one for the first request, which
+/// also covers a connection that never says which protocol it speaks.
+fn limited(mut server: axum_server::Server<SocketAddr>, limits: &Limits) -> axum_server::Server<SocketAddr> {
+    server.http_builder().http1().header_read_timeout(limits.request_timeout);
+    server.first_request_timeout(limits.request_timeout)
 }
 
 /// A started server.
@@ -122,18 +133,18 @@ impl RunningServer {
         let app = Arc::new(AppState { config: config.clone(), auth, sessions, store, bus, push });
         let make_service = web::router(app.clone()).into_make_service_with_connect_info::<SocketAddr>();
         let handle = axum_server::Handle::new();
+        let limits = config.limits;
+        let server = limited(axum_server::from_tcp(listener)?, &limits).handle(handle.clone());
+        let counted = ConnectionLimit::new(limits.max_connections);
         let serving = match &config.tls {
             Some(tls) => {
-                let rustls = axum_server::tls_rustls::RustlsConfig::from_pem_file(&tls.cert, &tls.key)
+                let rustls = RustlsConfig::from_pem_file(&tls.cert, &tls.key)
                     .await
                     .with_context(|| format!("loading {} and {}", tls.cert.display(), tls.key.display()))?;
-                let server = axum_server::tls_rustls::from_tcp_rustls(listener, rustls)?.handle(handle.clone());
-                tokio::spawn(server.serve(make_service))
+                let tls = RustlsAcceptor::new(rustls).handshake_timeout(limits.handshake_timeout).acceptor(counted);
+                tokio::spawn(server.acceptor(tls).serve(make_service))
             }
-            None => {
-                let server = axum_server::from_tcp(listener)?.handle(handle.clone());
-                tokio::spawn(server.serve(make_service))
-            }
+            None => tokio::spawn(server.acceptor(counted).serve(make_service)),
         };
         let scheme = if config.tls.is_some() { "https" } else { "http" };
         log::info!("redshell-server {} listening on {scheme}://{addr}", env!("CARGO_PKG_VERSION"));

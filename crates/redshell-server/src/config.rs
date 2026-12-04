@@ -51,6 +51,8 @@ pub struct ServerConfig {
     pub tls: Option<TlsFiles>,
     pub trusted_proxies: Vec<IpAddr>,
     pub approval_timeout: Duration,
+    /// Connection limits of the public listener (not in `config.toml`).
+    pub limits: crate::connections::Limits,
 }
 
 impl ServerConfig {
@@ -105,6 +107,7 @@ impl ServerConfig {
             tls,
             trusted_proxies,
             approval_timeout: Duration::from_secs(s.approval_timeout_secs.max(1)),
+            limits: Default::default(),
             settings,
         })
     }
