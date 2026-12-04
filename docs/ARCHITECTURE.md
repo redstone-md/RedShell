@@ -82,7 +82,8 @@ need.
   server and its tokens in the keychain; `remote_tabs` turns sessions into tabs and sidebar rows.
 * **`PaneNode<L>`** (`panes.rs`): the split layout of a tab, generic over its leaf so splitting,
   closing and divider dragging are plain, unit-tested data operations. Each split keeps one size
-  ratio per child, and a tree of session ids is what `open_tabs` saves as a tab's layout.
+  ratio per child, and a tree of session ids with its ratios is what `open_tabs` saves as a tab's
+  layout.
 * **`ActiveTheme`** (ui): a GPUI global. Components read shadcn tokens from it and never use
   hard-coded colours.
 * **`Icon` / `IconName`** (ui): a small Lucide SVG set compiled into the binary and served to
