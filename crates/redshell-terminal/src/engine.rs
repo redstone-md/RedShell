@@ -23,6 +23,7 @@ use crate::input::{InputModes, encode_paste};
 use crate::links::{self, Link};
 use crate::mouse::{MouseProtocol, MouseReport};
 use crate::output::{OutputParser, Parsed, prompt_lines, row_text};
+use crate::replay::{Replay, build_replay};
 use crate::search::{self, SearchDirection, SearchQuery, SearchStatus};
 use crate::snapshot::{Snapshot, SnapshotOptions, build_snapshot};
 
@@ -172,6 +173,8 @@ struct Shared {
     /// Answer terminal queries (DA, colour and size reports). Off for
     /// external terminals whose far end (tmux) answers them itself.
     answers_queries: AtomicBool,
+    /// Window title (OSC 0/2), which alacritty keeps to itself.
+    title: RwLock<Option<String>>,
 }
 
 impl Shared {
@@ -211,9 +214,11 @@ impl EventListener for Listener {
             VtEvent::PtyWrite(text) => shared.reply(text.as_bytes()),
             VtEvent::Title(title) => {
                 shared.observe(|o| o.on_title(&title));
+                *shared.title.write() = Some(title.clone());
                 let _ = shared.events.send(TerminalEvent::Title(title));
             }
             VtEvent::ResetTitle => {
+                *shared.title.write() = None;
                 let _ = shared.events.send(TerminalEvent::ResetTitle);
             }
             VtEvent::Bell => {
@@ -308,6 +313,7 @@ impl Terminal {
             integrated: AtomicBool::new(false),
             bytes_out: AtomicU64::new(0),
             answers_queries: AtomicBool::new(true),
+            title: RwLock::new(None),
         });
         let config = TermConfig {
             scrolling_history: opts.scrollback,
@@ -544,6 +550,31 @@ impl Terminal {
         let palette = *self.shared.palette.read();
         let mut search = self.search.lock();
         build_snapshot(&self.term.lock(), &palette, opts, search.as_mut())
+    }
+
+    /// The screen, up to `scrollback` lines of history and the modes, as
+    /// bytes that redraw them in a fresh terminal (see [`Replay`]).
+    pub fn replay(&self, scrollback: usize) -> Replay {
+        let term = self.term.lock();
+        let offset = self.shared.bytes_out.load(Ordering::Acquire);
+        build_replay(&term, self.shared.title.read().as_deref(), scrollback, offset)
+    }
+
+    /// The window title the program set, if any.
+    pub fn title(&self) -> Option<String> {
+        self.shared.title.read().clone()
+    }
+
+    /// The last line on screen, up to the cursor, that holds text.
+    pub fn last_line(&self) -> Option<String> {
+        let term = self.term.lock();
+        let cursor = term.grid().cursor.point.line;
+        (0..=cursor.0).rev().map(|l| Self::line_text(&term, Line(l))).find(|text| !text.trim().is_empty())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_term<R>(&self, f: impl FnOnce(&Term<Listener>) -> R) -> R {
+        f(&self.term.lock())
     }
 
     // ----- find -------------------------------------------------------------
@@ -801,6 +832,9 @@ impl Terminal {
         }
     }
 
+    /// Output bytes read from the program so far. The count moves together
+    /// with the grid, so it marks where a [`Replay`] leaves off: output
+    /// reported to the observer ends at this offset after each chunk.
     pub fn bytes_received(&self) -> u64 {
         self.shared.bytes_out.load(Ordering::Relaxed)
     }
@@ -858,8 +892,8 @@ fn io_loop(mut reader: Box<dyn Read + Send>, term: &FairMutex<Term<Listener>>, s
             Err(_) => break,
         };
         let chunk = &buf[..n];
-        shared.bytes_out.fetch_add(n as u64, Ordering::Relaxed);
-        parser.advance(&mut *term.lock(), chunk, |event| match event {
+        let mut grid = term.lock();
+        parser.advance(&mut grid, chunk, |event| match event {
             Parsed::Cwd(cwd) => {
                 shared.observe(|o| o.on_cwd(&cwd));
                 let _ = shared.events.send(TerminalEvent::Cwd(cwd));
@@ -871,6 +905,9 @@ fn io_loop(mut reader: Box<dyn Read + Send>, term: &FairMutex<Term<Listener>>, s
             }
             Parsed::Notify { title, body } => shared.observe(|o| o.on_notification(title.as_deref(), &body)),
         });
+        // Counted under the lock, so a replay's offset matches its grid.
+        shared.bytes_out.fetch_add(n as u64, Ordering::Release);
+        drop(grid);
         shared.observe(|o| o.on_output(chunk));
         shared.wake();
     }
@@ -1189,6 +1226,7 @@ mod tests {
         let t = Terminal::spawn(&spec, TerminalOptions { observer: Some(Box::new(alerts.clone())), ..opts() }).unwrap();
         wait_for(&t, |ev| matches!(ev, TerminalEvent::Exited(_)));
         assert_eq!(*alerts.0.lock(), ["Some(\"Agent\"): Done", "bell"]);
+        assert_eq!(t.replay(0).offset, t.bytes_received());
     }
 
     #[cfg(unix)]

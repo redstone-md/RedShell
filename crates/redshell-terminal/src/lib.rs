@@ -14,6 +14,8 @@
 //! * [`osc`] picks up shell integration marks (OSC 7 / OSC 9;9 / OSC 133);
 //!   prompt positions are kept in the grid for prompt-to-prompt navigation.
 //!   Notifications (OSC 9 / OSC 777) and the bell go to the observer.
+//! * [`replay`] serializes the screen and its modes as ANSI, for a client
+//!   joining a running session.
 
 pub mod engine;
 mod exit_status;
@@ -24,6 +26,7 @@ pub mod osc;
 mod output;
 #[cfg(any(windows, test))]
 mod process_tree;
+pub mod replay;
 pub mod search;
 mod selection_guard;
 pub mod snapshot;
@@ -32,6 +35,7 @@ pub use engine::{ExternalFeed, ExternalIo, GridSize, Terminal, TerminalEvent, Te
 pub use input::{InputModes, KeyMods, encode_key, encode_paste};
 pub use links::Link;
 pub use mouse::{MouseAction, MouseButton, MouseEncoding, MouseProtocol, MouseReport, MouseTracking};
+pub use replay::{Replay, ScreenModes};
 pub use search::{SearchDirection, SearchQuery, SearchStatus};
 pub use snapshot::{BgSpan, CursorShape, CursorState, MatchSpan, Segment, Snapshot, SnapshotOptions};
 
