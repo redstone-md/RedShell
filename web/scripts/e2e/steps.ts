@@ -179,7 +179,7 @@ export const STEPS: Step[] = [
     },
   },
   {
-    name: "a device is paired by typing its code, and collects its token",
+    name: "a device is paired by typing its code, confirmed with a passkey, and collects its token",
     run: async ({ page, server, shoot }) => {
       const started = await server.as().post<PairStarted>("/api/pair", { device_name: "Workstation", platform: "Linux" });
       await page.goto(`${server.url}/pair`);
@@ -190,7 +190,10 @@ export const STEPS: Step[] = [
       // The browser and curl share an address, so the request isn't from another network.
       if (await page.getByText(/different network/).isVisible()) throw new Error("a pairing from this address is flagged as from elsewhere");
       await shoot("pair-dark");
+      // Approving needs a recent re-authentication: the passkey gives it, and the approval goes on.
+      server.expireReauth();
       await page.getByRole("button", { name: "Approve" }).click();
+      await confirmIdentity(page).getByRole("button", { name: "Use a passkey" }).click();
       await visible(page.getByText("Workstation is paired"));
 
       const status = await server.as(started.poll_secret).get<PairStatus>(`/api/pair/${started.id}`);
