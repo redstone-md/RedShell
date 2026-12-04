@@ -51,6 +51,32 @@ const shots: Shot[] = [
     },
   },
   { name: "signin-unreachable-dark", path: "/signin?mock=unreachable", wait: 1200 },
+  { name: "signin-passkeys-off-dark", path: "/signin?mock=passkeys-off" },
+  {
+    name: "passkeys-off-dark",
+    path: "/signin?mock=passkeys-off",
+    act: async (page) => {
+      await page.getByLabel("Username").fill("andy");
+      await page.getByLabel("Password", { exact: true }).fill("a long password");
+      await page.getByRole("button", { name: "Sign in", exact: true }).click();
+      // The mock keeps its state for the page load only: move inside the app.
+      await page.getByRole("link", { name: "Settings" }).click();
+      await page.getByRole("link", { name: /Passkeys/ }).click();
+      await page.waitForTimeout(600);
+    },
+  },
+  {
+    name: "signin-passkey-required-dark",
+    path: "/settings?mock=passkey-only",
+    act: async (page) => {
+      await page.getByRole("button", { name: "Sign out" }).click();
+      await page.getByRole("dialog").getByRole("button", { name: "Sign out" }).click();
+      await page.getByLabel("Username").fill("andy");
+      await page.getByLabel("Password", { exact: true }).fill("a long password");
+      await page.getByRole("button", { name: "Sign in", exact: true }).click();
+      await page.getByText("signs in with a passkey").waitFor();
+    },
+  },
   ...both({ name: "setup", path: "/setup?mock=setup&code=demo" }),
   { name: "setup-expired-dark", path: "/setup?mock=setup-expired&code=old" },
   {
@@ -121,9 +147,26 @@ const shots: Shot[] = [
   { name: "passkeys-dark", path: "/settings/passkeys?mock" },
   { name: "devices-dark", path: "/settings/devices?mock" },
   { name: "notifications-dark", path: "/settings/notifications?mock" },
+  { name: "notifications-on-dark", path: "/settings/notifications?mock=push-on" },
   { name: "password-light", path: "/settings/password?mock", scheme: "light" },
   ...both({ name: "hosts", path: "/hosts?mock" }),
   { name: "host-detail-dark", path: "/hosts/prod-api?mock" },
+  {
+    name: "host-forwards-dark",
+    path: "/hosts/prod-api?mock",
+    act: async (page) => {
+      await page.getByRole("heading", { name: "Port forwards" }).scrollIntoViewIfNeeded();
+      await page.waitForTimeout(300);
+    },
+  },
+  {
+    name: "host-forward-dialog-dark",
+    path: "/hosts/prod-api?mock",
+    act: async (page) => {
+      await page.getByRole("button", { name: /Postgres/ }).click();
+      await page.waitForTimeout(500);
+    },
+  },
   { name: "wide-session-dark", path: "/s/aurora?mock", wide: true, wait: 1600 },
   { name: "wide-session-light", path: "/s/aurora-web?mock", wide: true, scheme: "light", wait: 1600 },
   { name: "wide-settings-dark", path: "/settings?mock", wide: true },
