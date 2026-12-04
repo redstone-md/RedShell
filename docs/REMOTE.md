@@ -38,7 +38,7 @@ Everything the server keeps lives in its config directory (`--config <dir>`, or
 | Path | What |
 |---|---|
 | `config.toml` | The desktop's configuration format with an extra `[server]` section. |
-| `server.sqlite3` | Accounts, passkeys, sign-ins, the audit log and which sessions ran. |
+| `server.sqlite3` | Accounts, passkeys, sign-ins, push subscriptions and the VAPID key, the audit log and which sessions ran. |
 | `run/` | Files that only live while the server runs, such as agent hook settings. |
 | `shell-integration/` | The scripts that report a shell's folder and prompts. |
 
@@ -221,6 +221,26 @@ until passkey-only is turned off: a user cannot lock themselves out by accident.
 lost every passkey gets their password back with `redshell-server user reset-passkeys <name>`
 on the server, which removes their passkeys and turns passkey-only off.
 
+## Notifications
+
+The PWA can be told about a session while it is closed, through Web Push: when an agent asks
+for approval or waits for input, when it finishes its turn, when a program exits with an error,
+and when a program raises a notification (OSC 9 / 777). Each browser chooses which of these it
+gets. Nobody is sent a message about a session they typed into, from any device, in the last
+30 seconds: they are looking at it. A message carries a short title and body, the session, and
+a link to it (`/s/<id>`); a newer one about the same session replaces the older notification.
+
+The server makes its VAPID key on the first start and keeps it in its database. Messages are
+encrypted for the browser (RFC 8291) in pure Rust, so nothing about them needs OpenSSL. Push
+works in a secure context only, so like passkeys it needs `public_url` over `https`; on iPhone
+the PWA has to be added to the home screen first. A subscription belongs to its browser session
+and goes when that signs out; one its push service no longer knows is dropped.
+
+A push endpoint comes from the browser, so the server treats it as input: it posts only to
+`https` on port 443, to a host name that resolves to public addresses only (never loopback,
+private, link-local, CGNAT or tailnet addresses, checked again on every send), with redirects
+and proxies off.
+
 ## Pairing a desktop
 
 The desktop can sign in with a name and password, or be approved from a browser that is signed
@@ -331,6 +351,12 @@ break an older client.
 | `GET /api/pair/{id}` | with `Authorization: Bearer <poll_secret>` → `PairStatus` (open) |
 | `GET /api/pair/{code}` | → `PairingInfo`: the waiting request a typed code names |
 | `POST /api/pair/{code}/approve`, `/reject` | → `PairingInfo` |
+| `GET /api/push/key` | → `PushKey`: the VAPID key to subscribe with |
+| `GET /api/push/subscriptions` | → `PushSubscriptionInfo[]`: the user's subscriptions |
+| `POST /api/push/subscriptions` | `PushSubscribeRequest` → `{}`: subscribes this browser |
+| `PUT /api/push/subscriptions` | `PushEventsRequest` → `{}`: what a subscription is sent |
+| `DELETE /api/push/subscriptions` | `PushEndpoint` → `{}` |
+| `POST /api/push/test` | `PushEndpoint` → `{}` once the push service took a test message |
 | `GET /api/hosts` | → `SshHost[]`: saved hosts (`origin: "redshell"`), then those only in `~/.ssh/config` (`"ssh_config"`) |
 | `POST /api/hosts` | `SshHost` → `SshHost` (201) |
 | `PUT /api/hosts/{name}` | `SshHost` → `SshHost`: saves over `name`, renaming it if the body says so |

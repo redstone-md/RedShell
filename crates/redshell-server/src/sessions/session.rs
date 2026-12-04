@@ -7,6 +7,7 @@
 //! terminal's events and writes input, so a program that stops reading its
 //! input never blocks an async worker.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Weak};
@@ -22,7 +23,7 @@ use super::Ctx;
 use super::launch::Launch;
 use super::output::{Feed, OutputHub};
 use crate::bus::BusEvent;
-use crate::now_ms;
+use crate::{now_ms, truncate};
 
 /// Lines of history a joining client gets.
 pub const REPLAY_SCROLLBACK: usize = 2_000;
@@ -80,6 +81,8 @@ pub struct Session {
     activity: Arc<Activity>,
     input: Sender<Vec<u8>>,
     state: Mutex<State>,
+    /// When each user last typed here, so they are not pushed about it.
+    typists: Mutex<HashMap<i64, Instant>>,
     hook: Option<AgentHook>,
     ctx: Arc<Ctx>,
 }
@@ -132,6 +135,7 @@ impl Session {
             activity,
             input,
             state: Mutex::new(State { agent_state, ..Default::default() }),
+            typists: Mutex::new(HashMap::new()),
             hook,
             ctx,
         });
@@ -209,9 +213,10 @@ impl Session {
         }
     }
 
-    /// Input from a client, which takes over the size (tmux's
+    /// Input from a client of `user`, which takes over the size (tmux's
     /// `window-size latest`). `false` when the program is not keeping up.
-    pub fn input(&self, client: u64, (cols, rows): (u16, u16), bytes: Vec<u8>) -> bool {
+    pub fn input(&self, client: u64, user: i64, (cols, rows): (u16, u16), bytes: Vec<u8>) -> bool {
+        self.typists.lock().insert(user, Instant::now());
         let submits = bytes.contains(&b'\r');
         {
             let mut state = self.state.lock();
@@ -275,6 +280,11 @@ impl Session {
         if changed {
             self.changed();
         }
+    }
+
+    /// Whether `user` typed here within `within`.
+    pub fn typed_recently(&self, user: i64, within: Duration) -> bool {
+        self.typists.lock().get(&user).is_some_and(|at| at.elapsed() < within)
     }
 
     /// Whether `token` is this session's hook token.
@@ -344,13 +354,6 @@ impl Drop for Session {
 
 fn grid(cols: u16, rows: u16) -> GridSize {
     GridSize { cols, rows, ..GridSize::default() }
-}
-
-fn truncate(text: &str, chars: usize) -> String {
-    match text.char_indices().nth(chars) {
-        Some((at, _)) => format!("{}…", &text[..at]),
-        None => text.to_owned(),
-    }
 }
 
 /// Drains the terminal's events and writes input, until the session is gone.

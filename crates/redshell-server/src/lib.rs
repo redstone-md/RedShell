@@ -11,6 +11,7 @@
 //! * `agents` – Claude Code and Codex hooks on a loopback listener, and
 //!   the approvals they hold open.
 //! * `hosts` – the SSH hosts the hosts API edits in `config.toml`.
+//! * `push` – Web Push to subscribed browsers when a session wants attention.
 //! * `web` – the REST API, the WebSocket and the embedded PWA.
 //!
 //! The wire types live in `redshell-protocol`; `docs/REMOTE.md` describes
@@ -22,6 +23,7 @@ mod bus;
 pub mod cli;
 pub mod config;
 mod hosts;
+mod push;
 mod sessions;
 mod store;
 mod web;
@@ -37,6 +39,7 @@ use crate::auth::Auth;
 use crate::bus::Bus;
 use crate::config::LiveSettings;
 pub use crate::config::ServerConfig;
+use crate::push::Push;
 use crate::sessions::{Ctx, Sessions};
 use crate::store::Store;
 use crate::web::AppState;
@@ -49,6 +52,14 @@ pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
 }
 
+/// `text` cut to `chars` characters, with an ellipsis when it was longer.
+pub(crate) fn truncate(text: &str, chars: usize) -> String {
+    match text.char_indices().nth(chars) {
+        Some((at, _)) => format!("{}…", &text[..at]),
+        None => text.to_owned(),
+    }
+}
+
 /// A started server.
 pub struct RunningServer {
     /// Where the public listener is bound.
@@ -59,6 +70,7 @@ pub struct RunningServer {
     handle: axum_server::Handle<SocketAddr>,
     serving: Option<tokio::task::JoinHandle<std::io::Result<()>>>,
     hooks: tokio::task::JoinHandle<()>,
+    pushing: tokio::task::JoinHandle<()>,
 }
 
 impl RunningServer {
@@ -105,7 +117,9 @@ impl RunningServer {
         let addr = listener.local_addr()?;
         let auth = Auth::new(store.clone(), bus.clone(), config.base_url(addr), config.public_origin.as_deref());
         auth.announce_setup()?;
-        let app = Arc::new(AppState { config: config.clone(), auth, sessions, store, bus });
+        let push = Arc::new(Push::new(store.clone(), config.public_origin.as_deref())?);
+        let pushing = push.clone().spawn(&bus, sessions.clone());
+        let app = Arc::new(AppState { config: config.clone(), auth, sessions, store, bus, push });
         let make_service = web::router(app.clone()).into_make_service_with_connect_info::<SocketAddr>();
         let handle = axum_server::Handle::new();
         let serving = match &config.tls {
@@ -123,7 +137,7 @@ impl RunningServer {
         };
         let scheme = if config.tls.is_some() { "https" } else { "http" };
         log::info!("redshell-server {} listening on {scheme}://{addr}", env!("CARGO_PKG_VERSION"));
-        Ok(Self { addr, hook_addr, app, handle, serving: Some(serving), hooks })
+        Ok(Self { addr, hook_addr, app, handle, serving: Some(serving), hooks, pushing })
     }
 
     /// The setup link while no account exists.
@@ -144,6 +158,7 @@ impl RunningServer {
         self.handle.graceful_shutdown(Some(Duration::from_secs(2)));
         self.app.sessions.shutdown();
         self.hooks.abort();
+        self.pushing.abort();
         if let Some(serving) = self.serving {
             let _ = serving.await;
         }

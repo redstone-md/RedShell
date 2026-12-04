@@ -491,6 +491,61 @@ async fn desktops_pair_with_a_code_typed_in_a_signed_in_browser() {
 }
 
 #[tokio::test]
+async fn browsers_subscribe_to_push_and_choose_events() {
+    let h = Harness::start("").await;
+    let cookie = format!("__Host-redshell-session={}", h.setup().await);
+    let key: Value =
+        h.http.get(h.url("/api/push/key")).header("cookie", &cookie).send().await.unwrap().json().await.unwrap();
+    assert_eq!(key["vapid_public_key"].as_str().unwrap().len(), 87, "an uncompressed P-256 point");
+    let call = |method: reqwest::Method, path: &str, body: Value| {
+        h.http.request(method, h.url(path)).header("cookie", &cookie).header("origin", h.origin()).json(&body).send()
+    };
+    // A browser's subscription, never posted to here: .invalid names resolve nowhere.
+    let endpoint = "https://push.example.invalid/send/abc";
+    let p256dh = "BLn9b-VR0ca83knDNZ32dCHGyjJp-1riX9ZTN40MqV8K_LpQmLqxC_DoHvqvFXO_nGdAB4W9dogZb_sM-uV4JbY";
+    let subscription = |endpoint: &str| json!({"endpoint": endpoint, "expirationTime": null, "keys": {"p256dh": p256dh, "auth": "_ordMnz7uTCmrpBTeUV4Bw"}});
+    let res = call(reqwest::Method::POST, "/api/push/subscriptions", subscription(endpoint)).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK, "{}", res.text().await.unwrap());
+    let private =
+        call(reqwest::Method::POST, "/api/push/subscriptions", subscription("https://10.0.0.1/x")).await.unwrap();
+    assert_eq!(private.status(), StatusCode::BAD_REQUEST);
+    let plain = call(reqwest::Method::POST, "/api/push/subscriptions", subscription("http://push.example.com/x"))
+        .await
+        .unwrap();
+    assert_eq!(plain.status(), StatusCode::BAD_REQUEST);
+    let token = h.device_token().await;
+    let device = h
+        .http
+        .post(h.url("/api/push/subscriptions"))
+        .bearer_auth(&token)
+        .json(&subscription(endpoint))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(device.status(), StatusCode::BAD_REQUEST, "for browsers only");
+
+    let list: Value =
+        call(reqwest::Method::GET, "/api/push/subscriptions", json!(null)).await.unwrap().json().await.unwrap();
+    assert_eq!((list[0]["endpoint"].as_str(), list[0]["current"].as_bool()), (Some(endpoint), Some(true)));
+    assert_eq!(list[0]["events"].as_array().unwrap().len(), 5, "everything by default");
+    let events = json!({"endpoint": endpoint, "events": ["approval_requested", "failed"]});
+    assert_eq!(call(reqwest::Method::PUT, "/api/push/subscriptions", events).await.unwrap().status(), StatusCode::OK);
+    let list: Value =
+        call(reqwest::Method::GET, "/api/push/subscriptions", json!(null)).await.unwrap().json().await.unwrap();
+    assert_eq!(list[0]["events"], json!(["approval_requested", "failed"]));
+
+    let gone = json!({"endpoint": endpoint});
+    assert_eq!(
+        call(reqwest::Method::DELETE, "/api/push/subscriptions", gone.clone()).await.unwrap().status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        call(reqwest::Method::DELETE, "/api/push/subscriptions", gone).await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
 async fn hosts_are_saved_in_the_config_and_offered_at_once() {
     let h = Harness::start("").await;
     h.setup().await;

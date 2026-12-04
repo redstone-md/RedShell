@@ -10,6 +10,7 @@ mod guard;
 mod hosts;
 mod pairing;
 mod passkeys;
+mod push;
 mod sessions;
 mod ws;
 
@@ -22,6 +23,7 @@ use axum::routing::{delete, get, patch, post, put};
 use crate::auth::Auth;
 use crate::bus::Bus;
 use crate::config::ServerConfig;
+use crate::push::Push;
 use crate::sessions::Sessions;
 use crate::store::Store;
 use error::Failure;
@@ -35,6 +37,7 @@ pub struct AppState {
     pub sessions: Arc<Sessions>,
     pub store: Arc<Store>,
     pub bus: Bus,
+    pub push: Arc<Push>,
 }
 
 pub type Shared = Arc<AppState>;
@@ -71,6 +74,12 @@ pub fn router(app: Shared) -> Router {
         .route("/fs/folders", get(sessions::folders))
         .route("/pair/{code}/approve", post(pairing::approve))
         .route("/pair/{code}/reject", post(pairing::reject))
+        .route("/push/key", get(push::key))
+        .route(
+            "/push/subscriptions",
+            get(push::list).post(push::subscribe).put(push::set_events).delete(push::unsubscribe),
+        )
+        .route("/push/test", post(push::test))
         .route("/hosts", get(hosts::list).post(hosts::create))
         .route("/hosts/{name}", put(hosts::replace).delete(hosts::remove))
         .route("/ws", get(ws::upgrade))

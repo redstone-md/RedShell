@@ -1,5 +1,5 @@
-//! The server's SQLite database: accounts, credentials, the audit log and
-//! session metadata.
+//! The server's SQLite database: accounts, credentials, passkeys, push
+//! subscriptions, the audit log and session metadata.
 //!
 //! Secrets are never stored: passwords as Argon2id hashes, browser sessions
 //! and device tokens as the SHA-256 of 256-bit random tokens. The schema is
@@ -9,6 +9,7 @@
 mod audit;
 mod credentials;
 mod passkeys;
+mod push;
 mod sessions;
 mod users;
 
@@ -21,6 +22,7 @@ use rusqlite::Connection;
 pub use audit::AuditEvent;
 pub use credentials::Credential;
 pub use passkeys::Removal;
+pub use push::PushSubscription;
 pub use sessions::SessionRow;
 
 /// Schema changes, oldest first. `user_version` counts those applied.
@@ -90,6 +92,21 @@ const MIGRATIONS: &[&str] = &[
         last_used_at  INTEGER
     );
     CREATE INDEX passkeys_user ON passkeys(user_id);",
+    // 4: push subscriptions, one per browser session, and the server's own keys (VAPID).
+    "CREATE TABLE push_subscriptions (
+        id                 INTEGER PRIMARY KEY,
+        browser_session_id INTEGER NOT NULL UNIQUE REFERENCES browser_sessions(id) ON DELETE CASCADE,
+        user_id            INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        endpoint           TEXT NOT NULL UNIQUE,
+        p256dh             BLOB NOT NULL,
+        auth               BLOB NOT NULL,
+        events             TEXT NOT NULL,
+        created_at         INTEGER NOT NULL
+    );
+    CREATE TABLE server_keys (
+        name  TEXT PRIMARY KEY,
+        value BLOB NOT NULL
+    );",
 ];
 
 /// Thread-safe handle to the database. Queries are short, so callers on

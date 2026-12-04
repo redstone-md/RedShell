@@ -50,6 +50,11 @@ rpassword = "7"
 # Passkeys (WebAuthn) on RustCrypto: no OpenSSL.
 webauthn-rs = { version = "0.6", features = ["conditional-ui"] }
 webauthn-rs-proto = "0.6"
+# Web Push: RFC 8291 encryption and VAPID in pure Rust.
+web-push-native = "0.5"
+# Push delivery over rustls with ring.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+url = "2"
 
 [target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
 libc = "0.2"

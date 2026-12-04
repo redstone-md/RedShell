@@ -194,7 +194,7 @@ impl Connection {
 
     fn input(&self, channel: u16, bytes: Vec<u8>) -> Result<(), Failure> {
         let attachment = self.channels.get(&channel).ok_or_else(|| Failure::not_found("channel"))?;
-        if attachment.session.input(attachment.client, attachment.size, bytes) {
+        if attachment.session.input(attachment.client, self.principal.user.id, attachment.size, bytes) {
             Ok(())
         } else {
             Err(Failure::new(ErrorCode::Conflict, "input dropped: the program is not reading it"))
