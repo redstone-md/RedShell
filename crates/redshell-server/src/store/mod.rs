@@ -21,7 +21,7 @@ use parking_lot::Mutex;
 use rusqlite::Connection;
 
 pub use audit::AuditEvent;
-pub use credentials::Credential;
+pub use credentials::{Credential, SignInMethod};
 pub use passkeys::Removal;
 pub use push::PushSubscription;
 pub use sessions::SessionRow;
@@ -158,6 +158,11 @@ const MIGRATIONS: &[&str] = &[
     // 6: when each sign-in last proved who it is (signing in, re-authenticating).
     "ALTER TABLE browser_sessions ADD COLUMN reauth_at INTEGER;
     ALTER TABLE devices ADD COLUMN reauth_at INTEGER;",
+    // 7: how each sign-in was made, `password` or `passkey` (a paired device: how the browser
+    // that approved it was), so that turning passkey-only on can end those made with the
+    // password. Earlier ones are taken to be password sign-ins.
+    "ALTER TABLE browser_sessions ADD COLUMN signed_in_with TEXT NOT NULL DEFAULT 'password';
+    ALTER TABLE devices ADD COLUMN signed_in_with TEXT NOT NULL DEFAULT 'password';",
 ];
 
 /// Thread-safe handle to the database. Queries are short, so callers on

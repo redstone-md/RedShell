@@ -19,7 +19,7 @@ use redshell_protocol::{ChangePasswordRequest, SetupRequest, SignInRequest, User
 
 use crate::bus::{Bus, BusEvent};
 use crate::now_ms;
-use crate::store::{AuditEvent, Credential, Store};
+use crate::store::{AuditEvent, Credential, SignInMethod, Store};
 use limiter::Limiter;
 use pairing::Pairings;
 pub use pairing::is_code as is_pairing_code;
@@ -67,6 +67,16 @@ pub struct Principal {
     pub token_hash: [u8; 32],
     /// When it last proved who it is (see `reauth`).
     pub reauth_at: Option<i64>,
+    pub signed_in_with: SignInMethod,
+}
+
+/// How a new sign-in proved who it is.
+#[derive(Debug, Clone, Copy)]
+enum Proof {
+    /// It authenticated itself: a fresh re-authentication too.
+    Own(SignInMethod),
+    /// A signed-in user approved it (pairing); they had signed in this way.
+    Vouched(SignInMethod),
 }
 
 impl Principal {
@@ -246,7 +256,7 @@ impl Auth {
         *self.setup.lock() = None;
         self.store.audit(AuditEvent::Setup, Some(user.id), Some(&user.username), Some(&client.ip), "");
         log::info!("created the first account, {}", user.username);
-        self.issue(user, None, client, true)
+        self.issue(user, None, client, Proof::Own(SignInMethod::Password))
     }
 
     /// Password sign-in. Unknown users and wrong passwords fail alike, in
@@ -288,19 +298,12 @@ impl Auth {
         let user = record.user;
         let detail = device.as_deref().map_or_else(|| "browser".to_owned(), |d| format!("device {d}"));
         self.store.audit(AuditEvent::SignIn, Some(user.id), Some(&user.username), Some(&client.ip), &detail);
-        self.issue(user, device, client, true)
+        self.issue(user, device, client, Proof::Own(SignInMethod::Password))
     }
 
-    /// Makes a browser session, or a device token for `device`. A sign-in
-    /// that `authenticated` itself (with a password or passkey, not a
-    /// pairing) counts as a fresh re-authentication.
-    fn issue(
-        &self,
-        user: User,
-        device: Option<String>,
-        client: &Client,
-        authenticated: bool,
-    ) -> Result<SignedIn, AuthError> {
+    /// Makes a browser session, or a device token for `device`, recording
+    /// its `proof`.
+    fn issue(&self, user: User, device: Option<String>, client: &Client, proof: Proof) -> Result<SignedIn, AuthError> {
         let token = secret::new_token();
         let hash = secret::token_hash(&token);
         let (credential, issued) = match device {
@@ -315,9 +318,11 @@ impl Auth {
                 )
             }
         };
-        if authenticated {
-            self.store.stamp_reauth(credential, now_ms())?;
-        }
+        let (method, reauth_at) = match proof {
+            Proof::Own(method) => (method, Some(now_ms())),
+            Proof::Vouched(method) => (method, None),
+        };
+        self.store.issued(credential, method, reauth_at)?;
         Ok(SignedIn { user, issued })
     }
 
@@ -358,6 +363,7 @@ impl Auth {
             seen_at,
             token_hash,
             reauth_at: owner.reauth_at,
+            signed_in_with: owner.signed_in_with,
         })
     }
 

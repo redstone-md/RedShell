@@ -27,6 +27,35 @@ impl Credential {
             Self::Browser(id) | Self::Device(id) => id,
         }
     }
+
+    /// The same kind of credential with row `id`.
+    fn with_id(self, id: i64) -> Self {
+        match self {
+            Self::Browser(_) => Self::Browser(id),
+            Self::Device(_) => Self::Device(id),
+        }
+    }
+}
+
+/// What a sign-in was made with. A paired device counts as made with what
+/// the browser that approved it was.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignInMethod {
+    Password,
+    Passkey,
+}
+
+impl SignInMethod {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Password => "password",
+            Self::Passkey => "passkey",
+        }
+    }
+
+    fn from_str(text: &str) -> Self {
+        if text == "passkey" { Self::Passkey } else { Self::Password }
+    }
 }
 
 /// Who a token belongs to.
@@ -42,6 +71,7 @@ pub struct TokenOwner {
     /// When it last proved who it is: signed in with a password or passkey,
     /// or re-authenticated. `None` for a paired device until it does.
     pub reauth_at: Option<i64>,
+    pub signed_in_with: SignInMethod,
 }
 
 impl Store {
@@ -81,7 +111,8 @@ impl Store {
         let (table, expires, live) =
             if device { ("devices", "NULL", "1") } else { ("browser_sessions", "t.expires_at", "t.expires_at > ?2") };
         let sql = format!(
-            "SELECT t.id, t.last_seen_at, u.id, u.username, u.created_at, t.name, {expires}, t.reauth_at FROM {table} t
+            "SELECT t.id, t.last_seen_at, u.id, u.username, u.created_at, t.name, {expires}, t.reauth_at, t.signed_in_with
+             FROM {table} t
              JOIN users u ON u.id = t.user_id WHERE t.token_hash = ?1 AND {live}"
         );
         self.with(|c| {
@@ -96,6 +127,7 @@ impl Store {
                     name: r.get(5)?,
                     expires_at: r.get(6)?,
                     reauth_at: r.get(7)?,
+                    signed_in_with: SignInMethod::from_str(&r.get::<_, String>(8)?),
                 })
             })
             .optional()
@@ -115,6 +147,34 @@ impl Store {
                 None => c.execute(&sql, params![credential.id(), now_ms(), ip]),
             }
             .map(drop)
+        })
+    }
+
+    /// Records how a new sign-in was made, and when it proved who it is
+    /// (`None` for a paired device, which proved nothing itself).
+    pub fn issued(&self, credential: Credential, with: SignInMethod, reauth_at: Option<i64>) -> anyhow::Result<()> {
+        let sql = format!("UPDATE {} SET signed_in_with = ?2, reauth_at = ?3 WHERE id = ?1", credential.table());
+        self.with(|c| c.execute(&sql, params![credential.id(), with.as_str(), reauth_at]).map(drop))
+    }
+
+    /// Ends the user's sign-ins made with the password, but `keep`; those
+    /// ended.
+    pub fn revoke_password_sign_ins(&self, user_id: i64, keep: Credential) -> anyhow::Result<Vec<Credential>> {
+        self.with(|c| {
+            let mut revoked = Vec::new();
+            for kind in [Credential::Browser(0), Credential::Device(0)] {
+                let table = kind.table();
+                let kept = if keep.table() == table { keep.id() } else { -1 };
+                let sql = format!(
+                    "DELETE FROM {table} WHERE user_id = ?1 AND signed_in_with = 'password' AND id != ?2 RETURNING id"
+                );
+                let ids = c
+                    .prepare(&sql)?
+                    .query_map(params![user_id, kept], |r| r.get(0))?
+                    .collect::<Result<Vec<i64>, _>>()?;
+                revoked.extend(ids.into_iter().map(|id| kind.with_id(id)));
+            }
+            Ok(revoked)
         })
     }
 
@@ -212,6 +272,28 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn turning_to_passkeys_ends_password_sign_ins() {
+        let store = Store::in_memory();
+        let user = store.create_user("u", "h").unwrap().unwrap();
+        let other = store.create_user("v", "h").unwrap().unwrap();
+        let later = now_ms() + 60_000;
+        let current = store.create_browser_session(user.id, b"a", later, "ip", None, "Safari").unwrap();
+        let password = store.create_browser_session(user.id, b"b", later, "ip", None, "Firefox").unwrap();
+        let passkey = store.create_browser_session(user.id, b"c", later, "ip", None, "Chrome").unwrap();
+        store.issued(passkey, SignInMethod::Passkey, Some(1)).unwrap();
+        let desk = store.create_device(user.id, "desk", b"d", "ip").unwrap();
+        let theirs = store.create_device(other.id, "theirs", b"e", "ip").unwrap();
+        assert_eq!(store.find_token(false, b"c").unwrap().unwrap().signed_in_with, SignInMethod::Passkey);
+
+        let mut revoked = store.revoke_password_sign_ins(user.id, current).unwrap();
+        revoked.sort_by_key(|c| format!("{c:?}"));
+        assert_eq!(revoked, [password, desk]);
+        assert!(store.credential_live(user.id, current, b"a").unwrap(), "the one making the change stays");
+        assert!(store.credential_live(user.id, passkey, b"c").unwrap());
+        assert!(store.credential_live(other.id, theirs, b"e").unwrap());
+    }
 
     #[test]
     fn tokens_resolve_to_their_owner_until_revoked() {

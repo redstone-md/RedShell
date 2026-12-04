@@ -698,6 +698,8 @@ async fn account_takeover_steps_need_a_recent_reauthentication() {
     // Passkey-only: the password no longer re-authenticates.
     let only = call(reqwest::Method::PUT, "/api/account/passkey-only", json!({"enabled": true})).await.unwrap();
     assert_eq!(only.status(), StatusCode::OK);
+    let me = h.http.get(h.url("/api/auth/me")).bearer_auth(paired).send().await.unwrap();
+    assert_eq!(me.status(), StatusCode::UNAUTHORIZED, "paired from a password sign-in, so it ended");
     let password = call(reqwest::Method::POST, "/api/auth/reauth", json!({"method": "password", "password": PASSWORD}));
     assert_eq!(password.await.unwrap().json::<Value>().await.unwrap()["code"], "passkey_required");
 }

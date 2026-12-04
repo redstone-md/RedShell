@@ -25,9 +25,9 @@ use parking_lot::Mutex;
 use rand_core::{OsRng, RngCore as _};
 use redshell_protocol::{PairStarted, PairStatus, PairingInfo, User};
 
-use super::{Auth, AuthError, Client, Issued, Principal, address_key, device_name, secret};
+use super::{Auth, AuthError, Client, Issued, Principal, Proof, address_key, device_name, secret};
 use crate::now_ms;
-use crate::store::{AuditEvent, Credential};
+use crate::store::{AuditEvent, Credential, SignInMethod};
 
 /// How long a pairing request can be approved and collected.
 pub const PAIRING_TTL: Duration = Duration::from_secs(10 * 60);
@@ -55,11 +55,19 @@ struct Approver {
     user: User,
     credential: Credential,
     token_hash: [u8; 32],
+    /// What the approving sign-in was made with; the device counts as made
+    /// with it too.
+    signed_in_with: SignInMethod,
 }
 
 impl From<&Principal> for Approver {
     fn from(principal: &Principal) -> Self {
-        Self { user: principal.user.clone(), credential: principal.credential, token_hash: principal.token_hash }
+        Self {
+            user: principal.user.clone(),
+            credential: principal.credential,
+            token_hash: principal.token_hash,
+            signed_in_with: principal.signed_in_with,
+        }
     }
 }
 
@@ -233,14 +241,14 @@ impl Auth {
             Stage::Pending => Ok(PairStatus::Pending),
             Stage::Rejected => Ok(PairStatus::Rejected),
             Stage::Approved(approver) => {
-                let Approver { user, credential, token_hash } = approver;
+                let Approver { user, credential, token_hash, signed_in_with } = approver;
                 if !self.store.credential_live(user.id, credential, &token_hash)? {
                     let detail = format!("device {device}: the approving sign-in ended");
                     let ip = Some(client.ip.as_str());
                     self.store.audit(AuditEvent::PairingRejected, Some(user.id), Some(&user.username), ip, &detail);
                     return Ok(PairStatus::Rejected);
                 }
-                let signed_in = self.issue(user, Some(device.clone()), client, false)?;
+                let signed_in = self.issue(user, Some(device.clone()), client, Proof::Vouched(signed_in_with))?;
                 let Issued::DeviceToken(device_token) = signed_in.issued else {
                     return Err(anyhow::anyhow!("pairing issued a cookie").into());
                 };
@@ -315,7 +323,12 @@ mod tests {
 
     fn approver() -> Approver {
         let user = User { id: 1, username: "me".into(), created_at: 0 };
-        Approver { user, credential: Credential::Browser(1), token_hash: [7; 32] }
+        Approver {
+            user,
+            credential: Credential::Browser(1),
+            token_hash: [7; 32],
+            signed_in_with: SignInMethod::Passkey,
+        }
     }
 
     impl Pairings {

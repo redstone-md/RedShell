@@ -36,9 +36,10 @@ use webauthn_rs::prelude::{
 };
 use webauthn_rs_proto::ResidentKeyRequirement;
 
-use super::{Auth, AuthError, Client, Principal, SignedIn, device_name, ip_key, secret, user_agent};
+use super::{Auth, AuthError, Client, Principal, Proof, SignedIn, device_name, ip_key, secret, user_agent};
+use crate::bus::BusEvent;
 use crate::now_ms;
-use crate::store::{AuditEvent, Credential, Removal};
+use crate::store::{AuditEvent, Credential, Removal, SignInMethod};
 
 /// How long a ceremony can be finished.
 const CEREMONY_TTL: Duration = Duration::from_secs(5 * 60);
@@ -350,7 +351,7 @@ impl Auth {
         let detail =
             device.as_deref().map_or_else(|| "passkey, browser".to_owned(), |d| format!("passkey, device {d}"));
         self.store.audit(AuditEvent::SignIn, Some(user.id), Some(&user.username), Some(&client.ip), &detail);
-        self.issue(user, device, client, true)
+        self.issue(user, device, client, Proof::Own(SignInMethod::Passkey))
     }
 
     /// The user whose stored passkey made the sign-in answer.
@@ -439,15 +440,26 @@ impl Auth {
         }
     }
 
-    /// Turns passkey-only sign-in on (needs a passkey) or off.
+    /// Turns passkey-only sign-in on (needs a passkey) or off. Turning it
+    /// on ends the user's other sign-ins made with the password, devices
+    /// paired from one included: the password no longer gets anyone in.
     pub fn set_passkey_only(&self, principal: &Principal, on: bool, client: &Client) -> Result<(), AuthError> {
         self.require_reauth(principal)?;
         let user = &principal.user;
         if !self.store.set_passkey_only(user.id, on)? {
             return Err(AuthError::Conflict("add a passkey before turning password sign-in off".into()));
         }
-        let detail = if on { "on" } else { "off" };
-        self.store.audit(AuditEvent::PasskeyOnly, Some(user.id), Some(&user.username), Some(&client.ip), detail);
+        let detail = match on {
+            true => {
+                let ended = self.store.revoke_password_sign_ins(user.id, principal.credential)?;
+                for credential in &ended {
+                    self.bus.send(BusEvent::Revoked(*credential));
+                }
+                format!("on; {} password sign-in(s) ended", ended.len())
+            }
+            false => "off".to_owned(),
+        };
+        self.store.audit(AuditEvent::PasskeyOnly, Some(user.id), Some(&user.username), Some(&client.ip), &detail);
         Ok(())
     }
 }
