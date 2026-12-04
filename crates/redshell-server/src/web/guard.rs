@@ -3,11 +3,18 @@
 //!
 //! **Origin.** A state-changing request (anything but GET, HEAD and
 //! OPTIONS) and the WebSocket upgrade must, when they carry an `Origin`,
-//! come from `public_url` or from the host the request was sent to (with
-//! `https`, or `http` when the server has no TLS of its own). Browsers send
-//! `Origin` on all of these, so a missing one with a session cookie is
-//! refused as well; clients that are not browsers (the desktop, scripts)
-//! send none and authenticate with a bearer token.
+//! come from our own pages: exactly `public_url` when that is `https`;
+//! otherwise `public_url`, `https://<Host>` when there is no `public_url`,
+//! and `http://<Host>` only for a loopback host on a server without TLS of
+//! its own. Browsers send `Origin` on all of these, so a missing one with a
+//! session cookie is refused as well; clients that are not browsers (the
+//! desktop, scripts) send none and authenticate with a bearer token.
+//!
+//! **`X-RedShell: 1`.** Every state-changing request carries this header,
+//! from browsers and other clients alike. A page of another site cannot add
+//! it without a CORS preflight, which this server never answers, so even a
+//! browser that sends the cookie cross-site (an older one, or a site that
+//! counts as the same) cannot change anything.
 
 use std::net::{IpAddr, SocketAddr};
 
@@ -21,6 +28,9 @@ use super::Shared;
 use super::error::Failure;
 use crate::auth::{COOKIE, Client, Principal, SESSION_TTL};
 use crate::config::ServerConfig;
+
+/// The header every state-changing `/api` request carries, with the value `1`.
+pub const CSRF_HEADER: &str = "x-redshell";
 
 impl FromRequestParts<Shared> for Client {
     type Rejection = std::convert::Infallible;
@@ -64,17 +74,34 @@ pub async fn check_origin(State(app): State<Shared>, req: Request, next: Next) -
             _ => {}
         }
     }
+    if changes_state && req.headers().get(CSRF_HEADER).is_none_or(|v| v.as_bytes() != b"1") {
+        return Failure::forbidden("a request that changes something needs the header X-RedShell: 1").into_response();
+    }
     next.run(req).await
 }
 
 fn origin_allowed(config: &ServerConfig, origin: &str, host: Option<&str>) -> bool {
     let origin = origin.to_ascii_lowercase();
-    if config.public_origin.as_deref() == Some(origin.as_str()) {
-        return true;
+    let host = host.map(str::to_ascii_lowercase);
+    let from_host = |scheme: &str| {
+        host.as_deref().is_some_and(|h| crate::config::origin_of(&format!("{scheme}://{h}")).is_ok_and(|o| o == origin))
+    };
+    // Plain http is only ever this machine talking to itself.
+    let local_http = || config.tls.is_none() && host.as_deref().is_some_and(is_loopback_host) && from_host("http");
+    match config.public_origin.as_deref() {
+        Some(public) if public.starts_with("https://") => origin == public,
+        Some(public) => origin == public || local_http(),
+        None => from_host("https") || local_http(),
     }
-    let Some(host) = host.map(str::to_ascii_lowercase) else { return false };
-    let same_host = |scheme: &str| crate::config::origin_of(&format!("{scheme}://{host}")).is_ok_and(|o| o == origin);
-    same_host("https") || (config.tls.is_none() && same_host("http"))
+}
+
+/// Whether a `Host` header (`name[:port]`, `[v6][:port]`) names this machine.
+fn is_loopback_host(host: &str) -> bool {
+    let name = match host.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or_default(),
+        None => host.split(':').next().unwrap_or_default(),
+    };
+    name == "localhost" || name.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
 /// Lets signed-in requests through with their [`crate::auth::Principal`]
@@ -152,14 +179,31 @@ mod tests {
     fn origins() {
         let plain = config("");
         assert!(origin_allowed(&plain, "http://127.0.0.1:4747", Some("127.0.0.1:4747")));
+        assert!(origin_allowed(&plain, "http://[::1]:4747", Some("[::1]:4747")));
+        assert!(origin_allowed(&plain, "http://localhost:4747", Some("localhost:4747")));
         assert!(origin_allowed(&plain, "https://box.ts.net", Some("box.ts.net")));
+        assert!(!origin_allowed(&plain, "http://box.ts.net", Some("box.ts.net")), "plain http from the network");
         assert!(!origin_allowed(&plain, "https://evil.example", Some("box.ts.net")));
         assert!(!origin_allowed(&plain, "null", Some("box.ts.net")));
         assert!(!origin_allowed(&plain, "http://box.ts.net", None));
+
         let public = config("[server]\npublic_url = \"https://box.ts.net\"\n");
         assert!(origin_allowed(&public, "https://box.ts.net", Some("127.0.0.1:4747")));
+        assert!(origin_allowed(&public, "https://box.ts.net", Some("box.ts.net")));
+        for refused in ["http://box.ts.net", "https://other.ts.net", "http://127.0.0.1:4747"] {
+            for host in ["box.ts.net", "other.ts.net", "127.0.0.1:4747"] {
+                assert!(!origin_allowed(&public, refused, Some(host)), "{refused} via {host}");
+            }
+        }
+
+        let dev = config("[server]\npublic_url = \"http://localhost:4747\"\n");
+        assert!(origin_allowed(&dev, "http://localhost:4747", Some("box.lan")));
+        assert!(origin_allowed(&dev, "http://127.0.0.1:4747", Some("127.0.0.1:4747")));
+        assert!(!origin_allowed(&dev, "https://box.lan", Some("box.lan")), "only public_url once it is set");
+
         let tls = config("[server]\ntls_cert = \"c\"\ntls_key = \"k\"\n");
         assert!(!origin_allowed(&tls, "http://box:4747", Some("box:4747")), "no plain http next to TLS");
+        assert!(!origin_allowed(&tls, "http://127.0.0.1:4747", Some("127.0.0.1:4747")));
     }
 
     #[test]

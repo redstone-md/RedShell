@@ -48,7 +48,7 @@ impl Harness {
         );
         std::fs::write(dir.path().join("config.toml"), config).unwrap();
         let server = RunningServer::start(ServerConfig::load(dir.path()).unwrap()).await.unwrap();
-        Self { dir, server, http: reqwest::Client::new() }
+        Self { dir, server, http: client() }
     }
 
     fn origin(&self) -> String {
@@ -65,13 +65,15 @@ impl Harness {
 
     /// Creates the account through the setup link; returns the cookie.
     async fn setup(&self) -> String {
+        self.setup_from(&self.origin()).await
+    }
+
+    /// Like [`Self::setup`], from a page at `origin`.
+    async fn setup_from(&self, origin: &str) -> String {
         let link = self.server.setup_link().unwrap().expect("no account yet");
         let code = link.split("code=").nth(1).unwrap();
-        let res = self
-            .post("/api/setup", json!({"code": code, "username": "me", "password": PASSWORD}))
-            .send()
-            .await
-            .unwrap();
+        let body = json!({"code": code, "username": "me", "password": PASSWORD});
+        let res = self.http.post(self.url("/api/setup")).header("origin", origin).json(&body).send().await.unwrap();
         assert_eq!(res.status(), StatusCode::OK);
         cookie(res.headers()).expect("setup signs the browser in")
     }
@@ -95,6 +97,13 @@ impl Harness {
         assert!(matches!(next(&mut ws).await, Event::Json(ServerMessage::Hello { .. })));
         ws
     }
+}
+
+/// An HTTP client that sends `X-RedShell: 1`, as every client of the API does.
+fn client() -> reqwest::Client {
+    let headers =
+        HeaderMap::from_iter([(reqwest::header::HeaderName::from_static("x-redshell"), HeaderValue::from_static("1"))]);
+    reqwest::Client::builder().default_headers(headers).build().unwrap()
 }
 
 /// The session cookie a response sets, checking its flags.
@@ -233,6 +242,66 @@ async fn browser_requests_need_our_origin() {
     assert!(ok.headers().get("set-cookie").unwrap().to_str().unwrap().contains("Max-Age=0"), "sign-out clears it");
     let after = h.http.get(h.url("/api/auth/me")).header("cookie", &cookie).send().await.unwrap();
     assert_eq!(after.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn state_changes_need_the_redshell_header() {
+    let h = Harness::start("").await;
+    let cookie = format!("__Host-redshell-session={}", h.setup().await);
+    let bare = reqwest::Client::new();
+    // A body-less POST as a cross-site form or `fetch` without a preflight would send it.
+    let res = bare
+        .post(h.url("/api/auth/sign-out"))
+        .header("cookie", &cookie)
+        .header("origin", h.origin())
+        .header("content-type", "text/plain")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    assert!(res.text().await.unwrap().contains("X-RedShell"));
+    let token = h.device_token().await;
+    let res = bare.delete(h.url("/api/sessions/nope")).bearer_auth(&token).send().await.unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN, "bearer clients send it too");
+    let wrong = bare.post(h.url("/api/auth/sign-out")).bearer_auth(&token).header("x-redshell", "0").send();
+    assert_eq!(wrong.await.unwrap().status(), StatusCode::FORBIDDEN);
+    let read = bare.get(h.url("/api/auth/me")).header("cookie", &cookie).send().await.unwrap();
+    assert_eq!(read.status(), StatusCode::OK, "reading needs nothing");
+    let ok = h.http.post(h.url("/api/auth/sign-out")).header("cookie", &cookie).header("origin", h.origin()).send();
+    assert_eq!(ok.await.unwrap().status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn an_https_public_url_is_the_only_browser_origin_and_gets_hsts() {
+    let h = Harness::start_with("listen = \"127.0.0.1:0\"\npublic_url = \"https://box.example.test\"", "").await;
+    let cookie = format!("__Host-redshell-session={}", h.setup_from("https://box.example.test").await);
+    let headers = h.http.get(h.url("/")).send().await.unwrap().headers().clone();
+    assert_eq!(headers["strict-transport-security"], "max-age=31536000");
+    let api = h.http.get(h.url("/api/auth/info")).send().await.unwrap();
+    assert!(api.headers().contains_key("strict-transport-security"));
+
+    let from = |origin: &str, path: &str| {
+        h.http
+            .post(h.url(path))
+            .header("host", "box.example.test")
+            .header("cookie", &cookie)
+            .header("origin", origin)
+            .send()
+    };
+    for origin in ["http://box.example.test", "http://127.0.0.1", &h.origin(), "https://evil.example"] {
+        for path in ["/api/account/passkeys/begin", "/api/pair/KX7-4MP/approve", "/api/auth/sign-out"] {
+            assert_eq!(from(origin, path).await.unwrap().status(), StatusCode::FORBIDDEN, "{origin} {path}");
+        }
+        let mut req = format!("ws://{}/api/ws", h.server.addr).into_client_request().unwrap();
+        req.headers_mut().insert("cookie", HeaderValue::from_str(&cookie).unwrap());
+        req.headers_mut().insert("host", HeaderValue::from_static("box.example.test"));
+        req.headers_mut().insert("origin", HeaderValue::from_str(origin).unwrap());
+        match tokio_tungstenite::connect_async(req).await {
+            Err(tungstenite::Error::Http(res)) => assert_eq!(res.status(), 403),
+            other => panic!("WebSocket from {origin} accepted: {:?}", other.map(|_| ())),
+        }
+    }
+    assert_eq!(from("https://box.example.test", "/api/auth/sign-out").await.unwrap().status(), StatusCode::OK);
 }
 
 #[tokio::test]

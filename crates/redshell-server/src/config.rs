@@ -122,6 +122,12 @@ impl ServerConfig {
         self.dir.join("run")
     }
 
+    /// Whether clients reach the server over https: built-in TLS, or an
+    /// https `public_url` in front of it.
+    pub fn https(&self) -> bool {
+        self.tls.is_some() || self.public_origin.as_deref().is_some_and(|o| o.starts_with("https://"))
+    }
+
     /// Where clients reach the server: `public_url`, else the address the
     /// listener is `bound` to.
     pub fn base_url(&self, bound: SocketAddr) -> String {

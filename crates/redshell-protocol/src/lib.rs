@@ -12,7 +12,9 @@
 //! Conventions: JSON field names are `snake_case`, enums are `snake_case`
 //! strings, tagged unions carry a `type` field, timestamps are Unix
 //! milliseconds and ids of sessions and approvals are opaque strings.
-//! `docs/REMOTE.md` lists the endpoints.
+//! Every request that changes something (any method but GET, HEAD and
+//! OPTIONS) carries the header `X-RedShell: 1`. `docs/REMOTE.md` lists the
+//! endpoints.
 
 pub mod api;
 pub mod hosts;
@@ -33,7 +35,9 @@ pub use ws::*;
 /// Version of this protocol. It goes up on every change a client built
 /// against the previous version would misread; additions that old clients
 /// can ignore (a new optional field, a new message type) keep it.
-pub const PROTOCOL_VERSION: u32 = 1;
+///
+/// 2: state-changing requests need `X-RedShell: 1`.
+pub const PROTOCOL_VERSION: u32 = 2;
 
 #[cfg(test)]
 mod typescript {

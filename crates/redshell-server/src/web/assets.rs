@@ -17,15 +17,19 @@ pub const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' '
     img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self'; \
     manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
 
-/// Header layers for every response; HSTS too when the server speaks TLS.
-pub fn security_headers(tls: bool) -> Vec<SetResponseHeaderLayer<HeaderValue>> {
+/// Header layers for every response; HSTS too when clients reach the
+/// server over https, itself or through a proxy. HSTS leaves out
+/// `includeSubDomains`: the server's name is often one of many under a
+/// domain it does not own (a tailnet, a company domain) whose other hosts
+/// may still serve plain http.
+pub fn security_headers(https: bool) -> Vec<SetResponseHeaderLayer<HeaderValue>> {
     let mut headers = vec![
         (header::CONTENT_SECURITY_POLICY, CSP),
         (header::X_FRAME_OPTIONS, "DENY"),
         (header::REFERRER_POLICY, "no-referrer"),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
     ];
-    if tls {
+    if https {
         headers.push((header::STRICT_TRANSPORT_SECURITY, "max-age=31536000"));
     }
     headers

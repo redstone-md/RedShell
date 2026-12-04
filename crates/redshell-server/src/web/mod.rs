@@ -1,6 +1,6 @@
 //! The public HTTP side: the REST API under `/api`, the WebSocket and the
 //! PWA. Every `/api` route needs a sign-in except `/api/auth/info`,
-//! `/api/auth/sign-in` and `/api/setup`.
+//! sign-in and setup, passkey sign-in, and starting and polling a pairing.
 
 mod account;
 mod assets;
@@ -89,7 +89,7 @@ pub fn router(app: Shared) -> Router {
         .fallback(|| async { Failure::not_found("API endpoint") })
         .layer(from_fn_with_state(app.clone(), guard::check_origin));
     let mut router = Router::new().nest("/api", api).fallback(assets::serve);
-    for layer in assets::security_headers(app.config.tls.is_some()) {
+    for layer in assets::security_headers(app.config.https()) {
         router = router.layer(layer);
     }
     router.with_state(app)
