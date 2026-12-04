@@ -155,7 +155,7 @@ pub enum Source {
     /// A `[[ssh.hosts]]` entry, by its saved name.
     Saved(String),
     /// A host only in `~/.ssh/config`, as read from it.
-    Imported(SshHost),
+    Imported(Box<SshHost>),
 }
 
 /// The saved hosts and the `~/.ssh/config` aliases, read once when a host
@@ -189,7 +189,7 @@ impl HostBook {
         if self.saved.iter().any(|h| h.name == name) {
             return Some(Source::Saved(name.to_owned()));
         }
-        self.alias(name).map(|a| Source::Imported(a.clone()))
+        self.alias(name).map(|a| Source::Imported(Box::new(a.clone())))
     }
 
     /// The `~/.ssh/config` entry `name`.
@@ -202,7 +202,7 @@ impl HostBook {
         match source {
             Source::New => SshHost::default(),
             Source::Saved(name) => self.saved.iter().find(|h| h.name == *name).cloned().unwrap_or_default(),
-            Source::Imported(host) => host.clone(),
+            Source::Imported(host) => (**host).clone(),
         }
     }
 
