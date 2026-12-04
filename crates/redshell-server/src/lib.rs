@@ -138,9 +138,14 @@ impl RunningServer {
         let counted = ConnectionLimit::new(limits.max_connections);
         let serving = match &config.tls {
             Some(tls) => {
-                let rustls = RustlsConfig::from_pem_file(&tls.cert, &tls.key)
+                let loaded = RustlsConfig::from_pem_file(&tls.cert, &tls.key)
                     .await
                     .with_context(|| format!("loading {} and {}", tls.cert.display(), tls.key.display()))?;
+                // HTTP/1.1 only: hyper's request timeouts are HTTP/1's, and an HTTP/2 connection
+                // could stay open idle for as long as it likes.
+                let mut rustls = (*loaded.get_inner()).clone();
+                rustls.alpn_protocols = vec![b"http/1.1".to_vec()];
+                let rustls = RustlsConfig::from_config(Arc::new(rustls));
                 let tls = RustlsAcceptor::new(rustls).handshake_timeout(limits.handshake_timeout).acceptor(counted);
                 tokio::spawn(server.acceptor(tls).serve(make_service))
             }
