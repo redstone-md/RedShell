@@ -25,7 +25,12 @@ after a restart and keeps your SSH hosts, tmux sessions and AI coding agents a k
 > сохранением комментариев. Терминал спрашивает перед закрытием, только когда можно потерять
 > работу (Enter и Esc в диалоге *отменяют*), сам подхватывает интеграцию с bash, zsh, fish и
 > PowerShell и раз в день проверяет, не вышла ли новая версия. Есть плагины (Rust, `plugin.toml`
-> или хук-процесс на любом языке) и темы shadcn/tweakcn (CSS вставляется как есть).
+> или хук-процесс на любом языке) и темы shadcn/tweakcn (CSS вставляется как есть). SSH-хосты
+> редактируются в диалоге, пароли спрашиваются в окне RedShell и хранятся в системной связке
+> ключей, есть проброс портов и файловый браузер по SFTP. `redshell-server` держит оболочки и
+> агентов на всегда включённой машине, например на Raspberry Pi: десктоп открывает их как вкладки,
+> а с телефона они доступны через RedShell Remote, веб-приложение с push-уведомлениями и ответами
+> на запросы разрешений Claude Code.
 
 ## Why RedShell
 
@@ -85,11 +90,13 @@ into a remote tmux or screen session. The session manager lists, attaches, creat
 sessions on this computer, on any SSH host and, on Windows, through a native tmux build or WSL. It
 lists a host in one connection and shows what it found last time while it asks again, and the
 sidebar's tmux section also lists the sessions on the SSH hosts you have tabs open on, checking each
-about once a minute. RedShell asks for passwords, key passphrases and new host keys in its
-own dialog, in the window of the tab that connects, and can remember them in the system keychain
-(Windows Credential Manager, the macOS keychain or the Secret Service on Linux), where the host
-editor also saves, changes or removes a host's password; this needs OpenSSH 8.4 or newer, and
-older clients keep prompting in the terminal (see `ssh.askpass` in [docs/CONFIG.md](docs/CONFIG.md)).
+about once a minute.
+
+RedShell asks for passwords, key passphrases and new host keys in its own dialog, in the window of
+the tab that connects, and can remember passwords and passphrases in the system keychain (Windows
+Credential Manager, the macOS keychain or the Secret Service on Linux), where the host editor also
+saves, changes or removes a host's password. This needs OpenSSH 8.4 or newer; older clients keep
+prompting in the terminal (see [`ssh.askpass`](docs/CONFIG.md#passwords-and-passphrases)).
 *Install Key on Server…* in a host's menu or editor does what `ssh-copy-id` does, which Windows
 lacks: it adds your public key to the host's `authorized_keys`, creating a key first if you have
 none.
@@ -135,17 +142,17 @@ path into the prompt, [as described below](#pasting-images-into-remote-agents).
 and RedShell opens them as ordinary tabs once you add the server under *Settings → Servers* and
 sign in, with a password or by approving a short code from a browser. The sidebar lists each
 server's sessions with what their agents are doing, an agent's permission request shows above its
-terminal with *Allow* and *Deny*, and closing a tab only detaches, so the session is still there
-from your phone or tomorrow morning.
+terminal with *Allow*, *Deny* and *Answer in terminal*, and closing a tab only detaches, so the
+session is still there from your phone or tomorrow morning.
 
-On the phone, the server is RedShell Remote, a web app you add to the home screen. Its inbox puts
-the agents that wait for you first; a Claude Code permission request opens as a sheet with the
-command or the diff and *Allow*, *Always allow*, *Deny* or *Answer in terminal*, whichever device
-answers first wins; and the terminal has a key bar and a composer made for a thumb. It sends push
-notifications when an agent needs approval, waits for input or finishes, and you sign in with a
-passkey (Face ID, Touch ID, Windows Hello, a security key) or a password. The server is one small
-binary that idles at about 10 MB of memory, and [REMOTE.md](docs/REMOTE.md) explains setting it up
-behind Tailscale or a Cloudflare tunnel.
+On a phone you reach the same sessions through RedShell Remote, the web app the server serves,
+which you add to the home screen. Its inbox puts the agents that wait for you first, a Claude Code
+permission request opens as a sheet with the command or the diff, and whichever device answers
+first wins. The terminal has a key bar and a composer made for a thumb, push notifications tell
+you when an agent needs approval, waits for input or finishes, and you sign in with a passkey
+(Face ID, Touch ID, Windows Hello, a security key) or a password. The server is one small binary
+that idles at about 10 MB of memory, and [REMOTE.md](docs/REMOTE.md) explains installing it and
+reaching it through Tailscale or a Cloudflare tunnel.
 
 <p align="center">
   <img src="docs/screenshots/remote/inbox-dark.png" width="240" alt="RedShell Remote's inbox with a Claude Code session waiting for approval first and two shells below">
@@ -223,23 +230,23 @@ notarized yet, so the first time, right-click RedShell in Applications, choose *
 *Open* again in the dialog; after that it starts normally. On recent macOS versions where that
 dialog only offers *Done*, allow it under *System Settings → Privacy & Security → Open Anyway*.
 
+RedShell checks GitHub for a newer release once a day and tells you when there is one; you
+download and install it yourself. Turn this off with `updates.check = false` (see
+[docs/CONFIG.md](docs/CONFIG.md#updates)).
+
 **RedShell Server.** Releases also carry `redshell-server` for Linux on x86_64 and on aarch64
 (64-bit Raspberry Pi OS), each as a `.deb` and a `.tar.gz`, and for macOS as a `.tar.gz`. On a
-Raspberry Pi, install the package and start the server as your own user, so sessions see your
-files, SSH keys and agent sign-ins:
+Raspberry Pi, install the package and start the server as your own user, so that sessions see your
+files, SSH keys and agent sign-ins, then open the one-time setup link it logs on the first start:
 
 ```sh
 sudo apt install ./redshell-server-<version>-linux-aarch64.deb
 sudo systemctl enable --now redshell-server@$USER
-journalctl -u redshell-server@$USER   # the one-time setup link of the first start
+sudo journalctl -u redshell-server@$USER
 ```
 
-[REMOTE.md](docs/REMOTE.md) covers reaching it from your phone over HTTPS, which passkeys and
-push notifications need.
-
-RedShell checks GitHub for a newer release once a day and tells you when there is one; you
-download and install it yourself. Turn this off with `updates.check = false` (see
-[docs/CONFIG.md](docs/CONFIG.md#updates)).
+[REMOTE.md](docs/REMOTE.md) covers the other ways to install it and how to reach it from your
+phone over HTTPS, which passkeys and push notifications need.
 
 ## Build
 
@@ -376,14 +383,17 @@ crates/
   redshell-theme     shadcn token model, tweakcn CSS importer (oklch/hsl/hex), registry
   redshell-terminal  PTY + VT engine, input/mouse encoding, render snapshots, OSC 7/9;9/133
   redshell-history   SQLite + FTS5 recorder, search, restore, asciicast export
-  redshell-remote    SSH profiles, ~/.ssh/config, tmux/screen over local/SSH/WSL
+  redshell-remote    SSH hosts, askpass, tunnels, SFTP, tmux/screen over local/SSH/WSL
   redshell-agents    AI agent detection and launch profiles
   redshell-plugin    Plugin trait, plugin.toml manifests, JSON-lines hook processes
   redshell-ui        shadcn-style GPUI components (Button, Input, Modal, Toast, …) and Lucide icons
-  redshell-app       the application (workspace, terminal view, palette, settings)
-  redshell-protocol  wire types shared by the server, the desktop and the PWA
-  redshell-server    headless server: sessions, auth, passkeys, push, agent hooks
-web/                 RedShell Remote, the PWA the server serves (React, TypeScript)
+  redshell-app       the application (workspace, terminal view, palette, settings, server tabs)
+  redshell-protocol  wire types shared by the server, the desktop and RedShell Remote
+  redshell-server    headless server: sessions, accounts, passkeys, push, agent hooks, hosts API
+web/                 RedShell Remote, the web app the server serves (React, TypeScript)
+shell-integration/   the scripts that report a shell's folder and prompts
+packaging/           the server's systemd unit
+examples/plugins/    an example plugin
 ```
 
 [Architecture](docs/ARCHITECTURE.md) explains how the crates fit together. Screenshots are taken
