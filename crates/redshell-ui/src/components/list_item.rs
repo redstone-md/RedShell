@@ -4,8 +4,8 @@ use gpui::prelude::*;
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, App, ClickEvent, ElementId, FontWeight, HighlightStyle, Pixels, SharedString, StyledText, Window, div,
-    px,
+    AnyElement, App, ClickEvent, ElementId, FontWeight, HighlightStyle, MouseButton, MouseDownEvent, Pixels,
+    SharedString, StyledText, Window, div, px,
 };
 
 use crate::components::icon::{Icon, IconName};
@@ -13,6 +13,7 @@ use crate::styled::StyledExt;
 use crate::theme::{ThemeExt, alpha, space};
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+type RightClickHandler = Box<dyn Fn(&MouseDownEvent, &mut Window, &mut App) + 'static>;
 
 #[derive(IntoElement)]
 pub struct ListItem {
@@ -25,6 +26,7 @@ pub struct ListItem {
     accent_icon: bool,
     end: Vec<AnyElement>,
     on_click: Option<ClickHandler>,
+    on_right_click: Option<RightClickHandler>,
     dense: bool,
     highlights: Vec<Range<usize>>,
 }
@@ -41,6 +43,7 @@ impl ListItem {
             accent_icon: false,
             end: Vec::new(),
             on_click: None,
+            on_right_click: None,
             dense: false,
             highlights: Vec::new(),
         }
@@ -84,6 +87,11 @@ impl ListItem {
     }
     pub fn on_click(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.on_click = Some(Box::new(f));
+        self
+    }
+    /// Runs on a right mouse button press, e.g. to open a context menu.
+    pub fn on_right_click(mut self, f: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_right_click = Some(Box::new(f));
         self
     }
 
@@ -146,6 +154,9 @@ impl RenderOnce for ListItem {
         }
         if let Some(handler) = self.on_click {
             row = row.on_click(handler);
+        }
+        if let Some(handler) = self.on_right_click {
+            row = row.on_mouse_down(MouseButton::Right, handler);
         }
         let icon_color = if self.accent_icon || self.selected { ui.primary } else { ui.muted_foreground };
         let mark = HighlightStyle {
