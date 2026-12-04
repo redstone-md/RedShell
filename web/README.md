@@ -1,8 +1,8 @@
 # RedShell Remote
 
-The PWA that `redshell-server` serves: the inbox of sessions, terminals, approvals and settings
-on a phone or in a browser. The server embeds `web/dist` when it is built (see
-[docs/REMOTE.md](../docs/REMOTE.md)); the design is in
+The web app that `redshell-server` serves, a PWA you install on a phone's home screen: the inbox
+of sessions, terminals, approvals and settings. The server embeds `web/dist` when it is built
+(see [docs/REMOTE.md](../docs/REMOTE.md#from-source)); the design is in
 [docs/design/remote-pwa-visual.md](../docs/design/remote-pwa-visual.md).
 
 ## Development
@@ -62,7 +62,7 @@ In mock mode, /pair knows one code: `KX7-4MP`.
 ## Icons and screenshots
 
 `npm run icons` renders the app icons, the maskable icon, the notification badge and the iOS
-splash screens from `assets/icon/*.svg` into `public/`, and writes the splash `<link>` tags
+splash screens from the repository's `assets/icon/*.svg` into `public/`, and writes the splash `<link>` tags
 into `index.html`.
 
 `npm run screenshots` builds the mock build, serves it with `vite preview` on a free port for the
