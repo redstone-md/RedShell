@@ -7,13 +7,15 @@ use std::time::SystemTime;
 
 use gpui::{App, BorrowAppContext, Global, Hsla, WindowAppearance, WindowBackgroundAppearance};
 use redshell_agents::AgentRegistry;
+use redshell_app::askpass::Broker;
+use redshell_app::secrets::Secrets;
 use redshell_core::settings::SettingsFile;
 use redshell_core::settings::{AppearanceSettings, WindowBackground};
 use redshell_core::shell::local_shell_profile;
 use redshell_core::{AppEvent, AppPaths, LaunchKind, LaunchProfile, LaunchProvider, Settings};
 use redshell_history::HistoryStore;
 use redshell_plugin::{PluginAction, PluginContext, PluginHost, PluginInfo};
-use redshell_remote::{GENERATED_SESSION_PREFIX, MuxClient, MuxTarget, SshProvider};
+use redshell_remote::{Askpass, GENERATED_SESSION_PREFIX, MuxClient, MuxTarget, SshProvider};
 use redshell_theme::{Rgba, Theme, ThemeRegistry};
 use redshell_ui::ActiveTheme;
 
@@ -28,6 +30,13 @@ pub struct AppState {
     pub plugins: PluginHost,
     pub agents: AgentRegistry,
     pub ssh: SshProvider,
+    /// Stored SSH passwords and passphrases. Keychain calls block: use it
+    /// off the UI thread (`cx.background_spawn`), e.g. `rename_host` and
+    /// `forget_host` when the host editor renames or deletes a host.
+    pub secrets: Arc<Secrets>,
+    /// Answers ssh's prompts (see [`redshell_app::askpass`]); `None` until
+    /// [`Self::start_askpass`], or when it could not start.
+    pub askpass: Option<Arc<Broker>>,
     /// A recording the next new window opens instead of a fresh shell
     /// ("open in new window" from the history lists).
     pub pending_recording: Option<redshell_core::SessionId>,
@@ -145,6 +154,8 @@ impl AppState {
             plugins,
             agents,
             ssh,
+            secrets: Arc::new(Secrets::keychain()),
+            askpass: None,
             pending_recording: None,
             mux_listings: MuxListings::default(),
             profiles: Vec::new(),
@@ -156,6 +167,28 @@ impl AppState {
         };
         state.refresh_profiles();
         state
+    }
+
+    /// Starts the askpass broker, with RedShell itself as ssh's helper.
+    pub fn start_askpass(&mut self) {
+        let started = std::env::current_exe().and_then(|exe| Broker::start(self.secrets.clone(), exe));
+        match started {
+            Ok(broker) => {
+                self.askpass = Some(Arc::new(broker));
+                self.ssh = self.ssh_provider();
+            }
+            Err(err) => log::warn!("SSH prompts stay in the terminal, askpass didn't start: {err}"),
+        }
+    }
+
+    /// The SSH hosts, answering ssh's prompts when `ssh.askpass` is on.
+    fn ssh_provider(&self) -> SshProvider {
+        let settings = &self.settings.ssh;
+        let broker = self.askpass.as_ref().filter(|_| settings.askpass);
+        if let Some(broker) = broker {
+            broker.probe(&settings.program);
+        }
+        SshProvider::new(settings).with_askpass(broker.map(|b| Askpass(b.clone())))
     }
 
     /// Picks the theme id for the current OS appearance.
@@ -273,7 +306,7 @@ impl AppState {
         let theme_problems = self.reload_themes();
         self.problems.extend(theme_problems);
         self.agents = AgentRegistry::detect(&self.settings.agents);
-        self.ssh = SshProvider::new(&self.settings.ssh);
+        self.ssh = self.ssh_provider();
         self.refresh_profiles();
         loaded
     }
@@ -303,7 +336,7 @@ impl AppState {
         // Only the shell and SSH settings change the profiles (searching PATH
         // for shells, reading ~/.ssh/config).
         if self.settings.ssh != old.ssh {
-            self.ssh = SshProvider::new(&self.settings.ssh);
+            self.ssh = self.ssh_provider();
         }
         if self.settings.terminal != old.terminal || self.settings.ssh != old.ssh {
             self.refresh_profiles();

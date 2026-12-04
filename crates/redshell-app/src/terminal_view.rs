@@ -2,6 +2,7 @@
 //! events into PTY bytes.
 
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -19,6 +20,7 @@ use redshell_core::display_path::PathDisplay;
 use redshell_core::settings::{AppearanceSettings, CursorStyle};
 use redshell_core::shell_integration::ShellIntegration;
 use redshell_core::{LaunchKind, LaunchProfile, SessionId};
+use redshell_remote::MuxTarget;
 use redshell_terminal::{
     CursorShape, ExternalFeed, ExternalIo, GridSize, KeyMods, Link, MouseAction, MouseReport, SearchDirection,
     SearchQuery, Snapshot, SnapshotOptions, TermMode, Terminal, TerminalEvent, TerminalOptions, encode_key,
@@ -247,6 +249,7 @@ impl TerminalView {
             {
                 log::warn!("shell integration not loaded: {err}");
             }
+            spec.env.extend(askpass_env(&request.profile, &spec.program, state).unwrap_or_default());
             match Terminal::spawn(&spec, opts) {
                 Ok(t) => (Some(Rc::new(t)), None),
                 Err(err) => (None, Some(format!("{err:#}"))),
@@ -949,6 +952,20 @@ const WHEEL_NOTCH_LINES: f32 = if cfg!(target_os = "macos") { 3.0 } else { 1.0 }
 /// Lines one wheel event scrolls (positive: into the history), at most a
 /// page, which also caps Windows' "one screen at a time" setting. GPUI turns
 /// Shift+wheel into a horizontal delta, so with Shift that delta counts.
+/// The askpass environment for a tab whose `program` is `ssh` to a
+/// configured host: an SSH tab, or a multiplexer session on one. Added at
+/// spawn time, so restored tabs never carry a stale token. Never for local
+/// shells: their own `ssh` and `git` keep prompting in the terminal.
+fn askpass_env(profile: &LaunchProfile, program: &str, state: &AppState) -> Option<BTreeMap<String, String>> {
+    if !matches!(profile.kind, LaunchKind::Ssh | LaunchKind::Multiplexer) {
+        return None;
+    }
+    let MuxTarget::Remote(host) = MuxTarget::of_profile(profile, &state.settings.multiplexer, &state.ssh)? else {
+        return None;
+    };
+    (program == host.program).then(|| host.askpass_env()).flatten()
+}
+
 fn wheel_lines(delta: ScrollDelta, shift: bool, line_height: Pixels, rows: usize) -> f32 {
     let lines = match delta {
         ScrollDelta::Lines(p) => (if shift && p.y == 0.0 { p.x } else { p.y }) * WHEEL_NOTCH_LINES,
