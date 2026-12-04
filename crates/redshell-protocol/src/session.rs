@@ -102,6 +102,13 @@ pub struct SessionInfo {
     /// The profile it started from (`shell`, `agent:claude`, `ssh:prod`),
     /// absent for a custom command.
     pub profile: Option<String>,
+    /// That profile's name (`Claude Code`, `prod`).
+    pub profile_name: Option<String>,
+    /// The custom command it runs, when it was started from one.
+    pub command: Option<Vec<String>>,
+    /// The folder it was started in: with `profile` or `command`, enough to
+    /// start it again.
+    pub start_cwd: Option<String>,
     /// Agent id (`claude`, `codex`, …) for agent sessions.
     pub agent: Option<String>,
     pub agent_state: Option<AgentState>,
@@ -135,6 +142,12 @@ pub struct Approval {
     pub input: serde_json::Value,
     /// One line for lists and notifications: the command, the file, the URL.
     pub summary: String,
+    /// What the agent says the call does (`tool_input.description`).
+    pub description: Option<String>,
+    /// Permission rules the agent suggests (Claude Code's
+    /// `permission_suggestions`); `allow_always` applies them. Absent when
+    /// there are none, and then "always" is not offered.
+    pub permission_suggestions: Option<serde_json::Value>,
     pub created_at: i64,
     /// After this the agent asks in its own terminal.
     pub expires_at: i64,
@@ -156,6 +169,9 @@ pub struct ApprovalAnswer {
 #[serde(rename_all = "snake_case")]
 pub enum ApprovalDecision {
     Allow,
+    /// Allow, and apply the approval's `permission_suggestions` so the agent
+    /// does not ask again.
+    AllowAlways,
     Deny,
     /// No decision: the agent shows its own dialog in the terminal.
     Terminal,

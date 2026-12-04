@@ -16,4 +16,8 @@ protocol_version: number,
 /**
  * No account exists yet: the setup link from the server log creates one.
  */
-setup_required: boolean, };
+setup_required: boolean, 
+/**
+ * Shortest password accepted (the only rule).
+ */
+min_password_length: number, };

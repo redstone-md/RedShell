@@ -57,6 +57,7 @@ mod typescript {
             SignInResponse,
             ChangePasswordRequest,
             Device,
+            FolderListing,
             BrowserSession,
             ApiError,
             Profile,

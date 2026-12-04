@@ -13,6 +13,8 @@ pub struct ServerInfo {
     pub protocol_version: u32,
     /// No account exists yet: the setup link from the server log creates one.
     pub setup_required: bool,
+    /// Shortest password accepted (the only rule).
+    pub min_password_length: u32,
 }
 
 /// `POST /api/setup`: creates the first account with the one-time code
@@ -89,6 +91,19 @@ pub struct BrowserSession {
     pub user_agent: Option<String>,
     /// The browser making this request.
     pub current: bool,
+}
+
+/// `GET /api/fs/folders?path=<absolute folder>`: the folders in a folder
+/// on the server, for completing paths. Files are not listed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct FolderListing {
+    /// The folder listed, as given.
+    pub path: String,
+    /// Names of its subfolders, sorted.
+    pub folders: Vec<String>,
+    /// More folders exist than were listed.
+    pub truncated: bool,
 }
 
 /// Body of every error response, and of WebSocket `error` messages.

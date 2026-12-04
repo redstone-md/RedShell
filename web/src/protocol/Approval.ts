@@ -17,7 +17,17 @@ input: JsonValue,
 /**
  * One line for lists and notifications: the command, the file, the URL.
  */
-summary: string, created_at: number, 
+summary: string, 
+/**
+ * What the agent says the call does (`tool_input.description`).
+ */
+description: string | null, 
+/**
+ * Permission rules the agent suggests (Claude Code's
+ * `permission_suggestions`); `allow_always` applies them. Absent when
+ * there are none, and then "always" is not offered.
+ */
+permission_suggestions: JsonValue | null, created_at: number, 
 /**
  * After this the agent asks in its own terminal.
  */

@@ -21,6 +21,19 @@ title: string, kind: SessionKind,
  */
 profile: string | null, 
 /**
+ * That profile's name (`Claude Code`, `prod`).
+ */
+profile_name: string | null, 
+/**
+ * The custom command it runs, when it was started from one.
+ */
+command: Array<string> | null, 
+/**
+ * The folder it was started in: with `profile` or `command`, enough to
+ * start it again.
+ */
+start_cwd: string | null, 
+/**
  * Agent id (`claude`, `codex`, …) for agent sessions.
  */
 agent: string | null, agent_state: AgentState | null, 

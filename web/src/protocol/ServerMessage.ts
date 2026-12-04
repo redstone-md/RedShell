@@ -10,4 +10,10 @@ import type { User } from "./User";
 /**
  * Messages the server sends.
  */
-export type ServerMessage = { "type": "hello", protocol_version: number, user: User, } | { "type": "attached", channel: number, session: SessionInfo, snapshot: Snapshot, } | { "type": "snapshot", channel: number, snapshot: Snapshot, } | { "type": "resized", channel: number, cols: number, rows: number, } | { "type": "detached", channel: number, } | { "type": "sessions", sessions: Array<SessionInfo>, } | { "type": "session_updated", session: SessionInfo, } | { "type": "session_removed", id: string, } | { "type": "approvals", approvals: Array<Approval>, } | { "type": "approval_requested", approval: Approval, } | { "type": "approval_resolved", id: string, session: string, outcome: ApprovalOutcome, } | { "type": "event", event: SessionEvent, } | { "type": "error", code: ErrorCode, message: string, };
+export type ServerMessage = { "type": "hello", protocol_version: number, user: User, } | { "type": "attached", channel: number, session: SessionInfo, snapshot: Snapshot, } | { "type": "snapshot", channel: number, snapshot: Snapshot, } | { "type": "resized", channel: number, cols: number, rows: number, } | { "type": "detached", channel: number, } | { "type": "sessions", sessions: Array<SessionInfo>, } | { "type": "session_updated", session: SessionInfo, } | { "type": "session_removed", id: string, } | { "type": "approvals", approvals: Array<Approval>, } | { "type": "approval_requested", approval: Approval, } | { "type": "approval_resolved", id: string, session: string, outcome: ApprovalOutcome, 
+/**
+ * Who answered: a device's name, `browser`, or `terminal` when the
+ * agent went on after an answer in its own dialog. `null` when it
+ * timed out or the session ended.
+ */
+answered_by: string | null, } | { "type": "event", event: SessionEvent, } | { "type": "error", code: ErrorCode, message: string, };

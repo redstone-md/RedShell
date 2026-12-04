@@ -17,6 +17,7 @@ export type { Device } from "./Device";
 export type { ErrorCode } from "./ErrorCode";
 export type { EventKind } from "./EventKind";
 export type { ExitState } from "./ExitState";
+export type { FolderListing } from "./FolderListing";
 export type { Modes } from "./Modes";
 export type { MouseEncoding } from "./MouseEncoding";
 export type { MouseTracking } from "./MouseTracking";
