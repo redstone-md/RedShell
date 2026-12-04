@@ -4,6 +4,17 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- SSH hosts are added and edited in a dialog instead of `config.toml`: *Add SSH Host…* (also the
+  "+" next to the sidebar's SSH hosts) and *Edit SSH Host…* in the command palette, a right-click
+  menu on each host in the sidebar to connect, edit, duplicate or delete it, and an edit button
+  (Alt+E) in the *Connect to SSH Host* picker.
+- Hosts can be put in groups, which the sidebar lists them under and the host picker shows.
+- Editing a host from `~/.ssh/config` keeps the changes in RedShell and leaves the file alone;
+  *Reset to ~/.ssh/config* drops them again.
+
 ## [0.0.2] - 2026-12-01
 
 This release gives RedShell its own title bar, makes it feel at home on Windows, and fixes the

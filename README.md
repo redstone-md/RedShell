@@ -77,13 +77,15 @@ bar.
 
 ### SSH, tmux and screen
 
-Hosts come from `~/.ssh/config` and `[[ssh.hosts]]`. RedShell drives the system OpenSSH, so agent
-forwarding, FIDO keys, ProxyJump and ControlMaster all work, and a host can drop you straight into
-a remote tmux or screen session. The session manager lists, attaches, creates and kills sessions
-on this computer, on any SSH host and, on Windows, through a native tmux build or WSL. It lists a
-host in one connection and shows what it found last time while it asks again, and the sidebar's
-tmux section also lists the sessions on the SSH hosts you have tabs open on, checking each about
-once a minute.
+Hosts come from `~/.ssh/config` and from RedShell's own list, where *Add SSH Host…* (or the "+" next
+to the sidebar's SSH hosts) adds them and a host's right-click menu edits, duplicates or deletes
+them; the sidebar lists them in the groups you give them. RedShell drives the system OpenSSH, so
+agent forwarding, FIDO keys, ProxyJump and ControlMaster all work, and a host can drop you straight
+into a remote tmux or screen session. The session manager lists, attaches, creates and kills
+sessions on this computer, on any SSH host and, on Windows, through a native tmux build or WSL. It
+lists a host in one connection and shows what it found last time while it asks again, and the
+sidebar's tmux section also lists the sessions on the SSH hosts you have tabs open on, checking each
+about once a minute.
 
 *Open tmux Session as Tabs…*, or *Open as tabs* in the manager, drives tmux through control
 mode (`tmux -C`) the way iTerm2 does: every tmux window becomes a RedShell tab and every pane a

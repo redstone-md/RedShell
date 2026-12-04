@@ -46,6 +46,10 @@ redshell-app ──► redshell-ui ──► redshell-theme (feature "gpui")
   `Workspace::run_command`. Default keys are listed for macOS and Linux, with the few
   Windows differences in one table. Bindings need the `Workspace` key context without
   `Overlay`, which the workspace adds while a modal is open, so keys reach the modal instead.
+* **`ssh_hosts`** (app): every change to the saved SSH hosts (saving, renaming, duplicating and
+  deleting one) and the checks behind it go through this module; the host editor
+  (`host_editor.rs`) only collects the form. A host only in `~/.ssh/config` is saved as an entry
+  with just the changed fields, which ssh layers over the file's alias.
 * **`PaneNode<L>`** (`panes.rs`): the split layout of a tab, generic over its leaf so splitting,
   closing and divider dragging are plain, unit-tested data operations. Each split keeps one size
   ratio per child (kept in memory only).

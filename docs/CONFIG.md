@@ -184,8 +184,19 @@ jump_host = "bastion"
 extra_args = ["-A"]
 multiplexer = "tmux"       # used by the tmux/screen manager for this host
 attach_session = "main"    # connect straight into `tmux new -A -s main`
+group = "Work"             # the folder the host is listed under in the sidebar
 tags = ["work"]
 ```
+
+You rarely need to write these entries by hand: *Add SSH Host…* (the "+" next to the sidebar's
+SSH hosts) and *Edit…* in a host's right-click menu open a dialog with every field, and it saves
+the entry here, keeping your comments.
+
+A host whose `name` is a `Host` alias in `~/.ssh/config` connects through that alias, so the
+file's options apply, and the fields set here are passed on top of them (`port`, `user`, an
+`identity_file`, and `host` as `HostName`). `host` can then stay empty. Editing a host that is
+only in `~/.ssh/config` saves such an entry with just the fields you changed and leaves the file
+alone; *Reset to ~/.ssh/config* in its menu deletes the entry again.
 
 ## `[agents]`
 
