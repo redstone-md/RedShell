@@ -6,6 +6,7 @@
 //! `ControlMaster`, certificates and their existing `~/.ssh/config`.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use redshell_core::settings::{MultiplexerKind, SshHost, SshSettings};
 use redshell_core::{CommandSpec, LaunchKind, LaunchProfile, LaunchProvider, Launchable, SessionId};
@@ -146,18 +147,22 @@ impl SshProfile {
             (_, Some(configured)) if !configured.contains('%') => configured.clone(),
             _ => h.name.clone(),
         };
-        // Joined component by component, so the separators are the platform's
-        // whichever ones the setting used.
-        let identity = h.identity_file.as_ref().map(|path| match (path.strip_prefix("~"), dirs::home_dir()) {
-            (Ok(rest), Some(home)) => rest.components().fold(home, |dir, part| dir.join(part)),
-            _ => path.clone(),
-        });
         AskpassTarget {
             host: h.name.clone(),
             user: h.user.clone(),
             address,
-            identity: identity.map(|p| p.display().to_string()),
+            identity: self.identity_path().map(|p| p.display().to_string()),
         }
+    }
+
+    /// The host's key file with `~` expanded, as ssh reads it.
+    pub fn identity_path(&self) -> Option<PathBuf> {
+        // Joined component by component, so the separators are the platform's
+        // whichever ones the setting used.
+        self.host.identity_file.as_ref().map(|path| match (path.strip_prefix("~"), dirs::home_dir()) {
+            (Ok(rest), Some(home)) => rest.components().fold(home, |dir, part| dir.join(part)),
+            _ => path.clone(),
+        })
     }
 
     pub fn multiplexer(&self, default: MultiplexerKind) -> Box<dyn Multiplexer> {

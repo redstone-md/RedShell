@@ -10,8 +10,10 @@
 //!   session shown as native RedShell panes.
 //! * [`location`] – which machine a tab's program runs on.
 //! * [`upload`] – pasted images copied to that machine.
+//! * [`install_key`] – a public key added to an SSH host's `authorized_keys`.
 
 pub mod askpass;
+pub mod install_key;
 pub mod location;
 pub mod mux;
 mod process;
