@@ -7,7 +7,7 @@ GPU.
 ```
 redshell-app ──► redshell-ui ──► redshell-theme (feature "gpui")
      │
-     ├──► redshell-terminal ──► alacritty_terminal, portable-pty
+     ├──► redshell-terminal ──► redshell-theme, alacritty_terminal, portable-pty
      ├──► redshell-history  ──► rusqlite (bundled, FTS5)
      ├──► redshell-remote   (ssh, sftp, tmux, screen, WSL)
      ├──► redshell-agents
@@ -15,7 +15,7 @@ redshell-app ──► redshell-ui ──► redshell-theme (feature "gpui")
      ├──► redshell-protocol (talking to RedShell servers)
      └──► redshell-core     (shared by every crate) ──► redshell-protocol (SSH hosts on the wire)
 
-redshell-server ──► axum, tokio, rustls (ring), rusqlite, argon2
+redshell-server ──► axum, tokio, rustls (ring), rusqlite, argon2, webauthn-rs, web-push-native
      ├──► redshell-terminal, redshell-agents, redshell-remote, redshell-core
      └──► redshell-protocol ──► serde (ts-rs in tests: web/src/protocol/*.ts)
 ```
@@ -82,7 +82,7 @@ need.
   server and its tokens in the keychain; `remote_tabs` turns sessions into tabs and sidebar rows.
 * **`PaneNode<L>`** (`panes.rs`): the split layout of a tab, generic over its leaf so splitting,
   closing and divider dragging are plain, unit-tested data operations. Each split keeps one size
-  ratio per child (kept in memory only).
+  ratio per child, and a tree of session ids is what `open_tabs` saves as a tab's layout.
 * **`ActiveTheme`** (ui): a GPUI global. Components read shadcn tokens from it and never use
   hard-coded colours.
 * **`Icon` / `IconName`** (ui): a small Lucide SVG set compiled into the binary and served to
@@ -125,11 +125,19 @@ session a tab belongs to is read back from its profile id (`redshell_remote::ses
   worker. The session's `SessionObserver` (`Tap`) publishes output, tagged with its byte offset,
   to an `OutputHub`: one bounded queue per attached client, filled with `try_send`, so a slow
   client is dropped and resynced with a fresh `Replay` instead of slowing anyone down.
-* **`Auth`** (`auth/`): setup codes, Argon2id passwords, per-IP and per-name backoff, browser
-  sessions and device tokens stored as SHA-256 hashes.
-* **`Store`** (`store/`): SQLite with `user_version` migrations, like the history database.
+* **`Auth`** (`auth/`): setup codes, Argon2id passwords, per-address and per-name backoff,
+  passkeys (`webauthn-rs`), desktop pairing and re-authentication, with browser sessions and
+  device tokens stored as SHA-256 hashes.
+* **`Store`** (`store/`): SQLite with `user_version` migrations, like the history database:
+  accounts, credentials, passkeys, push subscriptions, the audit log and session records.
 * **Agent hooks** (`agents/`): a loopback-only listener for Claude Code HTTP hooks and Codex's
   `notify`, and `Approvals`, the permission requests held open until a client answers.
+* **`Push`** (`push/`): Web Push to subscribed browsers when a session wants attention, with the
+  checks that keep a browser-supplied endpoint from reaching private addresses.
+* **`HostBook`** (`hosts.rs`): the hosts API's view of `[[ssh.hosts]]` and `~/.ssh/config`,
+  written back through `LiveSettings`, which edits `config.toml` in place.
+* **Web** (`web/`): the REST routes, the WebSocket and the embedded web app. `guard.rs` checks the
+  `Origin`, the `X-RedShell` header and the sign-in, and `connections.rs` caps open connections.
 * **`Bus`**: a broadcast of session, approval and revocation events that every WebSocket
   connection (`web/ws.rs`) filters for its client.
 
