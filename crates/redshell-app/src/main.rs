@@ -6,6 +6,7 @@
 mod closing;
 mod commands;
 mod confirm;
+mod crash;
 mod editor;
 mod file_rows;
 mod find_bar;
@@ -69,6 +70,7 @@ fn main() {
     if let Some(code) = redshell_remote::askpass::helper_main() {
         std::process::exit(code);
     }
+    crash::install(redshell_core::AppPaths::discover().crash_log());
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
 
     Application::new().with_assets(redshell_ui::Assets).run(|cx: &mut App| {

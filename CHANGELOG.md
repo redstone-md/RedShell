@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- When RedShell crashes, the reason is written to `data/crash.log` (`%APPDATA%\redshell\crash.log`
+  on Windows), where until now the window just closed without a trace.
+
 ## [0.0.3] - 2026-12-04
 
 This release adds `redshell-server`, which keeps shells and coding agents running on an

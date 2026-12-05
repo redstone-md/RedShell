@@ -45,6 +45,10 @@ impl AppPaths {
     pub fn update_state_file(&self) -> PathBuf {
         self.data_dir.join("update.json")
     }
+    /// Where a panic is written before the app aborts (see `redshell-app`'s `crash`).
+    pub fn crash_log(&self) -> PathBuf {
+        self.data_dir.join("crash.log")
+    }
     pub fn exports_dir(&self) -> PathBuf {
         self.data_dir.join("exports")
     }

@@ -368,6 +368,9 @@ a commented template there on first start. Every key is optional. The [configura
 describes each section, from fonts and the sidebar to safety, history, SSH hosts, agents, update
 checks and keybindings, along with how to write your own themes.
 
+If RedShell ever closes unexpectedly, the reason is in `crash.log` next to the history
+(`%APPDATA%\redshell\crash.log` on Windows); please attach it to the issue.
+
 ## Plugins
 
 Plugins add commands, launch profiles, themes and snippets. They can be written against the Rust
